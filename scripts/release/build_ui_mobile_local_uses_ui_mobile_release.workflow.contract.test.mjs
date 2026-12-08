@@ -109,7 +109,10 @@ test('APK build stays on candidate bytes while trusted workflow control owns sig
   assert.equal(checkout?.with?.repository, '${{ job.workflow_repository }}');
   assert.equal(checkout?.with?.ref, '${{ job.workflow_sha }}');
   assert.equal(checkout?.with?.['persist-credentials'], false);
-  assert.ok(publish.steps.some((step) => step.name === 'Download built APK candidate'));
+  const download = publish.steps.find((step) => step.name === 'Download built APK candidate');
+  assert.equal(download?.with?.path, 'dist/ui-mobile');
+  // Download by id nests the artifact under its name unless merged; the publish step reads native-build_android.json at the root.
+  assert.equal(download?.with?.['merge-multiple'], true);
 
   const publishStep = publish.steps.find((step) => step.name === 'Sign and publish APK with trusted control');
   assert.equal(publishStep?.env?.AUTHORIZED_SHA, '${{ needs.build_android.outputs.candidate_sha }}');

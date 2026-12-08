@@ -514,6 +514,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build_android.outputs.artifact_id }}
           path: dist/ui-mobile
+          merge-multiple: true
       - name: Create GitHub App token (APK publishing)
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
