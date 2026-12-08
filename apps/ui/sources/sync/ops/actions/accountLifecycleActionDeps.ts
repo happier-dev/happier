@@ -1,5 +1,6 @@
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
     openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -12,11 +13,13 @@ import { AccountDeletedLocalCleanupError, completeAccountDeletion, type AccountD
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { deleteCurrentAccount } from '@/sync/api/account/deleteCurrentAccount';
+import { runConnectedAccountControlCommand } from '@/sync/ops/connectedAccounts/connectedAccountDaemon';
 import { createUiDeploymentActionDeps, isDeploymentActionFailure } from '@/sync/api/deployments/deploymentActions';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
@@ -155,6 +158,32 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             });
         };
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval,
+            revokeOauthConnectedAccounts: async () => {
+                const response = await account.request('/v1/account/profile', { signal: context.signal });
+                const profile = response.ok && AccountProfileSchema.safeParse(await response.json());
+                if (!profile || !profile.success || profile.data.id !== account.accountId) return false;
+                const oauthAccounts = profile.data.connectedAccountsV4.filter(row => row.kind !== 'token');
+                if (oauthAccounts.length === 0) return true;
+                const machineIds = storage.getState().machineListByServerId[account.serverId]?.map(machine => machine.id) ?? [];
+                let allConfirmed = true;
+                for (const connected of oauthAccounts) {
+                    let confirmed = false;
+                    for (const machineId of machineIds) {
+                        const result = await runConnectedAccountControlCommand({
+                            serverId: account.serverId, machineId, assertCurrent: () => account.assertCurrent(),
+                            command: { operation: 'revokeAccount', account: connected.ref,
+                                cleanupGroupReferences: false, remoteOnlyForErasure: true },
+                            signal: context.signal,
+                        }).catch(() => null);
+                        if (result?.status === 'remoteOnly' && result.remoteStatus === 'remoteRevoked') {
+                            confirmed = true;
+                            break;
+                        }
+                    }
+                    if (!confirmed) allConfirmed = false;
+                }
+                return allConfirmed;
+            },
             deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, {
                 ...options,
                 ...(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed
@@ -165,29 +194,42 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             logout: options => auth.logout({ ...options, target, expectedCredentials: account.credentials }),
             replace: () => leave(),
         });
-        const deletion: { erasure: AccountDeletionLifecycleResult['erasure'] } = { erasure: null };
+        const deletion: { erasure: AccountDeletionLifecycleResult['erasure']; manualRevokeRequired: boolean } = { erasure: null,
+            manualRevokeRequired: false };
         while (true) {
             try {
                 await presentFirstKeyCredentialLifecycle({ run: async () => {
                     const result = await run();
                     deletion.erasure = result.erasure;
+                    deletion.manualRevokeRequired = result.manualRevokeRequired === true;
                     return result;
                 }, onCompleted: () => { completed = true; } });
                 const status = completed && deletion.erasure ? deletion.erasure.status : 'cancelled';
                 if (status === 'disabled_pending_completion') {
                     await Modal.alertAsync(t('homeGovernance.deleteIncompleteTitle'), t('settingsAccount.deleteAccountFinishing'));
                 }
-                return { ok: true, result: { status } };
+                if (deletion.manualRevokeRequired && status !== 'cancelled') {
+                    await Modal.alertAsync(t('settingsAccount.deleteAccountCleanupFailedTitle'),
+                        t('settingsAccount.deleteAccountOauthRevokeUnconfirmed')).catch(() => undefined);
+                }
+                return { ok: true, result: { status,
+                    ...(deletion.manualRevokeRequired ? { manualRevokeNotice: t('settingsAccount.deleteAccountOauthRevokeUnconfirmed') } : {}) } };
             } catch (error) {
                 if (!(error instanceof AccountDeletedLocalCleanupError)) throw error;
+                deletion.manualRevokeRequired ||= error.manualRevokeRequired;
                 let retry = false;
                 const deletionPending = error.erasure.status === 'disabled_pending_completion';
+                if (deletion.manualRevokeRequired) {
+                    await Modal.alertAsync(t('settingsAccount.deleteAccountCleanupFailedTitle'),
+                        t('settingsAccount.deleteAccountOauthRevokeUnconfirmed')).catch(() => undefined);
+                }
                 await Modal.alertAsync(
                     t(deletionPending ? 'homeGovernance.deleteIncompleteTitle' : 'settingsAccount.deleteAccountCleanupFailedTitle'),
                     t(deletionPending ? 'settingsAccount.deleteAccountFinishingCleanupFailed' : 'settingsAccount.deleteAccountCleanupFailed'), [
                     { text: t('common.cancel'), style: 'cancel' }, { text: t('common.retry'), onPress: () => { retry = true; } },
                 ]);
-                if (!retry) return { ok: true, result: { status: deletionPending ? 'disabled_pending_completion' : 'deleted_cleanup_pending' } };
+                if (!retry) return { ok: true, result: { status: deletionPending ? 'disabled_pending_completion' : 'deleted_cleanup_pending',
+                    ...(deletion.manualRevokeRequired ? { manualRevokeNotice: t('settingsAccount.deleteAccountOauthRevokeUnconfirmed') } : {}) } };
                 run = error.retryLocalCleanup;
             }
         }

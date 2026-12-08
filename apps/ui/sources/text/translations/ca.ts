@@ -15496,6 +15496,7 @@ settingsSession: {
         deleteAccountFinishing: "El teu compte està desactivat. La supressió no s’ha completat. Demana a un propietari del Home que acabi de suprimir les dades restants.",
         deleteAccountFinishingCleanupFailed: "El teu compte està desactivat i les seves dades no s’han suprimit completament. Aquest dispositiu tampoc no ha pogut acabar de tancar la sessió. Torna-ho a provar per esborrar les dades d’inici de sessió d’aquest dispositiu i demana a un propietari del Home que completi la supressió.",
         deleteAccountCleanupFailedTitle: "Compte suprimit",
+        deleteAccountOauthRevokeUnconfirmed: "Happier ha suprimit el teu compte, però no ha pogut confirmar que tots els proveïdors OAuth connectats hagin revocat l’accés. Obre la configuració de cada proveïdor i revoca-hi l’accés de Happier.",
         deleteAccountCleanupFailed: "El Home ha confirmat la supressió, però aquest dispositiu no ha pogut acabar d’esborrar les dades locals. Torna a obrir Happier i tanca la sessió si el compte encara apareix.",
         encryptionUpdateFailed: 'No s\'ha pogut actualitzar la configuració de xifrat',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `El Happier no ha pogut obrir la clau de xifrat de ${name}. Torna a vincular aquesta màquina o elimina-la de Màquines i torna-ho a provar.`,

@@ -15948,6 +15948,7 @@ settingsSession: {
     deleteAccountFinishing: "你的账户已停用。删除尚未完成。请联系一位 Home 所有者，请其完成剩余数据的删除。",
     deleteAccountFinishingCleanupFailed: "你的账户已停用，但其数据尚未完全删除。此设备也未能完成退出登录。请重试以清除此设备的登录信息，并请一位 Home 所有者完成删除。",
     deleteAccountCleanupFailedTitle: "账户已删除",
+    deleteAccountOauthRevokeUnconfirmed: "Happier 已删除你的账户，但无法确认所有已连接的 OAuth 提供商都已撤销访问权限。请打开每个提供商的账户设置，手动撤销 Happier 的访问权限。",
     deleteAccountCleanupFailed: "Home已确认删除，但此设备未能完成本地数据清理。请重新打开 Happier；如果仍显示此账户，请退出登录。",
     encryptionUpdateFailed: "更新加密设置失败",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 无法打开 ${name} 的加密密钥。请重新配对此机器，或将它从机器列表中移除，然后重试。`,

@@ -718,6 +718,12 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                         && operationTransport.peerClass
                             === 'revisioned_v2_v3'
                     ) {
+                        if (command.remoteOnlyForErasure) {
+                            // Legacy revoke deletes Home custody without an upstream callback.
+                            // Erasure owns that deletion, so report manual revocation instead.
+                            return Object.freeze({ status: 'remoteOnly' as const,
+                                account: command.account, remoteStatus: 'remoteUnsupported' as const });
+                        }
                         if (!command.emergencyRevoke && (command.expectedCredentialRevision !== undefined || command.managedResourceDispositions?.length)) {
                             return Object.freeze({ status: 'unavailable' as const, code: 'connected_account_legacy_operation_unsupported' });
                         }
@@ -774,6 +780,9 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             cleanupGroupReferences:
                                 command.cleanupGroupReferences,
                             ...(command.emergencyRevoke === undefined ? {} : { emergencyRevoke: command.emergencyRevoke }),
+                            ...(command.remoteOnlyForErasure === undefined ? {} : {
+                                remoteOnlyForErasure: command.remoteOnlyForErasure,
+                            }),
                             ...(command.managedResourceDispositions === undefined ? {} : {
                                 managedResourceDispositions: command.managedResourceDispositions,
                             }),
@@ -786,7 +795,10 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     // caller detaching now cannot undo the credential delete,
                     // so the committed outcome is reported rather than
                     // reclassified as an unavailable control result.
-                    return result.status === 'deleted'
+                    return result.status === 'remote_only'
+                        ? Object.freeze({ status: 'remoteOnly' as const, account: command.account,
+                            remoteStatus: result.remoteStatus })
+                        : result.status === 'deleted'
                         ? Object.freeze({
                             status: 'revoked' as const,
                             account: command.account,

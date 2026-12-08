@@ -16441,6 +16441,7 @@ settingsSession: {
     deleteAccountFinishing: "Tu cuenta está desactivada. La eliminación no ha terminado. Pide a un propietario del Home que termine de eliminar los datos restantes.",
     deleteAccountFinishingCleanupFailed: "Tu cuenta está desactivada y sus datos no se han eliminado por completo. Este dispositivo tampoco pudo terminar de cerrar la sesión. Vuelve a intentarlo para borrar los datos de inicio de sesión de este dispositivo y pide a un propietario del Home que termine la eliminación.",
     deleteAccountCleanupFailedTitle: "Cuenta eliminada",
+        deleteAccountOauthRevokeUnconfirmed: "Happier eliminó tu cuenta, pero no pudo confirmar que todos los proveedores OAuth conectados revocaran el acceso. Abre la configuración de cada proveedor y revoca allí el acceso de Happier.",
     deleteAccountCleanupFailed: "El Home confirmó la eliminación, pero este dispositivo no pudo terminar de borrar los datos locales. Vuelve a abrir Happier y cierra sesión si la cuenta aún aparece.",
     encryptionUpdateFailed: "No se pudo actualizar la configuración de cifrado.",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier no pudo abrir la clave de cifrado de ${name}. Vuelve a vincular esta máquina o elimínala de la lista de máquinas y vuelve a intentarlo.`,

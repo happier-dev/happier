@@ -13467,6 +13467,7 @@ settingsSession: {
         deleteAccountFinishing: "你的帳戶已停用。刪除尚未完成。請聯絡一位 Home 擁有者，請其完成剩餘資料的刪除。",
         deleteAccountFinishingCleanupFailed: "你的帳戶已停用，但其資料尚未完全刪除。此裝置也未能完成登出。請重試以清除此裝置的登入資訊，並請一位 Home 擁有者完成刪除。",
         deleteAccountCleanupFailedTitle: "帳戶已刪除",
+        deleteAccountOauthRevokeUnconfirmed: "Happier 已刪除你的帳戶，但無法確認所有已連接的 OAuth 提供者都已撤銷存取權限。請開啟各提供者的帳戶設定，手動撤銷 Happier 的存取權限。",
         deleteAccountCleanupFailed: "Home已確認刪除，但此裝置未能完成本機資料清理。請重新開啟 Happier；如果仍顯示此帳戶，請登出。",
         encryptionUpdateFailed: '無法更新加密設定',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 無法開啟 ${name} 的加密金鑰。請重新配對此機器，或將它從機器清單移除，然後再試一次。`,

@@ -16305,6 +16305,7 @@ settingsSession: {
     deleteAccountFinishing: "Ton compte est désactivé. La suppression n’est pas terminée. Demande à un propriétaire du Home de terminer la suppression des données restantes.",
     deleteAccountFinishingCleanupFailed: "Ton compte est désactivé et ses données n’ont pas été entièrement supprimées. Cet appareil n’a pas non plus pu terminer la déconnexion. Réessaie pour effacer les informations de connexion de cet appareil, et demande à un propriétaire du Home de terminer la suppression.",
     deleteAccountCleanupFailedTitle: "Compte supprimé",
+    deleteAccountOauthRevokeUnconfirmed: "Happier a supprimé ton compte, mais n’a pas pu confirmer la révocation de l’accès par tous les fournisseurs OAuth connectés. Ouvre les paramètres de chaque fournisseur et révoque l’accès de Happier.",
     deleteAccountCleanupFailed: "Le Home a confirmé la suppression, mais cet appareil n’a pas pu terminer l’effacement des données locales. Rouvre Happier et déconnecte-toi si le compte apparaît encore.",
     encryptionUpdateFailed: "Échec de la mise à jour du réglage de chiffrement",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier n’a pas pu ouvrir la clé de chiffrement de ${name}. Associez de nouveau cette machine ou retirez-la de la liste des machines, puis réessayez.`,

@@ -56,6 +56,16 @@ describe('Connected Account daemon RPC v1', () => {
       .toMatchObject({ status: 'revoked', remoteStatus: 'remoteNotAttempted' });
   });
 
+  it('carries upstream-only Account-erasure revocation without claiming Home deletion', () => {
+    const account = { service: { pluginId: 'acme.accounts', localId: 'work' }, accountId: 'account-1' };
+    const command = { operation: 'revokeAccount' as const, account, cleanupGroupReferences: false,
+      remoteOnlyForErasure: true };
+    expect(ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: 'machine-1', command }))
+      .toMatchObject({ command });
+    expect(ConnectedAccountDaemonControlResponseSchema.parse({ status: 'remoteOnly', account,
+      remoteStatus: 'remoteRevoked' })).toMatchObject({ status: 'remoteOnly', account });
+  });
+
   it('owns the exact stable method names', () => {
     expect(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD)
       .toBe('daemon.connectedAccounts.authentication.command');

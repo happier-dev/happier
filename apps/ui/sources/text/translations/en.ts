@@ -18884,6 +18884,7 @@ const enSettingsAccount = {
   deleteAccountFinishing: "Your Account is disabled. Deletion is not finished. Ask a Home owner to finish deleting the remaining data.",
   deleteAccountFinishingCleanupFailed: "Your Account is disabled and its data has not been fully deleted. This device also couldn’t finish signing out. Retry to clear this device’s sign-in, and ask a Home owner to finish deletion.",
   deleteAccountCleanupFailedTitle: 'Account deleted',
+  deleteAccountOauthRevokeUnconfirmed: 'Happier deleted your account, but could not confirm that every connected OAuth provider revoked access. Open each provider’s account settings and revoke Happier there.',
   deleteAccountCleanupFailed:
     'The Home confirmed deletion, but this device could not finish clearing local data. Reopen Happier, then sign out if this account still appears.',
   encryptionUpdateFailed: 'Failed to update encryption setting',

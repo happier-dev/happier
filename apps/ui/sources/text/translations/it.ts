@@ -16659,6 +16659,7 @@ settingsSession: {
     deleteAccountFinishing: "Il tuo account è disattivato. L’eliminazione non è terminata. Chiedi a un proprietario dell’Home di completare l’eliminazione dei dati rimanenti.",
     deleteAccountFinishingCleanupFailed: "Il tuo account è disattivato e i suoi dati non sono stati eliminati completamente. Inoltre, questo dispositivo non è riuscito a completare la disconnessione. Riprova per rimuovere i dati di accesso da questo dispositivo e chiedi a un proprietario dell’Home di completare l’eliminazione.",
     deleteAccountCleanupFailedTitle: "Account eliminato",
+    deleteAccountOauthRevokeUnconfirmed: "Happier ha eliminato il tuo account, ma non ha potuto confermare la revoca dell’accesso da parte di tutti i provider OAuth collegati. Apri le impostazioni di ciascun provider e revoca l’accesso di Happier.",
     deleteAccountCleanupFailed: "L’Home ha confermato l’eliminazione, ma questo dispositivo non ha completato la cancellazione dei dati locali. Riapri Happier ed esci se l’account è ancora visibile.",
     encryptionUpdateFailed: "Impossibile aggiornare l’impostazione di crittografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier non ha potuto aprire la chiave di crittografia di ${name}. Associa nuovamente questa macchina o rimuovila dall’elenco delle macchine, quindi riprova.`,

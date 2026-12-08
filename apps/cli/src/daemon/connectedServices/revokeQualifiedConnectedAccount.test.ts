@@ -127,6 +127,18 @@ async function createHarness(retireOnRelease = false, afterRelease?: () => void)
 }
 
 describe('revokeQualifiedConnectedAccount', () => {
+  it('keeps the Home credential until Account erasure after a remote-only revoke', async () => {
+    const harness = await createHarness();
+    await expect(revokeQualifiedConnectedAccount({
+      account, cleanupGroupReferences: true, token: harness.credentials.token,
+      remoteOnlyForErasure: true,
+      resolveV4Support: () => 'advertised', resolveRemovalReviewSupport: () => 'advertised',
+      establishedRuntimeOwner: harness.owner, deleteCredential: harness.deleteCredential,
+    })).resolves.toEqual({ status: 'remote_only', remoteStatus: 'remoteUnsupported' });
+    expect(harness.readCredential).toHaveBeenCalled();
+    expect(harness.deleteCredential).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('removes only the revoked account home after its finite use ends (live=%s)', async live => {
     const harness = await createHarness();
     const root = await mkdtemp(join(tmpdir(), 'happier-revoke-native-home-'));

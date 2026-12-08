@@ -16516,6 +16516,7 @@ settingsSession: {
         deleteAccountFinishing: "Dein Konto ist deaktiviert. Die Löschung ist noch nicht abgeschlossen. Bitte einen Besitzer des Home, die restlichen Daten vollständig zu löschen.",
         deleteAccountFinishingCleanupFailed: "Dein Konto ist deaktiviert und seine Daten wurden noch nicht vollständig gelöscht. Auch die Abmeldung auf diesem Gerät konnte nicht abgeschlossen werden. Versuche es erneut, um die Anmeldedaten auf diesem Gerät zu entfernen, und bitte einen Besitzer des Home, die Löschung abzuschließen.",
         deleteAccountCleanupFailedTitle: "Konto gelöscht",
+        deleteAccountOauthRevokeUnconfirmed: "Happier hat dein Konto gelöscht, konnte aber den Widerruf des Zugriffs bei allen verbundenen OAuth-Anbietern nicht bestätigen. Öffne die Kontoeinstellungen der Anbieter und widerrufe dort den Zugriff für Happier.",
         deleteAccountCleanupFailed: "Das Home hat die Löschung bestätigt, aber dieses Gerät konnte die lokalen Daten nicht vollständig entfernen. Öffne Happier erneut und melde dich ab, falls das Konto noch erscheint.",
         encryptionUpdateFailed: 'Die Verschlüsselungseinstellung ließ sich nicht ändern',
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier konnte den Verschlüsselungsschlüssel für ${name} nicht öffnen. Kopple diesen Computer erneut oder entferne ihn aus der Computerliste und versuche es noch einmal.`,

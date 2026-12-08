@@ -16274,6 +16274,7 @@ settingsSession: {
     deleteAccountFinishing: "Twoje konto jest wyłączone. Usuwanie nie zostało zakończone. Poproś właściciela Home o dokończenie usuwania pozostałych danych.",
     deleteAccountFinishingCleanupFailed: "Twoje konto jest wyłączone, a jego dane nie zostały w pełni usunięte. Na tym urządzeniu nie udało się również dokończyć wylogowania. Spróbuj ponownie, aby usunąć dane logowania z tego urządzenia, i poproś właściciela Home o dokończenie usuwania konta.",
     deleteAccountCleanupFailedTitle: "Konto usunięte",
+    deleteAccountOauthRevokeUnconfirmed: "Happier usunął Twoje konto, ale nie mógł potwierdzić cofnięcia dostępu u wszystkich połączonych dostawców OAuth. Otwórz ustawienia konta u każdego dostawcy i cofnij tam dostęp Happier.",
     deleteAccountCleanupFailed: "Home potwierdził usunięcie, ale to urządzenie nie zakończyło czyszczenia danych lokalnych. Otwórz Happier ponownie i wyloguj się, jeśli konto nadal jest widoczne.",
     encryptionUpdateFailed: "Nie udało się zaktualizować ustawienia szyfrowania",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier nie mógł otworzyć klucza szyfrowania maszyny ${name}. Sparuj tę maszynę ponownie lub usuń ją z listy maszyn i spróbuj jeszcze raz.`,

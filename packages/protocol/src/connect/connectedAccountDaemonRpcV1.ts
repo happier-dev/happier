@@ -247,6 +247,7 @@ export const ConnectedAccountRevokeCommandV1Schema = lazyZodSchema(() => z.stric
   expectedCredentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),
   cleanupGroupReferences: z.boolean(),
   emergencyRevoke: z.optional(z.boolean()),
+  remoteOnlyForErasure: z.optional(z.boolean()),
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
 
@@ -450,6 +451,11 @@ export const ConnectedAccountRevokeResponseV1Schema = lazyZodSchema(() => z.disc
   ConnectedAccountControlConflictResponseSchema,
   ConnectedAccountControlUnavailableResponseSchema,
   ConnectedAccountRevokedResponseV1Schema,
+  z.strictObject({
+    status: z.literal('remoteOnly'),
+    account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    remoteStatus: z.enum(['remoteRevoked', 'remoteUnsupported']),
+  }),
   z.strictObject({
     status: z.literal('removalReviewRequired'),
     account: asProtocolZod(QualifiedConnectedAccountRefSchema),

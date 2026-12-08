@@ -16722,6 +16722,7 @@ settingsSession: {
     deleteAccountFinishing: "アカウントは無効化されています。削除はまだ完了していません。残っているデータの削除を完了するよう、Home の所有者に依頼してください。",
     deleteAccountFinishingCleanupFailed: "アカウントは無効化されていますが、データは完全には削除されていません。この端末でのサインアウトも完了できませんでした。再試行してこの端末のサインイン情報を消去し、Home の所有者に削除の完了を依頼してください。",
     deleteAccountCleanupFailedTitle: "アカウントを削除しました",
+    deleteAccountOauthRevokeUnconfirmed: "Happier はアカウントを削除しましたが、接続されたすべての OAuth プロバイダーでアクセスが取り消されたことを確認できませんでした。各プロバイダーのアカウント設定で Happier のアクセスを取り消してください。",
     deleteAccountCleanupFailed: "Homeは削除を確認しましたが、この端末のローカルデータを完全に消去できませんでした。Happier を開き直し、アカウントが残っている場合はログアウトしてください。",
     encryptionUpdateFailed: "暗号化設定の更新に失敗しました",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `${name} の暗号化キーを開けませんでした。このマシンを再ペアリングするか、マシン一覧から削除してから、もう一度お試しください。`,

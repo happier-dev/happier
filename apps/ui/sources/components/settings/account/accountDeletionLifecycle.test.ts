@@ -49,6 +49,27 @@ describe('completeAccountDeletion', () => {
     expect(local).toHaveBeenCalledOnce();
   });
   it('retains local state when remote deletion fails', async () => { const replace = vi.fn(); await expect(completeAccountDeletion({ target, deleteCurrentAccount: async () => { throw new Error('failed'); }, replace, logout: async (o) => { await o?.beforeMutation?.(); return { kind: 'completed' }; } })).rejects.toThrow('failed'); expect(replace).not.toHaveBeenCalled(); expect(await deviceLocalStorage.readDeviceLocalStorageString(custody.keyHandle)).not.toBeNull(); });
+  it('continues erasure and reports manual revocation when upstream OAuth revoke is unavailable', async () => {
+    const order: string[] = [];
+    const result = await completeAccountDeletion({ target,
+      revokeOauthConnectedAccounts: async () => { order.push('revoke'); throw new Error('daemon offline'); },
+      deleteCurrentAccount: async () => { order.push('erase'); return { status: 'deleted' }; },
+      replace: vi.fn(),
+      logout: async (options) => { await options?.beforeMutation?.(); return { kind: 'completed' }; },
+    });
+    expect(order).toEqual(['revoke', 'erase']);
+    expect(result).toMatchObject({ erasure: { status: 'deleted' }, manualRevokeRequired: true });
+  });
+  it('retains the manual revoke notice when local cleanup fails after erasure', async () => {
+    const failure = await completeAccountDeletion({ target,
+      revokeOauthConnectedAccounts: async () => false,
+      deleteCurrentAccount: async () => ({ status: 'deleted' }),
+      replace: vi.fn(),
+      logout: async (options) => { await options?.beforeMutation?.(); throw new Error('cleanup'); },
+    }).then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(AccountDeletedLocalCleanupError);
+    expect(failure).toMatchObject({ manualRevokeRequired: true });
+  });
   it('distinguishes Runner cleanup failure after confirmed deletion and never removes credentials', async () => {
     let credentialsRemoved = false;
     const logout = vi.fn(async (o?: Readonly<{ beforeMutation?: () => void | Promise<void> }>) => {

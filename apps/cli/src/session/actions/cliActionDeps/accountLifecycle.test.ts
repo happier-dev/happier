@@ -15,9 +15,12 @@ const terminalCredentials = (accountId = 'owner'): StoredCredentials => ({
 } as StoredCredentials);
 const terminal: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
 
-async function home(reply: (attempt: number) => Readonly<{ status: number; body: unknown }>) {
+async function home(reply: (attempt: number) => Readonly<{ status: number; body: unknown }>, profile: unknown = { id: 'owner' },
+  machines: unknown[] = []) {
   const app = Fastify();
   const bodies: unknown[] = [];
+  app.get('/v1/account/profile', async () => profile);
+  app.get('/v1/machines', async () => machines);
   app.post(ACCOUNT_ERASURE_HTTP_PATH_V1, async (request, response) => {
     bodies.push(request.body);
     const next = reply(bodies.length);
@@ -29,12 +32,14 @@ async function home(reply: (attempt: number) => Readonly<{ status: number; body:
 
 describe('CLI Account self-deletion', () => {
   const closers: Array<() => Promise<void>> = [];
-  afterEach(async () => { for (const close of closers.splice(0)) await close(); });
+  afterEach(async () => { vi.restoreAllMocks(); for (const close of closers.splice(0)) await close(); });
 
   async function setup(options: Readonly<{ credentials?: StoredCredentials;
-    reply?: (attempt: number) => Readonly<{ status: number; body: unknown }>; retire?: () => Promise<void> }> = {}) {
+    reply?: (attempt: number) => Readonly<{ status: number; body: unknown }>; retire?: () => Promise<void>;
+    profile?: unknown; machines?: unknown[] }> = {}) {
     const serverId = 'home';
-    const server = await home(options.reply ?? (() => ({ status: 200, body: { status: 'deleted' } })));
+    const server = await home(options.reply ?? (() => ({ status: 200, body: { status: 'deleted' } })),
+      options.profile, options.machines);
     closers.push(server.close);
     const retireLocalSignIn = vi.fn(options.retire ?? (async () => undefined));
     const action = createCliAccountLifecycleAction({ credentials: options.credentials ?? terminalCredentials(),
@@ -48,6 +53,36 @@ describe('CLI Account self-deletion', () => {
       .resolves.toEqual({ ok: true, result: { status: 'deleted' } });
     expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
     expect(retireLocalSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('still erases when a connected OAuth provider cannot be reached and returns manual-revoke guidance', async () => {
+    const { serverId, server, retireLocalSignIn, action } = await setup({ profile: { id: 'owner', connectedAccountsV4: [{
+      ref: { service: { pluginId: 'example.oauth', localId: 'provider' }, accountId: 'work' },
+      status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true,
+      configurationRevision: '1', scopes: [], kind: 'oauth',
+    }] } });
+    const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+    expect(result).toMatchObject({ ok: true, result: { status: 'deleted', manualRevokeNotice: expect.stringContaining('provider') } });
+    expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
+    expect(retireLocalSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('asks the existing Machine owner to revoke upstream without deleting Home custody first', async () => {
+    const account = { service: { pluginId: 'example.oauth', localId: 'provider' }, accountId: 'work' };
+    const transport = await import('@/session/transport/rpc/machineRpc');
+    const rpc = vi.spyOn(transport, 'callMachineRpc').mockResolvedValue({ status: 'remoteOnly', account,
+      remoteStatus: 'remoteRevoked' });
+    const { serverId, action } = await setup({ machines: [{ id: 'machine-a' }], profile: { id: 'owner', connectedAccountsV4: [{
+      ref: account, status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true,
+      configurationRevision: '1', scopes: [], kind: 'oauth',
+    }] }, reply: () => { expect(rpc).toHaveBeenCalledOnce(); return { status: 200, body: { status: 'deleted' } }; } });
+    const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+    expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a',
+      request: expect.objectContaining({ command: expect.objectContaining({ remoteOnlyForErasure: true,
+        account }) }) }));
   });
 
   it('reports retained local sign-in after a confirmed deletion as cleanup pending', async () => {

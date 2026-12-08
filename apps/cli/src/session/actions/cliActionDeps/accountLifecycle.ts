@@ -2,6 +2,8 @@ import axios from 'axios';
 import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ACCOUNT_DELETE_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountControlCommandRequestSchema,
+  ConnectedAccountDaemonControlResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import {
   ACCOUNT_ERASURE_CONFIRMATION_V1,
   ACCOUNT_ERASURE_HTTP_PATH_V1,
@@ -10,11 +12,50 @@ import {
   AccountErasureResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountErasure';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { fetchAccountProfile } from '@/api/accountProfile';
+import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
+import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { isCliTerminalAccountLifecycleActionId } from './terminalClientActions';
 
 const APP_REVIEW_REMEDY = 'Open Settings → Account → Delete account in the Happier app to review what this Home needs before deletion.';
+const MANUAL_REVOKE_NOTICE = 'Happier could not confirm access was revoked at every connected OAuth provider. Open each provider’s account settings and revoke Happier there.';
+
+async function revokeOauthBeforeErasure(params: Readonly<{ credentials: StoredCredentials; serverUrl: string;
+  accountId: string; signal?: AbortSignal }>): Promise<boolean> {
+  try {
+    const profile = await runWithServerHttpBaseUrl(params.serverUrl,
+      () => fetchAccountProfile({ token: params.credentials.token, signal: params.signal }));
+    if (profile.id !== params.accountId) return false;
+    const accounts = profile.connectedAccountsV4.filter(row => row.kind !== 'token');
+    if (accounts.length === 0) return true;
+    const machines = await fetchAccountMachineReplacements({ credentials: params.credentials, serverUrl: params.serverUrl });
+    if (!machines?.length) return false;
+    let allConfirmed = true;
+    for (const account of accounts) {
+      let confirmed = false;
+      for (const machine of machines) {
+        const command = ConnectedAccountControlCommandRequestSchema.parse({ v: 1, machineId: machine.id,
+          command: { operation: 'revokeAccount', account: account.ref, cleanupGroupReferences: false,
+            remoteOnlyForErasure: true } });
+        const result = await callMachineRpc({ credentials: params.credentials, serverUrl: params.serverUrl,
+          machineId: machine.id, method: CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
+          request: command, signal: params.signal }).then(value => ConnectedAccountDaemonControlResponseSchema.safeParse(value))
+          .catch(() => null);
+        if (result?.success && result.data.status === 'remoteOnly' && result.data.remoteStatus === 'remoteRevoked') {
+          confirmed = true;
+          break;
+        }
+      }
+      if (!confirmed) allConfirmed = false;
+    }
+    return allConfirmed;
+  } catch {
+    return false;
+  }
+}
 
 function refused(errorCode: string, details?: unknown): ActionExecuteFailure {
   return { ok: false, errorCode, error: errorCode, effectAttempted: false, ...(details === undefined ? {} : { details }) };
@@ -61,7 +102,11 @@ export function createCliAccountLifecycleAction(params: Readonly<{
         return { ok: false, errorCode: error.code, error: `Could not stop the daemon. Stop it and retry with ${command}.` };
       }
     }
-    const response = await axios.post<unknown>(`${params.serverHttpBaseUrl()}${ACCOUNT_ERASURE_HTTP_PATH_V1}`,
+    const serverUrl = params.serverHttpBaseUrl();
+    const manualRevokeRequired = !await revokeOauthBeforeErasure({ credentials: params.credentials,
+      serverUrl, accountId: input.accountId, signal: context.signal });
+    context.signal?.throwIfAborted();
+    const response = await axios.post<unknown>(`${serverUrl}${ACCOUNT_ERASURE_HTTP_PATH_V1}`,
       AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), {
         headers: { Authorization: `Bearer ${params.credentials.token}` },
         validateStatus: () => true,
@@ -80,8 +125,9 @@ export function createCliAccountLifecycleAction(params: Readonly<{
     try {
       await params.retireLocalSignIn(context.signal);
     } catch {
-      return { ok: true, result: erasure.data.status === 'deleted' ? { status: 'deleted_cleanup_pending' } : erasure.data };
+      return { ok: true, result: { ...(erasure.data.status === 'deleted' ? { status: 'deleted_cleanup_pending' as const } : erasure.data),
+        ...(manualRevokeRequired ? { manualRevokeNotice: MANUAL_REVOKE_NOTICE } : {}) } };
     }
-    return { ok: true, result: erasure.data };
+    return { ok: true, result: { ...erasure.data, ...(manualRevokeRequired ? { manualRevokeNotice: MANUAL_REVOKE_NOTICE } : {}) } };
   };
 }

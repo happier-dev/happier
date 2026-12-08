@@ -9,31 +9,37 @@ import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRu
 
 export type AccountDeletionLifecycleResult = AuthCredentialLifecycleResult & Readonly<{
     erasure: AccountErasureResponseV1 | null;
+    manualRevokeRequired?: true;
 }>;
 
 export class AccountDeletedLocalCleanupError extends Error {
     readonly retryLocalCleanup: () => Promise<AccountDeletionLifecycleResult>;
+    readonly manualRevokeRequired: boolean;
 
     constructor(
         retryLocalCleanup: () => Promise<AccountDeletionLifecycleResult>,
         readonly erasure: AccountErasureResponseV1,
+        manualRevokeRequired: boolean,
         options?: ErrorOptions,
     ) {
         super('account_deleted_local_cleanup_failed', options);
         this.name = 'AccountDeletedLocalCleanupError';
         this.retryLocalCleanup = retryLocalCleanup;
+        this.manualRevokeRequired = manualRevokeRequired;
     }
 }
 
 export async function completeAccountDeletion(params: Readonly<{
     target: ServerAccountScopeLifetime;
     deleteCurrentAccount(options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1>;
+    revokeOauthConnectedAccounts?: () => Promise<boolean>;
     detachAbsentDeploymentTargets?: (blocker: AccountErasureDeploymentBlockerV1) => Promise<Readonly<{ detachedCount: number }>>;
     logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
     confirmManagedResourceRemoval?: boolean;
 }>): Promise<AccountDeletionLifecycleResult> {
     let erasure: AccountErasureResponseV1 | null = null;
+    let manualRevokeRequired = false;
     const abortError = () => {
         const error = new Error('account_deletion_canceled');
         error.name = 'AbortError';
@@ -46,6 +52,9 @@ export async function completeAccountDeletion(params: Readonly<{
                 localOnly: true,
                 beforeMutation: async () => {
                     if (deleteRemotely) {
+                        if (params.revokeOauthConnectedAccounts) {
+                            manualRevokeRequired = !await params.revokeOauthConnectedAccounts().catch(() => false);
+                        }
                         let managedResourceDispositions: DeleteCurrentAccountOptions['managedResourceDispositions'];
                         let retriedAbsentDeploymentTargets = false;
                         while (true) {
@@ -84,9 +93,9 @@ export async function completeAccountDeletion(params: Readonly<{
                     await params.replace('/');
                 },
             });
-            return { ...lifecycle, erasure };
+            return { ...lifecycle, erasure, ...(manualRevokeRequired ? { manualRevokeRequired: true as const } : {}) };
         } catch (cause) {
-            if (erasure) throw new AccountDeletedLocalCleanupError(() => attempt(false), erasure, { cause });
+            if (erasure) throw new AccountDeletedLocalCleanupError(() => attempt(false), erasure, manualRevokeRequired, { cause });
             throw cause;
         }
     };

@@ -59,6 +59,8 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
   expectedCredentialRevision?: ConnectedServiceCredentialRevisionV1;
   cleanupGroupReferences: boolean;
   emergencyRevoke?: boolean;
+  /** Revoke upstream before Account erasure; the Home remains the credential-delete authority. */
+  remoteOnlyForErasure?: boolean;
   managedResourceDispositions?: readonly ManagedResourceDispositionV1[];
   token: string;
   signal?: AbortSignal;
@@ -76,7 +78,11 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
       remoteStatus: 'remoteRevoked' | 'remoteUnsupported' | 'remoteNotAttempted';
     }>
   | Readonly<{ status: 'outcome_unknown' }>
+  | Readonly<{ status: 'remote_only'; remoteStatus: 'remoteRevoked' | 'remoteUnsupported' }>
 > {
+  if (input.remoteOnlyForErasure && input.emergencyRevoke) {
+    throw new Error('Remote-only Account erasure cannot request local emergency deletion');
+  }
   const assertV4Support = () => {
     assertQualifiedConnectedAccountV4Support(input.resolveV4Support);
   };
@@ -121,7 +127,7 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
     if (!deleted) return Object.freeze({ status: 'outcome_unknown' as const });
     return Object.freeze({ status: 'deleted' as const, remoteStatus: 'remoteNotAttempted' as const });
   }
-  if (removalSupport === 'advertised') {
+  if (removalSupport === 'advertised' && !input.remoteOnlyForErasure) {
     await deleteCredential({ token: input.token, deletion: {
       ref: input.account, expectedCredentialRevision: currentRevision!, cleanupGroupReferences: input.cleanupGroupReferences,
       reviewOnly: true, ...reviewFields,
@@ -136,6 +142,8 @@ export async function revokeQualifiedConnectedAccount(input: Readonly<{
   const decision =
     decideQualifiedConnectedAccountRevocationSettlement(invocation.result);
   if (decision.status === 'outcome_unknown') return decision;
+  if (input.remoteOnlyForErasure) return Object.freeze({ status: 'remote_only' as const,
+    remoteStatus: decision.remoteStatus });
   input.signal?.throwIfAborted();
   const deleted = await settleLocalDeletion(Object.freeze({
     ref: input.account,

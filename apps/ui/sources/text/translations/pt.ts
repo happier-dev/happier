@@ -16551,6 +16551,7 @@ settingsSession: {
     deleteAccountFinishing: "Sua conta está desativada. A exclusão não foi concluída. Peça a um proprietário do Home para terminar de excluir os dados restantes.",
     deleteAccountFinishingCleanupFailed: "Sua conta está desativada e os dados dela não foram totalmente excluídos. Este dispositivo também não conseguiu terminar de encerrar a sessão. Tente novamente para limpar os dados de login deste dispositivo e peça a um proprietário do Home para concluir a exclusão.",
     deleteAccountCleanupFailedTitle: "Conta excluída",
+    deleteAccountOauthRevokeUnconfirmed: "O Happier excluiu sua conta, mas não conseguiu confirmar que todos os provedores OAuth conectados revogaram o acesso. Abra as configurações de cada provedor e revogue o acesso do Happier.",
     deleteAccountCleanupFailed: "O Home confirmou a exclusão, mas este dispositivo não conseguiu terminar de limpar os dados locais. Reabra o Happier e saia se a conta ainda aparecer.",
     encryptionUpdateFailed: "Falha ao atualizar a configuração de criptografia",
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `O Happier não conseguiu abrir a chave de criptografia de ${name}. Emparelhe esta máquina novamente ou remova-a da lista de máquinas e tente de novo.`,
