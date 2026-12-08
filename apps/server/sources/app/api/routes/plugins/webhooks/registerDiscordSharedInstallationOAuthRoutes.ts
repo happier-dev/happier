@@ -13,7 +13,7 @@ import { readHomeDiscordBotConfiguration } from '@/app/plugins/webhooks/homeDisc
 import { ensureDiscordGatewayWebhookRouteV1 } from '@/app/plugins/webhooks/routeStore';
 import { discordProviderInstallationIdV1 } from '@/app/plugins/webhooks/routingKind';
 import { issueSharedInstallationAuthorizationV1 } from '@/app/plugins/webhooks/sharedInstallationAuthorization';
-import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { buildPublicHomeUrl, resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 
@@ -39,7 +39,7 @@ async function readInstallationConfig(env: NodeJS.ProcessEnv) {
     if (!bot || !clientSecret || !publicUrl) return null;
     const discord = await import('@happier-dev/plugins-channel-discord/home-gateway');
     const route = await ensureDiscordGatewayWebhookRouteV1(discord.DISCORD_HOME_GATEWAY_CONTRIBUTION);
-    return route ? { ...bot, discord, clientSecret, routeId: route.routeId, redirectUri: new URL(CALLBACK_PATH, publicUrl).href } : null;
+    return route ? { ...bot, discord, clientSecret, routeId: route.routeId, redirectUri: buildPublicHomeUrl(publicUrl, CALLBACK_PATH).href } : null;
 }
 
 export function registerDiscordSharedInstallationOAuthRoutes(app: Fastify, options: Readonly<{

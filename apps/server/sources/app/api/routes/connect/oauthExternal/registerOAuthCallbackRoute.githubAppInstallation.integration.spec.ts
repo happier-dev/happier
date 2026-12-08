@@ -234,9 +234,11 @@ describe("OAuth callback GitHub App installation verification", () => {
         }
     });
 
-    it("consumes a GitHub.com manifest code once and immediately stores one encrypted registration", async () => {
+    it("keeps every manifest URL under the public Home prefix and consumes the code once", async () => {
+        const homePrefix = "/proxy/home";
+        const publicHome = `https://home.example.test${homePrefix}`;
         harness.resetEnv({
-            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: publicHome,
             HAPPIER_WEBAPP_URL: "https://app.example.test",
         });
         const account = await db.account.create({
@@ -268,7 +270,9 @@ describe("OAuth callback GitHub App installation verification", () => {
         registerManagedGitHubAppRoutes(app.withTypeProvider<ZodTypeProvider>() as never);
         registerOAuthCallbackRoute(app.withTypeProvider<ZodTypeProvider>());
         const launchTarget = new URL(started.authorizeUrl);
-        const launchPath = `${launchTarget.pathname}${launchTarget.search}`;
+        expect(launchTarget.pathname).toBe(`${homePrefix}/v1/identity/github-apps/manifest-setup/submit`);
+        // The reverse proxy strips its mount path before forwarding to the Home.
+        const launchPath = `${launchTarget.pathname.slice(homePrefix.length)}${launchTarget.search}`;
         const launch = await app.inject({ method: "GET", url: launchPath });
         const launchReplay = await app.inject({ method: "GET", url: launchPath });
         expect(launch.statusCode).toBe(200);
@@ -278,6 +282,11 @@ describe("OAuth callback GitHub App installation verification", () => {
         expect(launch.body).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
         expect(launch.body).not.toContain("<script>alert(1)</script>");
         expect(launchReplay.statusCode).toBe(410);
+        const manifest = manifestFromLaunch(launch.body);
+        expect(manifest.redirect_url).toBe(`${publicHome}/v1/oauth/github/callback`);
+        expect(manifest.callback_urls).toEqual([`${publicHome}/v1/oauth/github-app/callback`]);
+        const setupTarget = new URL(manifest.setup_url);
+        expect(`${setupTarget.origin}${setupTarget.pathname}`).toBe(`${publicHome}/v1/identity/github-apps/manifest-setup/complete`);
         const action = launch.body.match(/action="([^"]+)"/)?.[1]?.replace(/&amp;/gu, "&");
         const state = action ? new URL(action).searchParams.get("state") : null;
         expect(state).toBeTruthy();

@@ -28,20 +28,14 @@ export function normalizeHttpUrl(raw: string): string | null {
     return parsed.toString().replace(/\/+$/, "");
 }
 
-function appendUiPrefix(baseUrl: string, prefix: string): string {
-    const normalizedBaseUrl = normalizeHttpUrl(baseUrl);
-    if (!normalizedBaseUrl) return baseUrl;
-    const parsed = new URL(normalizedBaseUrl);
-    const normalizedPrefix = String(prefix ?? "").trim();
-    if (!normalizedPrefix || normalizedPrefix === "/") {
-        return parsed.toString().replace(/\/+$/, "");
-    }
-    const basePath = parsed.pathname.replace(/\/+$/, "");
-    const suffix = normalizedPrefix.startsWith("/") ? normalizedPrefix : `/${normalizedPrefix}`;
-    parsed.pathname = `${basePath}${suffix}` || "/";
-    parsed.search = "";
-    parsed.hash = "";
-    return parsed.toString().replace(/\/+$/, "");
+/** Resolves a Home route under the public deployment path, including a reverse proxy mount. */
+export function buildPublicHomeUrl(publicServerUrl: string, routePath: string): URL {
+    const url = new URL(publicServerUrl);
+    const suffix = routePath.startsWith("/") ? routePath : `/${routePath}`;
+    url.pathname = `${url.pathname.replace(/\/+$/u, "")}${suffix}`;
+    url.search = "";
+    url.hash = "";
+    return url;
 }
 
 export function resolveConfiguredCanonicalServerUrl(env: NodeJS.ProcessEnv): string | undefined {
@@ -72,7 +66,8 @@ export function resolveDerivedLocalUiWebappUrl(env: NodeJS.ProcessEnv): string |
     if (!publicServerUrl) return undefined;
     const uiConfig = resolveUiConfig(env);
     if (!uiConfig.dir) return undefined;
-    return appendUiPrefix(publicServerUrl, uiConfig.prefix);
+    const prefix = uiConfig.prefix.trim();
+    return buildPublicHomeUrl(publicServerUrl, prefix).href.replace(/\/+$/u, "");
 }
 
 export function resolveEffectiveWebappUrl(env: NodeJS.ProcessEnv): string | undefined {

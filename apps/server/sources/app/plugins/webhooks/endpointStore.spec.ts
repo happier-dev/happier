@@ -44,11 +44,11 @@ const target = {
     pluginId: "acme.github",
 } as const;
 
-it("publishes only HTTPS webhook URLs outside the explicit loopback development exception", () => {
+it("preserves the public Home prefix and requires HTTPS outside explicit loopback development", () => {
     expect(formatPluginWebhookEndpointPublicUrlV1(
         "https://server.example.test/base",
         "opaque-route",
-    )).toBe("https://server.example.test/v1/plugins/webhooks/opaque-route");
+    )).toBe("https://server.example.test/base/v1/plugins/webhooks/opaque-route");
     expect(formatPluginWebhookEndpointPublicUrlV1(
         "http://127.0.0.1:3000",
         "opaque-route",

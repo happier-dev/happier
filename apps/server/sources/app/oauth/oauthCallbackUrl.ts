@@ -1,3 +1,5 @@
+import { buildPublicHomeUrl } from '@/app/serverUrls/effectiveServerUrls';
+
 /** The route every OAuth provider's browser redirect returns to on this Home. */
 export const OAUTH_CALLBACK_ROUTE = '/v1/oauth/:provider/callback';
 
@@ -10,5 +12,5 @@ export function oauthCallbackUrl(
   publicServerUrl: string,
   providerId: string,
 ): string {
-  return `${publicServerUrl.replace(/\/$/u, '')}${OAUTH_CALLBACK_ROUTE.replace(':provider', providerId)}`;
+  return buildPublicHomeUrl(publicServerUrl, OAUTH_CALLBACK_ROUTE.replace(':provider', providerId)).href;
 }

@@ -7,6 +7,7 @@ export { createPluginWebhookCheckIdDigestV1 } from './checkIdDigest';
 
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { buildPublicHomeUrl } from "@/app/serverUrls/effectiveServerUrls";
 import type { validateHostedTelegramStatusNoticeBinding } from "@/app/workers/hostedWorkerExecution";
 import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
 
@@ -96,11 +97,7 @@ export type PluginWebhookEndpointStoreV1 = Readonly<{
 }>;
 
 export function formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl: string, opaqueRouteId: string): string {
-    const base = new URL(publicBaseUrl);
-    base.pathname = `/v1/plugins/webhooks/${opaqueRouteId}`;
-    base.search = "";
-    base.hash = "";
-    return PluginWebhookPublicUrlV1Schema.parse(base.toString());
+    return PluginWebhookPublicUrlV1Schema.parse(buildPublicHomeUrl(publicBaseUrl, `/v1/plugins/webhooks/${opaqueRouteId}`).href);
 }
 
 export async function releaseVerifiedPluginWebhookInstallationV1(params: Readonly<{

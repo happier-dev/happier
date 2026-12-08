@@ -7,7 +7,7 @@ import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/ma
 import { resolveOauthStateAttemptTtlMsFromEnv } from "@/app/api/routes/connect/oauthExternal/oauthExternalConfig";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { createOutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
-import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { buildPublicHomeUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
@@ -183,7 +183,7 @@ export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAut
 
     const callbackUrl = oauthCallbackUrl(publicServerUrl, GITHUB_CALLBACK_PROVIDER_ID);
     const userAuthorizationCallbackUrl = managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl);
-    const setupUrl = new URL("/v1/identity/github-apps/manifest-setup/complete", publicServerUrl);
+    const setupUrl = buildPublicHomeUrl(publicServerUrl, "/v1/identity/github-apps/manifest-setup/complete");
     setupUrl.searchParams.set("state", state);
     setupUrl.searchParams.set("registration_id", registrationId);
     const appName = params.appName.trim();
@@ -224,7 +224,7 @@ export async function beginGitHubAppManifestSetup(params: GitHubAppManagementAut
         await db.repeatKey.delete({ where: { key: `oauth_state_${sid}` } }).catch(() => undefined);
         return { status: "github_app_not_configured" };
     }
-    const authorizeUrl = new URL("/v1/identity/github-apps/manifest-setup/submit", publicServerUrl);
+    const authorizeUrl = buildPublicHomeUrl(publicServerUrl, "/v1/identity/github-apps/manifest-setup/submit");
     authorizeUrl.searchParams.set("handle", launchHandle);
     return { status: "ready", authorizeUrl: authorizeUrl.toString() };
 }

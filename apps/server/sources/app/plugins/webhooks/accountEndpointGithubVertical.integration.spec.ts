@@ -1159,10 +1159,11 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         const secret = "shared-installation-signing-secret";
         let providerAuthorizes = true;
         const app = createAuthenticatedTestApp();
+        const homePrefix = "/proxy/home";
         const env: NodeJS.ProcessEnv = {
             HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
             HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
-            HAPPIER_PUBLIC_SERVER_URL: PUBLIC_SERVER_URL,
+            HAPPIER_PUBLIC_SERVER_URL: provider === "slack" ? `${PUBLIC_SERVER_URL}${homePrefix}` : PUBLIC_SERVER_URL,
             HAPPIER_ALWAYS_ON_SLACK_APP_ID: appId,
             HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID: "test-slack-client",
             HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: "server-only-client-secret",
@@ -1229,10 +1230,12 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect(start.statusCode).toBe(200);
             const authorizeUrl = new URL(start.json().authorizeUrl);
             const callbackUrl = new URL(authorizeUrl.searchParams.get("redirect_uri")!);
+            if (provider === "slack") expect(callbackUrl.pathname).toBe(`${homePrefix}/v1/plugins/webhooks/slack/callback`);
             callbackUrl.searchParams.set("state", authorizeUrl.searchParams.get("state")!);
             callbackUrl.searchParams.set("code", "test-provider-code");
-            const callback = await app.inject({ method: "GET", url: callbackUrl.pathname + callbackUrl.search });
-            return { callback, callbackUrl };
+            const callbackPath = (provider === "slack" ? callbackUrl.pathname.slice(homePrefix.length) : callbackUrl.pathname) + callbackUrl.search;
+            const callback = await app.inject({ method: "GET", url: callbackPath });
+            return { callback, callbackPath };
         };
         const redeemSlackInstallation = (accountId: string, pending: string) => app.inject({
             method: "POST",
@@ -1242,10 +1245,10 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         });
         let slackChannel: Awaited<ReturnType<typeof prepareRedeemedSlackChannel>> | undefined;
         const issueProof = async (accountId: string): Promise<string> => {
-            const { callback, callbackUrl } = await authorize(accountId);
+            const { callback, callbackPath } = await authorize(accountId);
             expect(callback.statusCode).toBe(302);
             const returned = new URL(callback.headers.location!);
-            const replay = await app.inject({ method: "GET", url: callbackUrl.pathname + callbackUrl.search });
+            const replay = await app.inject({ method: "GET", url: callbackPath });
             if (provider === "slack") {
                 expect(replay.statusCode).toBe(403);
                 expect(returned.href).not.toContain(slackBotToken);

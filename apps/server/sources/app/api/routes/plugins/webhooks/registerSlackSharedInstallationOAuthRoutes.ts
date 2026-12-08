@@ -14,7 +14,7 @@ import { findBoundProviderInstallationV1 } from "@/app/plugins/webhooks/endpoint
 import { slackProviderInstallationIdV1 } from "@/app/plugins/webhooks/routingKind";
 import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
 import { issueSharedInstallationAuthorizationInTxV1 } from "@/app/plugins/webhooks/sharedInstallationAuthorization";
-import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { buildPublicHomeUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { decryptString, encryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
@@ -70,7 +70,7 @@ async function readSlackInstallationConfig(env: NodeJS.ProcessEnv, configure = f
         opaqueRouteId, verifierKind: slackSharedWebhook.verifierKind, contribution: slackSharedWebhook,
         ...(signingSecret ? { initialSecret: signingSecret } : {}),
     }));
-    return route ? { appId, clientId, clientSecret, scope, routeId: route.id, redirectUri: new URL(CALLBACK_PATH, publicUrl).href } : null;
+    return route ? { appId, clientId, clientSecret, scope, routeId: route.id, redirectUri: buildPublicHomeUrl(publicUrl, CALLBACK_PATH).href } : null;
 }
 
 export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options: Readonly<{

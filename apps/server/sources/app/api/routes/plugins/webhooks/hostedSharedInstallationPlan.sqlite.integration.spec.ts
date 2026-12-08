@@ -34,7 +34,7 @@ describe('shared app installation eligibility', () => {
         const paid = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const defaults = {
             HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1',
-            HAPPIER_PUBLIC_SERVER_URL: 'https://happier.example',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://happier.example/proxy/home',
             HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: '123456789012345678', HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: 'fixture-token',
             HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: 'fixture-secret',
             HAPPIER_ALWAYS_ON_SLACK_APP_ID: 'A123ABC456', HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID: 'fixture-client',
@@ -56,7 +56,9 @@ describe('shared app installation eligibility', () => {
         // Establish that the fixture can complete an install start through the real route.
         const selfHosted = await install(free.id);
         expect(selfHosted.statusCode).toBe(200);
-        expect(new URL(selfHosted.json().authorizeUrl).searchParams.get('state')).toBeTruthy();
+        const authorizeUrl = new URL(selfHosted.json().authorizeUrl);
+        expect(authorizeUrl.searchParams.get('state')).toBeTruthy();
+        expect(authorizeUrl.searchParams.get('redirect_uri')).toBe(`https://happier.example/proxy/home/v1/plugins/webhooks/${provider}/callback`);
         const previousAttempts = await db.repeatKey.count();
         const refused = await install(free.id, plans);
         expect(refused.statusCode).toBe(403);
