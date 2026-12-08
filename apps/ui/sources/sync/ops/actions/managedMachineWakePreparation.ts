@@ -4,7 +4,10 @@ import { prepareManagedMachineWakeChildren, type ManagedWakePreparationReads } f
 import { createManagedMachineActionClient, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
+import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
@@ -25,6 +28,42 @@ export async function prepareUiManagedMachineWake(
     // receiver. The app only prepares operations that need an enrolled daemon.
     if (request.machineRuntimeDemand.target.kind === 'managed-machine') return null;
     if (!account) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    // An active mounted own-Account Session already has push-current target facts
+    // in storage, and accepted-input wake preparation returns null anyway. Home's
+    // execution-authorization and the daemon's send owner still enforce live authority.
+    if (composerSend && request.actionId === 'session.message.send' && request.context.surface === 'ui'
+        && request.approvalReplay !== true && request.machineRuntimeDemand.activation === 'accepted-input'
+        && request.machineRuntimeDemand.target.kind === 'session') {
+        const state = storage.getState();
+        const sessionId = request.machineRuntimeDemand.target.sessionId;
+        if (areServerAccountScopesEqual(state.profileScope, account.accountLifetime.scope)) {
+            const liveSession = state.sessions[sessionId];
+            const liveTarget = liveSession
+                ? readMachineControlTargetForSession({ ...account.accountLifetime.scope, sessionId }) : null;
+            const liveFacts = liveSession && liveTarget
+                ? projectSessionMessageTarget({ session: liveSession, target: liveTarget }) : null;
+            if (liveFacts && !liveFacts.stopped && !liveFacts.archived && !liveFacts.isRecipient && liveFacts.machineId !== null) {
+                const machine = resolveServerScopedMachine(state, account.serverId, liveFacts.machineId);
+                if (machine && machine.managedInputRuntime?.state !== 'starting') {
+                    const { serverId, accountId, endpointUrl, credentialAuthorityKind } = account;
+                    const targetFacts = { facts: liveFacts, serverId, accountId, endpointUrl, credentialAuthorityKind, hiddenByHome: false };
+                    return {
+                        children: [],
+                        executeAdmittedAction: execution => {
+                            const execute: typeof execution.execute = (context, target) => {
+                                const original = !target || target.machineId === targetFacts.facts.machineId
+                                    && (target.serverId === undefined || target.serverId === serverId);
+                                const sendContext: SessionMessageTargetContext = original
+                                    ? { ...context, [preparedSessionMessageTarget]: targetFacts } : context;
+                                return execution.execute(sendContext, target);
+                            };
+                            return execute(execution.context);
+                        },
+                    };
+                }
+            }
+        }
+    }
     let facts: ReturnType<typeof projectSessionMessageTarget> | undefined;
     const captureTarget = request.actionId === 'session.message.send' ? (read: SessionTargetRead) => {
         facts = projectSessionMessageTarget(read);

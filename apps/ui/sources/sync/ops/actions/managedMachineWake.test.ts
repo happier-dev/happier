@@ -7,13 +7,14 @@ import { createActionExecutor, createHostReviewedChildPortV1, readHostReviewedCh
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { storage } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { prepareUiManagedMachineWake } from './managedMachineWakePreparation';
+import { preparedSessionMessageTarget, type SessionMessageTargetContext } from './sessionMessageDelivery';
 
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0 }));
@@ -392,5 +393,105 @@ describe('managed explicit execution readiness', () => {
             await flushHookEffects();
             expect(requests).toHaveLength(readsBeforeDisposeNotification);
         } finally { signal.abort(); await operation.catch(() => {}); account.dispose(); await homes.dispose(); }
+    });
+
+    it('skips pre-send Session and Machine HTTP reads for an active mounted Composer send while keeping fresh reads for a stopped Session', async () => {
+        const homeRequests: string[] = [];
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'a', serverUrl: 'https://composer-send-fastpath.test', serverIdentityId: 'srv_composer_fast', accountId: 'owner' }],
+            route: request => {
+                homeRequests.push(`${request.method} ${request.path}`);
+                if (request.path === '/v2/sessions/sess-stopped') {
+                    return Response.json({
+                        session: {
+                            id: 'sess-stopped', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+                            metadata: JSON.stringify({ path: '/repo', host: 'box', machineId: 'm1' }),
+                            metadataVersion: 1, agentState: null, agentStateVersion: 0,
+                            dataEncryptionKey: null, encryptionMode: 'plain', archivedAt: null,
+                        },
+                    });
+                }
+                return undefined;
+            },
+        });
+        const account = await captureLazyActionAccountContext(homes.homes.a!.id);
+        const signal = new AbortController();
+        try {
+            const scope = account.accountLifetime.scope;
+            const machine = createMachineFixture({
+                id: 'm1', active: true, presenceProtocolVersion: 1, managedMachineRef: null,
+            });
+            storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+            observeMachinePresenceForTest(scope, ['m1']);
+            const activeSession = {
+                ...createSessionFixture({
+                    id: 'sess-active',
+                    active: true,
+                    archivedAt: null,
+                    metadata: { path: '/repo', host: 'box', machineId: 'm1' },
+                }),
+                serverId: scope.serverId,
+            };
+            const stoppedSession = {
+                ...createSessionFixture({
+                    id: 'sess-stopped',
+                    active: false,
+                    archivedAt: null,
+                    metadata: { path: '/repo', host: 'box', machineId: 'm1' },
+                }),
+                serverId: scope.serverId,
+            };
+            storage.setState({
+                profileScope: scope,
+                sessions: {
+                    ...storage.getState().sessions,
+                    'sess-active': activeSession,
+                    'sess-stopped': stoppedSession,
+                },
+            });
+
+            const context: ActionExecutorContext = { surface: 'ui', signal: signal.signal };
+            homeRequests.length = 0;
+            const activePlan = await prepareUiManagedMachineWake({
+                actionId: 'session.message.send',
+                input: { sessionId: 'sess-active', message: 'hello' },
+                context,
+                machineRuntimeDemand: { target: { kind: 'session', sessionId: 'sess-active' }, activation: 'accepted-input' },
+            }, account, true);
+
+            expect(homeRequests).toEqual([]);
+            if (!activePlan || 'ok' in activePlan || !activePlan.executeAdmittedAction) {
+                throw new Error('Expected prepared target continuation for active mounted Composer send');
+            }
+            let deliveredContext: SessionMessageTargetContext | undefined;
+            await activePlan.executeAdmittedAction({
+                actionId: 'session.message.send',
+                input: { sessionId: 'sess-active', message: 'hello' },
+                context,
+                execute: async (nextContext) => {
+                    deliveredContext = nextContext as SessionMessageTargetContext;
+                    return { ok: true, result: { status: 'accepted', localId: 'l1' } };
+                },
+            });
+            expect(deliveredContext?.[preparedSessionMessageTarget]?.facts).toMatchObject({
+                sessionId: 'sess-active',
+                machineId: 'm1',
+                stopped: false,
+                archived: false,
+                isRecipient: false,
+            });
+
+            await prepareUiManagedMachineWake({
+                actionId: 'session.message.send',
+                input: { sessionId: 'sess-stopped', message: 'wake' },
+                context,
+                machineRuntimeDemand: { target: { kind: 'session', sessionId: 'sess-stopped' }, activation: 'accepted-input' },
+            }, account, true);
+            expect(homeRequests.some(req => req.includes('/v2/sessions/sess-stopped'))).toBe(true);
+        } finally {
+            signal.abort();
+            account.dispose();
+            await homes.dispose();
+        }
     });
 });
