@@ -11,6 +11,7 @@ import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { createProviderAccountUsageHistoryRetentionRule } from '@/app/retention/rules/providerAccountUsageHistoryRetentionRule';
+import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
 import { buildProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { sealProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjectionCrypto';
 import { createProviderAccountUsageRecord } from '../providerAccountUsage/recordStorage';
@@ -428,7 +429,11 @@ describe('qualified usage day summaries', () => {
             expect((await write(payload)).statusCode).toBe(409);
             // Invalidated proof never authorizes deletion before the normal
             // producer merges and seals the newly accepted detail.
-            const policy = { ...readRetentionPolicyFromEnv({}), enabled: true };
+            const policy = readRetentionPolicyFromEnv({
+                HAPPIER_SERVER_RETENTION__ENABLED: '1',
+                HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE: 'delete_older_than',
+                HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS: '90',
+            });
             const sweep = (rule = createProviderAccountUsageHistoryRetentionRule(), dryRun = false, now = new Date(dayStartAtMs + 91 * 86_400_000)) => rule.run({
                 policy, now, batchSize: 1, maxDeletesPerRulePerRun: 1, maxCandidatesPerRulePerRun: 1, dryRun,
             });
@@ -477,6 +482,15 @@ describe('qualified usage day summaries', () => {
                 observedAt: new Date(dayStartAtMs - 1000), payload: detail[0]!.payload } });
             const witness = { id: detail[0]!.id, observedAtMs: detail[0]!.observedAt.getTime() };
             expect((await app.inject({ method: 'GET', url: historyUrl({ witness }), headers })).json().entries).toHaveLength(1);
+            const defaultSweep = await runRetentionSweep({
+                policy: readRetentionPolicyFromEnv({
+                    HAPPIER_SERVER_RETENTION__ENABLED: '1',
+                    HAPPIER_SERVER_RETENTION__DRY_RUN: '0',
+                }),
+                now: new Date(dayStartAtMs + 91 * 86_400_000),
+            });
+            expect(defaultSweep.byRule.providerAccountUsageHistory).toBe(0);
+            expect(await db.providerAccountUsageHistory.count({ where: { accountId: account.id } })).toBe(3);
             expect((await sweep(createProviderAccountUsageHistoryRetentionRule(), false,
                 new Date(dayStartAtMs + 90 * 86_400_000 + 1000))).deleted).toBe(0);
             const dryRule = createProviderAccountUsageHistoryRetentionRule();
