@@ -241,7 +241,9 @@ async function readExactDiscussionMessageRowsInTx(
     tx: Tx, references: readonly ExactMessageReference[], throughSeq?: number,
 ): Promise<DiscussionMessageRow[]> {
     const rows: DiscussionMessageRow[] = [];
-    for (const chunk of portableQueryChunks({ values: references, bindingsPerValue: 2, fixedBindings: throughSeq === undefined ? 0 : 1 })) {
+    // Reserve Prisma's paging operands in addition to the optional sequence bound.
+    const fixedBindings = 2 + (throughSeq === undefined ? 0 : 1);
+    for (const chunk of portableQueryChunks({ values: references, bindingsPerValue: 2, fixedBindings })) {
         rows.push(...await tx.discussionMessage.findMany({ where: {
             OR: chunk.map(({ discussionId, messageId }) => ({ discussionId, id: messageId })),
             ...(throughSeq === undefined ? {} : { seq: { lte: throughSeq } }),

@@ -16,7 +16,7 @@ import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sess
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createDiscussion, postDiscussionMessage } from './mutations';
 import { inviteDiscussionParticipant } from './accessService';
-import { listDiscussions } from './queries';
+import { listDiscussions, readExactDiscussionMessages } from './queries';
 import { encodeDiscussionListCursorV1 } from './pagination';
 import { setDiscussionReadCursor } from './readState';
 import type { DiscussionDocSource } from './docPassages';
@@ -34,6 +34,23 @@ describe('Discussion owner cost contracts (SQLite; not PostgreSQL lock evidence)
     afterAll(async () => { await harness?.close(); });
 
     discussionFollowPublicationCostContracts();
+
+    it('reads exact Discussion messages across the SQLite pair limit', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const input = { authentication, actorAccountId: owner.id };
+        const created = await createDiscussion({ ...input, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Exact messages' } },
+            firstMessage: { localId: randomUUID(), content: body('First'), mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        const message = await db.discussionMessage.findFirstOrThrow({ where: { discussionId }, select: { id: true } });
+        const result = await readExactDiscussionMessages({ ...input, messages: [
+            ...Array.from({ length: 1_050 }, (_, i) => ({ discussionId, messageId: `missing-message-${i}` })),
+            { discussionId, messageId: message.id },
+        ] });
+        expect(result).toMatchObject({ ok: true, value: { discussions: [{ discussionId, messages: [{ id: message.id }] }] } });
+    });
 
     it('measures physical append/read-marker SQL and suppresses publications on retries and equal or older reads', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
