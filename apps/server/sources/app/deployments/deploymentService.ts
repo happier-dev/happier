@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { DeploymentReceiptHeaderV1Schema, DeploymentReceiptResultV1Schema, DeploymentTeardownDispositionV1Schema, computeDeploymentTransitionRequestDigestV1,
+import { DeploymentTeardownDispositionV1Schema, computeDeploymentTransitionRequestDigestV1,
     hasDeploymentReceiptContentV1, deploymentOperationForRootActionV1,
     selectDeploymentTeardownDomainScopeV1,
     type DeploymentDeployAdmissionInputV1, type DeploymentRollbackAdmissionInputV1, type DeploymentPromoteAdmissionInputV1, type DeploymentTeardownAdmissionInputV1, type DeploymentTransitionInputV1,
-    type DeploymentCancelInputV1, type DeploymentCancelTransitionInputV1 } from '@happier-dev/protocol';
+    type DeploymentCancelInputV1, type DeploymentCancelTransitionInputV1, type DeploymentReceiptHeaderV1, type DeploymentReceiptResultV1 } from '@happier-dev/protocol';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackSourceEligibleV1, DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackSourceEligibleV1, DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1, type DeploymentStateV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
@@ -26,7 +26,7 @@ import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEn
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { admitDeploymentStoredContentsInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentReceiptContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
-import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, publishDeploymentTelemetryOriginChangeInTx, readDeploymentTelemetryPublicationAccountIdsInTx, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
+import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesBatchInTx, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, publishDeploymentTelemetryOriginChangeInTx, readDeploymentTelemetryPublicationAccountIdsInTx, stampDeploymentTelemetryAssignmentInTx, type DeploymentChangePublicationEntry } from './deploymentPublication';
 import { readDeploymentTargetsInTx } from './deploymentTargetLinkService';
 import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx } from './deploymentDomainService';
 import { admitDeploymentPendingInTx } from './deploymentPendingService';
@@ -69,11 +69,13 @@ export type DeploymentReceiptHeaderRow = Pick<
     | 'predecessorDeploymentId' | 'restoreBackupId' | 'rollbackOfDeploymentId'
     | 'promotedFromDeploymentId' | 'cancelRequestedAt' | 'requestedAt' | 'startedAt' | 'settledAt'
 >;
-export function projectDeploymentReceiptHeader(row: DeploymentReceiptHeaderRow) {
+export function projectDeploymentReceiptHeader(row: DeploymentReceiptHeaderRow): DeploymentReceiptHeaderV1 {
     const acceptedExecution = readDeploymentAcceptedExecution(row);
-    return DeploymentReceiptHeaderV1Schema.parse({
+    return {
         v: 1, id: row.id, environmentId: row.environmentId, targetLinkId: row.targetLinkId, revision: row.revision,
-        operation: row.operation, state: row.state, requestKey: row.requestKey, requestedByAccountId: row.requestedByAccountId,
+        operation: row.operation as DeploymentReceiptHeaderV1['operation'],
+        state: row.state as DeploymentReceiptHeaderV1['state'],
+        requestKey: row.requestKey, requestedByAccountId: row.requestedByAccountId,
         actionOperationId: row.actionOperationId, contentArtifactId: row.contentArtifactId,
         contentHeaderVersion: row.contentHeaderVersion, contentBodyVersion: row.contentBodyVersion,
         ...(row.originRunId ? { originRunId: row.originRunId } : {}),
@@ -86,15 +88,23 @@ export function projectDeploymentReceiptHeader(row: DeploymentReceiptHeaderRow) 
         ...(row.cancelRequestedAt ? { cancelRequestedAtMs: row.cancelRequestedAt.getTime() } : {}),
         requestedAtMs: row.requestedAt.getTime(), ...(row.startedAt ? { startedAtMs: row.startedAt.getTime() } : {}),
         ...(row.settledAt ? { settledAtMs: row.settledAt.getTime() } : {}),
-    });
+    };
 }
 
-function receiptResult(row: Pick<Receipt, 'id' | 'environmentId' | 'revision' | 'state'>, environmentRevision: number, environmentRemoved = false) {
-    const result = DeploymentReceiptResultV1Schema.parse({ ok: true, environmentId: row.environmentId, revision: environmentRevision,
-        deploymentId: row.id, deploymentRevision: row.revision, state: row.state,
-        ...(environmentRemoved ? { environmentRemoved: true } : {}) });
-    if (!result.ok || !('deploymentId' in result)) throw new Error('Persisted deployment receipt has no receipt identity');
-    return result;
+function receiptResult(
+    row: Pick<Receipt, 'id' | 'environmentId' | 'revision' | 'state'>,
+    environmentRevision: number,
+    environmentRemoved = false,
+): Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }> {
+    return {
+        ok: true,
+        environmentId: row.environmentId,
+        revision: environmentRevision,
+        deploymentId: row.id,
+        deploymentRevision: row.revision,
+        state: row.state as DeploymentStateV1,
+        ...(environmentRemoved ? { environmentRemoved: true } : {}),
+    };
 }
 
 /** Submitted content versions describe the incumbent receipt; only the Artifact writer advances them. */
@@ -196,21 +206,36 @@ export async function settleDeploymentsOnControllerOffline(machineId: string, we
             });
             if (changed.count !== chunk.length) throw new Error('Locked deployment receipt changed during controller loss');
         }
+        const publications: DeploymentChangePublicationEntry[] = [];
         for (const current of currentReceipts) {
             const custody = custodies.get(current.environment.projectSourceId);
             if (!custody) continue;
             const accountIds = audiencesBySourceId.get(current.environment.projectSourceId)!;
             if (current.environment.pendingDeployContent !== null) {
-                await publishDeploymentChangesInTx(tx, custody, current.environmentId, current.environment.revision, undefined, false, accountIds);
+                publications.push({
+                    projectSourceId: custody.source.id,
+                    environmentId: current.environmentId,
+                    revision: current.environment.revision,
+                    accountIds,
+                });
             }
             const previous = DeploymentStateV1Schema.parse(current.state);
             const revision = current.revision + 1;
             const completion = projectDeploymentReceiptCompletionV1(previous, {
                 state: 'outcome_unknown', settledAt: wentOfflineAt, cancelRequestedAt: null,
             }, revision, wentOfflineAt.getTime());
-            await publishDeploymentChangesInTx(tx, custody, current.environmentId, revision, current.id, true, accountIds, completion,
-                current.requestedByAccountId);
+            publications.push({
+                projectSourceId: custody.source.id,
+                environmentId: current.environmentId,
+                revision,
+                deploymentId: current.id,
+                activityChanged: true,
+                accountIds,
+                completion,
+                completionRequesterAccountId: current.requestedByAccountId,
+            });
         }
+        await publishDeploymentChangesBatchInTx(tx, publications);
     });
 }
 
@@ -592,8 +617,9 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && (input.state === 'queued' || input.state === 'running' || input.state === 'succeeded' || input.state === 'running_unverified')) {
         return deploymentFailure('deployment_conflict');
     }
-    if (row.revision !== input.expectedRevision || (!resumedTeardown && !observedSettlement && (!canTransitionDeploymentV1(DeploymentStateV1Schema.parse(row.state), input.state)
-        || isDeploymentSettledV1(DeploymentStateV1Schema.parse(row.state))))) return deploymentFailure('deployment_conflict');
+    const currentState = row.state as DeploymentStateV1;
+    if (row.revision !== input.expectedRevision || (!resumedTeardown && !observedSettlement && (!canTransitionDeploymentV1(currentState, input.state)
+        || isDeploymentSettledV1(currentState)))) return deploymentFailure('deployment_conflict');
     if (observedSettlement || row.operation === 'teardown' && (input.state === 'running' || input.teardownProof)) {
         const newer = await tx.deployment.findFirst({ where: { targetLinkId: link.id, id: { not: row.id },
             state: { not: DEPLOYMENT_SKIPPED_STATE_V1 },
@@ -771,11 +797,10 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
     }
     const deploymentRevision = input.expectedRevision + 1;
-    const previousState = DeploymentStateV1Schema.parse(row.state);
     await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, deploymentRevision, row.id,
-        !isDeepStrictEqual(projectDeploymentReceiptActivityV1(previousState),
+        !isDeepStrictEqual(projectDeploymentReceiptActivityV1(currentState),
             projectDeploymentReceiptActivityV1(input.state)), accountIds,
-        projectDeploymentReceiptCompletionV1(previousState,
+        projectDeploymentReceiptCompletionV1(currentState,
             { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
             deploymentRevision, now.getTime()),
         row.requestedByAccountId);

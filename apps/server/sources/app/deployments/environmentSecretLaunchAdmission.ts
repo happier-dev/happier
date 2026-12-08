@@ -1,7 +1,7 @@
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionResultV1Schema, type EnvironmentSecretAdmissionRequestV1, type EnvironmentSecretLaunchAdmissionResultV1, type MachineConnectorSecretGrantInputV1, type MachineConnectorSecretGrantResultV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
+import { computeEnvironmentSecretLaunchAdmissionDigestV1, type EnvironmentSecretAdmissionRequestV1, type EnvironmentSecretLaunchAdmissionResultV1, type MachineConnectorSecretGrantInputV1, type MachineConnectorSecretGrantResultV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import type { DeploymentRestoreNativeAdmissionV1, DeploymentBackupNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
@@ -265,20 +265,22 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
     }
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
     if (input.targetLinkId !== undefined && input.targetLinkId !== loaded.row.runtimeTargetLinkId) return deploymentFailure('deployment_access_denied');
-    const link = loaded.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({
-        where: { id: loaded.row.runtimeTargetLinkId, environmentId: loaded.row.id, deletedAt: null },
-        include: { machines: { orderBy: { position: 'asc' } } },
-    }) : null;
+    const [link, managedDataLinks, domainDestinations] = await Promise.all([
+        loaded.row.runtimeTargetLinkId ? tx.deploymentTargetLink.findFirst({
+            where: { id: loaded.row.runtimeTargetLinkId, environmentId: loaded.row.id, deletedAt: null },
+            include: { machines: { orderBy: { position: 'asc' } } },
+        }) : Promise.resolve(null),
+        readCurrentManagedDataTargetLinksInTx(tx, { environmentId: loaded.row.id,
+            targetLinkIds: input.dataRoleTargetLinkIds ?? [] }),
+        readDeploymentDomainOperationalDestinationsInTx(tx, {
+            environmentId: loaded.row.id, domainIds: input.domainIds ?? [],
+        }),
+    ]);
     if (loaded.row.runtimeTargetLinkId && !link) return deploymentFailure('deployment_access_denied');
     const runtimeMachines = link ? readDeploymentTargetRuntimeInstallations(link) : [];
-    const managedDataLinks = await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: loaded.row.id,
-        targetLinkIds: input.dataRoleTargetLinkIds ?? [] });
     if (managedDataLinks === null) return deploymentFailure('deployment_access_denied');
     const dataControllerId = managedDataLinks.length ? loaded.row.controllerMachineId : null;
     if (managedDataLinks.length && !dataControllerId) return deploymentFailure('deployment_access_denied');
-    const domainDestinations = await readDeploymentDomainOperationalDestinationsInTx(tx, {
-        environmentId: loaded.row.id, domainIds: input.domainIds ?? [],
-    });
     const recipients = [...runtimeMachines.map(member => ({ machineId: member.machineId,
         installationId: member.installationId, role: 'target' as const })),
         ...(loaded.row.buildMachineId ? [{ machineId: loaded.row.buildMachineId, role: 'build' as const }] : []),
@@ -286,7 +288,13 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
         ...(dataControllerId ? [{ machineId: dataControllerId, role: 'controller' as const }] : []),
         ...domainDestinations.domains.flatMap(domain => domain.placements.map(placement => ({ machineId: placement.machineId,
             installationId: placement.installationId, role: 'target' as const })))];
-    const placements = await admitDeploymentMachinesInTx(tx, loaded.admission.owner, recipients);
+    const [placements, copyRestoreRecipient, grants] = await Promise.all([
+        admitDeploymentMachinesInTx(tx, loaded.admission.owner, recipients),
+        input.copyRestoreRecipient
+            ? admitDeploymentCopyRestoreRecipientInTx(tx, actorAccountId, input.copyRestoreRecipient)
+            : Promise.resolve(undefined),
+        readEnvironmentMachineSecretGrantsInTx(tx, { environmentId: loaded.row.id }),
+    ]);
     if (!placements.ok) return placements;
     const keys = new Map<string, { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }>();
     for (const [machineId, placement] of placements.placements) {
@@ -298,22 +306,49 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
     }
     if (domainDestinations.domains.some(domain => domain.placements.some(placement =>
         keys.get(placement.machineId)?.publicKey !== placement.installationPublicKey))) return deploymentFailure('deployment_access_denied');
-    const copyRestoreRecipient = input.copyRestoreRecipient
-        ? await admitDeploymentCopyRestoreRecipientInTx(tx, actorAccountId, input.copyRestoreRecipient) : undefined;
     if (copyRestoreRecipient && !copyRestoreRecipient.ok) return copyRestoreRecipient;
-    return EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: true,
-        grants: await readEnvironmentMachineSecretGrantsInTx(tx, { environmentId: loaded.row.id }),
-        bindingPreparation: { runtimeInstallations: runtimeMachines.map(member => keys.get(member.machineId)),
-            domainDestinations: { status: domainDestinations.status, domains: domainDestinations.domains.map(domain => ({
-                domainId: domain.domainId, installations: domain.placements.map(placement => ({ machineId: placement.machineId,
-                    installationId: placement.installationId, publicKey: placement.installationPublicKey,
-                    xWingPublicKey: keys.get(placement.machineId)?.xWingPublicKey })),
-            })) },
-            ...(loaded.row.buildMachineId ? { buildInstallation: keys.get(loaded.row.buildMachineId) } : {}),
-            ...(input.buildMachineId ? { proposedBuildInstallation: keys.get(input.buildMachineId) } : {}),
-            ...(dataControllerId ? { controllerInstallation: keys.get(dataControllerId) } : {}),
-            ...(copyRestoreRecipient?.ok ? { copyRestoreInstallation: { machineId: copyRestoreRecipient.machineId,
+    const runtimeInstallations: { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }[] = [];
+    for (const member of runtimeMachines) {
+        const entry = keys.get(member.machineId);
+        if (!entry) return deploymentFailure('deployment_access_denied');
+        runtimeInstallations.push(entry);
+    }
+    const buildInstallation = loaded.row.buildMachineId ? keys.get(loaded.row.buildMachineId) : undefined;
+    if (loaded.row.buildMachineId && !buildInstallation) return deploymentFailure('deployment_access_denied');
+    const proposedBuildInstallation = input.buildMachineId ? keys.get(input.buildMachineId) : undefined;
+    if (input.buildMachineId && !proposedBuildInstallation) return deploymentFailure('deployment_access_denied');
+    const controllerInstallation = dataControllerId ? keys.get(dataControllerId) : undefined;
+    if (dataControllerId && !controllerInstallation) return deploymentFailure('deployment_access_denied');
+    const projectedDomains: { domainId: string; installations: { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }[] }[] = [];
+    for (const domain of domainDestinations.domains) {
+        const installations: { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }[] = [];
+        for (const placement of domain.placements) {
+            const xWingPublicKey = keys.get(placement.machineId)?.xWingPublicKey;
+            if (!xWingPublicKey) return deploymentFailure('deployment_access_denied');
+            installations.push({
+                machineId: placement.machineId,
+                installationId: placement.installationId,
+                publicKey: placement.installationPublicKey,
+                xWingPublicKey,
+            });
+        }
+        projectedDomains.push({ domainId: domain.domainId, installations });
+    }
+    return {
+        ok: true,
+        grants,
+        bindingPreparation: {
+            runtimeInstallations,
+            domainDestinations: { status: domainDestinations.status, domains: projectedDomains },
+            ...(buildInstallation ? { buildInstallation } : {}),
+            ...(proposedBuildInstallation ? { proposedBuildInstallation } : {}),
+            ...(controllerInstallation ? { controllerInstallation } : {}),
+            ...(copyRestoreRecipient?.ok ? { copyRestoreInstallation: {
+                machineId: copyRestoreRecipient.machineId,
                 installationId: copyRestoreRecipient.installationId,
                 publicKey: Buffer.from(copyRestoreRecipient.publicKey).toString('base64url'),
-                xWingPublicKey: Buffer.from(copyRestoreRecipient.xWingPublicKey).toString('base64url') } } : {}) } });
+                xWingPublicKey: Buffer.from(copyRestoreRecipient.xWingPublicKey).toString('base64url'),
+            } } : {}),
+        },
+    };
 }

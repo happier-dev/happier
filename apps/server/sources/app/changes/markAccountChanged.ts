@@ -529,17 +529,173 @@ export async function markSessionAccountsChanged(
     return markAccountProjectionChanges(tx, "session", recipientsBySession);
 }
 
+export interface MarkAccountChangeBatchEntry {
+    readonly accountIds: readonly string[];
+    readonly entityId: string;
+    readonly hint?: unknown;
+    readonly wakeEntityId?: string;
+    readonly wakeEntityIdForAccount?: (accountId: string) => string | undefined;
+}
+
+/**
+ * Batch-publish independent `kind: 'account'` changes with per-entry hints and optional wakes
+ * in one PostgreSQL CTE or O(1) batched SQLite/MySQL statements.
+ */
+export async function markAccountChangesBatch(
+    tx: Tx,
+    entries: readonly MarkAccountChangeBatchEntry[],
+): Promise<void> {
+    if (entries.length === 0) return;
+    const deduped = new Map<string, { accountId: string; entityId: string; hint: unknown; wakeEntityIds: Set<string> }>();
+    for (const entry of entries) {
+        const entityId = typeof entry.entityId === "string" ? entry.entityId.trim() : "";
+        if (!entityId) throw new Error("markAccountChangesBatch: entityId is required");
+        const capturedHint = entry.hint === undefined ? undefined : structuredClone(entry.hint);
+        for (const rawAccountId of entry.accountIds) {
+            const accountId = typeof rawAccountId === "string" ? rawAccountId.trim() : "";
+            if (!accountId) continue;
+            const key = `${accountId}\0${entityId}`;
+            const wake = entry.wakeEntityIdForAccount ? entry.wakeEntityIdForAccount(accountId) : entry.wakeEntityId;
+            const existing = deduped.get(key);
+            if (existing) {
+                existing.hint = capturedHint;
+                if (wake) existing.wakeEntityIds.add(wake);
+            } else {
+                const wakeEntityIds = new Set<string>();
+                if (wake) wakeEntityIds.add(wake);
+                deduped.set(key, { accountId, entityId, hint: capturedHint, wakeEntityIds });
+            }
+        }
+    }
+    if (deduped.size === 0) return;
+    const requests = [...deduped.values()].sort((a, b) =>
+        a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1
+            : a.entityId < b.entityId ? -1 : a.entityId > b.entityId ? 1 : 0);
+    const counts = new Map<string, number>();
+    for (const req of requests) counts.set(req.accountId, (counts.get(req.accountId) ?? 0) + 1);
+    const accountIds = [...counts.keys()].sort();
+    const state = publicationPhase(tx);
+    const publish = async (transaction: Tx) => {
+        const changedAt = new Date();
+        const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+        if (dialect === "postgres") {
+            const payload = requests.map(({ accountId, entityId, hint }) => ({
+                accountId, entityId, hint: hint === undefined ? null : hint,
+            }));
+            const rows = await transaction.$queryRawUnsafe<Array<{ accountId: string; cursor: number | bigint; entityId: string; hint: unknown }>>(
+                `WITH requested AS (
+                    SELECT * FROM jsonb_to_recordset($1::jsonb) AS r("accountId" text, "entityId" text, "hint" jsonb)
+                ), totals AS (
+                    SELECT "accountId", count(*)::int AS total FROM requested GROUP BY "accountId"
+                ), next AS (
+                    UPDATE "Account" SET "seq" = "seq" + totals.total, "updatedAt" = $2
+                    FROM totals WHERE "Account"."id" = totals."accountId"
+                    RETURNING "Account"."id", "Account"."seq"
+                ), published AS (
+                    INSERT INTO "AccountChange" (
+                        "accountId", "kind", "entityId", "cursor", "changedAt", "hint", "sessionId", "machineId", "artifactId"
+                    )
+                    SELECT next."id", 'account', requested."entityId",
+                        next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId"),
+                        $2, requested."hint", NULL, NULL, NULL
+                    FROM requested JOIN next ON next."id" = requested."accountId"
+                        JOIN totals ON totals."accountId" = next."id"
+                    ON CONFLICT ("accountId", "kind", "entityId") DO UPDATE SET
+                        "cursor" = EXCLUDED."cursor",
+                        "changedAt" = EXCLUDED."changedAt",
+                        "hint" = EXCLUDED."hint",
+                        "sessionId" = NULL,
+                        "machineId" = NULL,
+                        "artifactId" = NULL,
+                        "accountPetPackageId" = NULL
+                    RETURNING "accountId", "cursor", "entityId", "hint"
+                ) SELECT * FROM published`,
+                JSON.stringify(payload), changedAt,
+            );
+            if (rows.length !== requests.length) {
+                throw new Error("markAccountChangesBatch: every Account recipient must exist");
+            }
+            for (const row of rows) {
+                const cursor = Number(row.cursor);
+                if (!Number.isFinite(cursor)) throw new Error("markAccountChangesBatch: failed to read every Account cursor");
+                const req = deduped.get(`${row.accountId}\0${row.entityId}`);
+                const wakeIds = req && req.wakeEntityIds.size > 0 ? [row.entityId, ...req.wakeEntityIds] : [row.entityId];
+                scheduleAccountChangeWake(transaction, row.accountId, cursor, "account", wakeIds, row.hint ?? undefined);
+                recordAccountChangeRows(transaction, row.accountId, [{ cursor, kind: "account",
+                    entityId: row.entityId, changedAt, hint: row.hint ?? null }]);
+            }
+            return;
+        }
+        const nextCursorByAccountId = new Map<string, number>();
+        for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const updated = await transaction.$executeRawUnsafe(
+                `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
+                    ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
+                    WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
+                ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
+            );
+            if (updated !== ids.length) {
+                throw new Error("markAccountChangesBatch: every Account recipient must exist");
+            }
+            const cursorRows = await transaction.account.findMany({
+                where: { id: { in: [...ids] } }, select: { id: true, seq: true },
+            });
+            if (cursorRows.length !== ids.length) {
+                throw new Error("markAccountChangesBatch: failed to read every Account cursor");
+            }
+            for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
+        }
+        const identities = requests.map(({ accountId, entityId }) => ({ accountId, kind: "account" as const, entityId }));
+        for (const chunk of portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 1 })) {
+            await transaction.accountChange.deleteMany({ where: { OR: [...chunk] } });
+        }
+        const changes = requests.map(req => {
+            const cursor = nextCursorByAccountId.get(req.accountId)! + 1;
+            nextCursorByAccountId.set(req.accountId, cursor);
+            return {
+                accountId: req.accountId,
+                kind: "account" as const,
+                entityId: req.entityId,
+                cursor,
+                changedAt,
+                hint: req.hint as any,
+            };
+        });
+        for (const data of portableQueryChunks({ values: changes, bindingsPerValue: 6 })) {
+            await transaction.accountChange.createMany({ data: [...data] });
+        }
+        for (let i = 0; i < changes.length; i++) {
+            const change = changes[i]!;
+            const req = requests[i]!;
+            const wakeIds = req.wakeEntityIds.size > 0 ? [change.entityId, ...req.wakeEntityIds] : [change.entityId];
+            scheduleAccountChangeWake(transaction, change.accountId, change.cursor, "account", wakeIds, change.hint);
+            recordAccountChangeRows(transaction, change.accountId, [{ cursor: change.cursor, kind: "account",
+                entityId: change.entityId, changedAt, hint: change.hint ?? null }]);
+        }
+    };
+    if (state.phase === 'publishing') {
+        assertDeclaredPublication(state, accountIds);
+        await publish(tx);
+    } else {
+        enqueueAccountChangePublication(tx, accountIds, publish);
+    }
+}
+
 type SessionProjectionPublication = Readonly<{
     changes: ReadonlyMap<string, MarkAccountChangedParams>;
     rowWrittenInTx?: true;
 }>;
 
+type ProjectionChangeKind = "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation"
+    | typeof MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1;
+
 /** Set-oriented projection publication with optional shared or per-Account Session facts. */
 export async function markAccountProjectionChanges(
     tx: Tx,
-    kind: "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation",
+    kind: ProjectionChangeKind,
     recipientsByEntity: ReadonlyMap<string, readonly string[]>,
     hint?: unknown,
+    coveredMachineId?: string,
     /** Captured only by the single-Session fanout above. */
     sessionPublication?: SessionProjectionPublication,
 ): Promise<AccountChangePublication[]> {

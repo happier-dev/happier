@@ -1,4 +1,4 @@
-import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { acquireAccountChangePublicationLocksInTx, markAccountChangesBatch, markAccountProjectionChanges, markAccountsChanged, type MarkAccountChangeBatchEntry } from '@/app/changes/markAccountChanged';
 import { lockMachinePublicationInTx } from '@/app/machines/machineAccess';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Tx } from '@/storage/inTx';
@@ -98,9 +98,9 @@ export async function stampDeploymentTelemetryAssignmentInTx(tx: Tx, environment
 export async function publishDeploymentTelemetryMachinesInTx(tx: Tx, machineIds: readonly (string | null)[],
     knownAudiences?: ReadonlyMap<string, readonly string[]>,
 ): Promise<void> {
-    for (const [id, accountIds] of knownAudiences ?? await readDeploymentTelemetryMachineAudiencesInTx(tx, machineIds)) {
-        await markAccountsChanged(tx, { accountIds, kind: 'machine', entityId: id });
-    }
+    const audiences = knownAudiences ?? await readDeploymentTelemetryMachineAudiencesInTx(tx, machineIds);
+    if (audiences.size === 0) return;
+    await markAccountProjectionChanges(tx, 'machine', audiences);
 }
 
 /** Domain changes invalidate the collector and the Source in the same Account publication phase. */
@@ -128,4 +128,56 @@ export async function publishDeploymentChangesInTx(tx: Tx, admission: Pick<Deplo
     if (activityChanged) await markAccountsChanged(tx, { accountIds, ...buildDeploymentAccountChangeV1({
         projectSourceId: admission.source.id, environmentId, revision, activityChanged: true,
     }) });
+}
+
+export interface DeploymentChangePublicationEntry {
+    readonly projectSourceId: string;
+    readonly environmentId: string;
+    readonly revision: number;
+    readonly deploymentId?: string;
+    readonly activityChanged?: boolean;
+    readonly accountIds: readonly string[];
+    readonly completion?: DeploymentReceiptCompletionV1 | null;
+    readonly completionRequesterAccountId?: string | null;
+}
+
+/** Batch-publish multiple deployment changes in one AccountChange publication pass. */
+export async function publishDeploymentChangesBatchInTx(
+    tx: Tx,
+    entries: readonly DeploymentChangePublicationEntry[],
+): Promise<void> {
+    if (entries.length === 0) return;
+    const batch: MarkAccountChangeBatchEntry[] = [];
+    for (const entry of entries) {
+        const change = buildDeploymentAccountChangeV1({
+            projectSourceId: entry.projectSourceId,
+            environmentId: entry.environmentId,
+            revision: entry.revision,
+            ...(entry.deploymentId ? { deploymentId: entry.deploymentId } : {}),
+        });
+        const completion = entry.completion ?? null;
+        batch.push({
+            accountIds: entry.accountIds,
+            entityId: change.entityId,
+            hint: change.hint,
+            ...(entry.deploymentId ? completion !== null && entry.completionRequesterAccountId !== undefined
+                ? { wakeEntityIdForAccount: (accountId: string) => buildDeploymentReceiptCompletionWakeV1(entry.environmentId, entry.deploymentId!,
+                    accountId === entry.completionRequesterAccountId ? completion : null) }
+                : { wakeEntityId: buildDeploymentReceiptCompletionWakeV1(entry.environmentId, entry.deploymentId, completion) } : {}),
+        });
+        if (entry.activityChanged) {
+            const activity = buildDeploymentAccountChangeV1({
+                projectSourceId: entry.projectSourceId,
+                environmentId: entry.environmentId,
+                revision: entry.revision,
+                activityChanged: true,
+            });
+            batch.push({
+                accountIds: entry.accountIds,
+                entityId: activity.entityId,
+                hint: activity.hint,
+            });
+        }
+    }
+    await markAccountChangesBatch(tx, batch);
 }

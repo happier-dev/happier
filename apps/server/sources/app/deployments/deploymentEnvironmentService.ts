@@ -5,7 +5,7 @@ import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnviro
     isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
-    type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1 } from '@happier-dev/protocol';
+    type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentCreateAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -28,7 +28,7 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-de
 import { readSavedSecretResourcesForAccountInTx, validateSavedSecretResourceReferenceCapturesV1,
     readSavedSecretResourcesForPrincipalInTx, publishSavedSecretUsageChangesInTx,
     acquireSavedSecretReferencePublicationAccountsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { defaultRepeatKeyExpiresAt, fetchRepeatKey, lockPostgresRepeatKeyInTx, saveRepeatKey } from '@/storage/queue/repeatKey';
+import { defaultRepeatKeyExpiresAt, fetchRepeatKey, fetchRepeatKeys, lockPostgresRepeatKeyInTx, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -145,25 +145,31 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
     previewCompanionOfEnvironment?: Readonly<{ previewTemplateEnvironmentId: string | null }> | null;
 }>, serverId: string, admission: DeploymentSourceAdmission, admittedBindingsManagement?: true,
     databasePolicy: (Parameters<typeof canEditDeploymentEnvironmentData>[1] & Pick<DeploymentEnvironmentRow, 'dataAgentAccess'>) | null = row,
-    options?: Readonly<{ contentRedacted?: true }>) {
+    options?: Readonly<{ contentRedacted?: true }>): DeploymentEnvironmentHeaderV1 {
     const canDeploy = canDeployDeploymentEnvironment(admission, row);
     const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(row);
-    return DeploymentEnvironmentHeaderV1Schema.parse({
+    return {
         v: 1, id: row.id, serverId, projectSourceId: row.projectSourceId, revision: row.revision,
-        owner: admission.owner, protection: row.protection,
-        purpose: row.purpose, deployerMode: row.deployerMode,
+        owner: admission.owner,
+        protection: row.protection as DeploymentEnvironmentHeaderV1['protection'],
+        purpose: row.purpose as DeploymentEnvironmentHeaderV1['purpose'],
+        deployerMode: row.deployerMode as DeploymentEnvironmentHeaderV1['deployerMode'],
         ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
         ...(row.previewCompanionOfEnvironmentId ? { previewCompanionOfEnvironmentId: row.previewCompanionOfEnvironmentId } : {}),
-        ...(row.purpose === 'preview' ? { previewRepositoryId: row.previewRepositoryId, previewPullRequestId: row.previewPullRequestId,
-            previewTargetLinkId: row.previewTargetLinkId } : {}),
+        ...(row.purpose === 'preview' ? {
+            previewRepositoryId: row.previewRepositoryId ?? undefined,
+            previewPullRequestId: row.previewPullRequestId ?? undefined,
+            previewTargetLinkId: row.previewTargetLinkId ?? undefined,
+        } : {}),
         ...(row.principals ? { deployerPrincipals: readDeploymentEnvironmentPrincipals(row.principals, 'deploy') } : {}),
-        dataEditorMode: databasePolicy?.dataEditorMode ?? 'off', dataAgentAccess: databasePolicy?.dataAgentAccess ?? 'none',
+        dataEditorMode: (databasePolicy?.dataEditorMode ?? 'off') as DeploymentEnvironmentHeaderV1['dataEditorMode'],
+        dataAgentAccess: (databasePolicy?.dataAgentAccess ?? 'none') as DeploymentEnvironmentHeaderV1['dataAgentAccess'],
         ...(databasePolicy?.principals ? { dataEditors: readDeploymentEnvironmentPrincipals(databasePolicy.principals, 'dataEdit') } : {}),
         controllerMachineId: row.controllerMachineId,
         telemetryMachineId: row.telemetryMachineId,
         ...(row.buildMachineId ? { buildMachineId: row.buildMachineId } : {}),
         // Full mode lives in protected content; null edge custody never implies Tunnel.
-        ...(row.edgeMachineId ? { ingress: { kind: 'edgeCaddy', edgeMachineId: row.edgeMachineId } } : {}),
+        ...(row.edgeMachineId ? { ingress: { kind: 'edgeCaddy' as const, edgeMachineId: row.edgeMachineId } } : {}),
         ...(row.runtimeTargetLinkId ? { runtimeTargetLinkId: row.runtimeTargetLinkId } : {}),
         ...deploymentContentReference(row),
         ...(options?.contentRedacted ? { contentRedacted: true as const } : {}),
@@ -175,7 +181,7 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
             delete: admission.canManage && !row.deletedAt },
         createdByAccountId: row.createdByAccountId, createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
         ...(row.deletedAt ? { deletedAtMs: row.deletedAt.getTime() } : {}),
-    });
+    };
 }
 
 async function loadDeploymentEnvironmentWithRowInTx(
@@ -414,6 +420,26 @@ function parseEnvironmentCreationRepeatValue(value: string) {
 export async function readCreatedDeploymentEnvironmentIdInTx(tx: Tx, actorAccountId: string, requestKey: string): Promise<string | null> {
     const value = await fetchRepeatKey(tx, environmentCreationRepeatKey(actorAccountId, requestKey), await readTransactionDatabaseTime(tx));
     return value ? parseEnvironmentCreationRepeatValue(value)?.environmentId ?? null : null;
+}
+
+/** Batch-resolve existing acknowledged create intents in one time read + one RepeatKey lookup. */
+export async function readCreatedDeploymentEnvironmentIdsInTx(
+    tx: Tx,
+    actorAccountId: string,
+    requestKeys: readonly string[],
+): Promise<Map<string, string>> {
+    const uniqueKeys = [...new Set(requestKeys)];
+    const resolved = new Map<string, string>();
+    if (uniqueKeys.length === 0) return resolved;
+    const now = await readTransactionDatabaseTime(tx);
+    const repeatKeysByRequestKey = new Map(uniqueKeys.map(requestKey => [requestKey, environmentCreationRepeatKey(actorAccountId, requestKey)]));
+    const values = await fetchRepeatKeys(tx, [...repeatKeysByRequestKey.values()], now);
+    for (const [requestKey, repeatKey] of repeatKeysByRequestKey) {
+        const value = values.get(repeatKey);
+        const environmentId = value ? parseEnvironmentCreationRepeatValue(value)?.environmentId ?? null : null;
+        if (environmentId) resolved.set(requestKey, environmentId);
+    }
+    return resolved;
 }
 
 /** Binding writers and pending template captures share one Saved Secret reference admission. */

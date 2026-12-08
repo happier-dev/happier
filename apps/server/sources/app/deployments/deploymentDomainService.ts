@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { DeploymentDomainHeaderV1Schema, DeploymentDomainCapturedPlacementsV1Schema,
+import { DeploymentDomainCapturedPlacementsV1Schema,
+    type DeploymentDomainHeaderV1,
     type DeploymentDomainAddAdmissionInputV1, type DeploymentDomainRemoveAdmissionInputV1,
     type DeploymentDomainGetInputV1, type DeploymentDomainListInputV1, type DeploymentDomainPlacementV1,
     type DeploymentDomainTransitionInputV1, type DeploymentDomainPreparedContentInputV1, deploymentDomainObservationProofPayloadV1,
@@ -77,10 +78,12 @@ export async function readDeploymentDomainCollectorPlacementInTx(tx: Tx, machine
     return (await readDeploymentDomainCollectorPlacementWithMachineInTx(tx, machineId))?.placement ?? null;
 }
 function readCaptures(row: Readonly<{ capturedPlacements: unknown }>): Captures | null {
+    if (!Array.isArray(row.capturedPlacements) || row.capturedPlacements.length === 0) return null;
     const parsed = DeploymentDomainCapturedPlacementsV1Schema.safeParse(row.capturedPlacements);
     return parsed.success && parsed.data.length > 0 ? parsed.data : null;
 }
 function readProviderCapture(row: Readonly<{ capturedPlacements: unknown }>) {
+    if (!row.capturedPlacements || typeof row.capturedPlacements !== 'object' || Array.isArray(row.capturedPlacements)) return null;
     const parsed = DeploymentDomainProviderCaptureV1Schema.safeParse(row.capturedPlacements);
     return parsed.success ? parsed.data : null;
 }
@@ -346,9 +349,13 @@ export async function readAcceptedDeploymentDomainSecretDestinationInTx(tx: Tx,
     return environment ? (await readProjectSourceCustodyInTx(tx, environment.projectSourceId))?.owner ?? null : null;
 }
 
-export function projectDeploymentDomainHeader(row: DeploymentDomainRow) {
-    const provider = readProviderCapture(row);
-    const captures = readCaptures(row) ?? [];
+export function projectDeploymentDomainHeader(
+    row: DeploymentDomainRow,
+    precomputed?: Readonly<{ captures: Captures | null }>,
+): DeploymentDomainHeaderV1 {
+    const rawCaptures = precomputed !== undefined ? precomputed.captures : readCaptures(row);
+    const provider = rawCaptures === null ? readProviderCapture(row) : null;
+    const captures = rawCaptures ?? [];
     const desired = row.deletedAt ? [] : captures.filter(capture => capture.desired);
     const replicas = desired.length > 0 && desired.every(capture => capture.routedReplicas !== undefined)
         ? [...new Map(desired.flatMap(capture => capture.routedReplicas!.map(({ containerName }) => {
@@ -362,18 +369,19 @@ export function projectDeploymentDomainHeader(row: DeploymentDomainRow) {
         && capture.placement.actionOperationId === first.placement.actionOperationId)
         ? { serverId: first.placement.serverId, machineId: first.execution.controller.machineId,
             operationId: first.placement.actionOperationId } : undefined;
-    return DeploymentDomainHeaderV1Schema.parse({
+    const dnsHealth = (captures.find(capture => capture.desired && capture.dnsHealth && capture.dnsHealth.status !== 'up')
+        ?? captures.find(capture => capture.desired && capture.dnsHealth))?.dnsHealth;
+    return {
         v: 1, id: row.id, environmentId: row.environmentId, targetLinkId: row.targetLinkId,
-        revision: row.revision, state: row.state, ...deploymentContentReference(row),
+        revision: row.revision, state: row.state as DeploymentDomainHeaderV1['state'], ...deploymentContentReference(row),
         createdByAccountId: row.createdByAccountId,
         placements: captures.map(publicCapture),
-        ...(replicas ? { routedReplicas: { source: 'recordedTopology', count: replicas.length, replicas } } : {}),
-        ...(provider ? { provider: true, providerPlacement: provider.placement,
+        ...(replicas ? { routedReplicas: { source: 'recordedTopology' as const, count: replicas.length, replicas } } : {}),
+        ...(provider ? { provider: true as const, providerPlacement: provider.placement,
             operationAddress: { serverId: provider.placement.serverId, machineId: provider.placement.controller.machineId,
                 operationId: provider.placement.actionOperationId } } : {}),
         ...(operationAddress ? { operationAddress } : {}),
-        dnsHealth: (captures.find(capture => capture.desired && capture.dnsHealth && capture.dnsHealth.status !== 'up')
-            ?? captures.find(capture => capture.desired && capture.dnsHealth))?.dnsHealth,
+        ...(dnsHealth !== undefined ? { dnsHealth } : {}),
         networkExposure: captures.map(capture => {
             const observation: DeploymentDomainNetworkExposureV1 = row.deletedAt ? { kind: 'unavailable', reason: 'route_absent' }
                 : capture.networkExposure ?? { kind: 'unavailable', reason: 'required_fact_unavailable' };
@@ -386,7 +394,7 @@ export function projectDeploymentDomainHeader(row: DeploymentDomainRow) {
         ...(row.observedAt ? { observedAtMs: row.observedAt.getTime() } : {}),
         createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
         ...(row.deletedAt ? { deletedAtMs: row.deletedAt.getTime() } : {}),
-    });
+    };
 }
 
 function domainResult(row: DeploymentDomainRow, revision: number) {
@@ -1045,8 +1053,18 @@ export async function readDeploymentDomainInventoryInTx(tx: Tx, actorAccountId: 
         where: { environmentId: input.environmentId, deletedAt: null, ...scope },
         orderBy: { id: 'asc' },
     });
+    const parsed = rows.map(row => ({ row, captures: readCaptures(row) }));
+    const domains = parsed.map(({ row, captures }) => projectDeploymentDomainHeader(row, { captures }));
+    let allCaptured = true;
+    const machineIds = new Set<string>();
+    for (const { captures } of parsed) {
+        if (captures === null) {
+            allCaptured = false;
+            break;
+        }
+        for (const capture of captures) machineIds.add(capture.placement.machineId);
+    }
     return { ok: true as const, environmentId: loaded.row.id, environmentRevision: loaded.row.revision,
-        domains: rows.map(projectDeploymentDomainHeader),
-        capturedMachineIds: rows.every(row => readCaptures(row) !== null)
-            ? [...new Set(rows.flatMap(row => readCaptures(row)!.map(capture => capture.placement.machineId)))] : null };
+        domains,
+        capturedMachineIds: allCaptured ? [...machineIds] : null };
 }

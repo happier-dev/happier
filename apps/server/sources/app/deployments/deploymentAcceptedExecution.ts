@@ -90,14 +90,28 @@ export function deploymentAcceptedExecutionColumns(capture: DeploymentAcceptedEx
         acceptedBuildMachineId: capture.builder?.machineId ?? null, acceptedBuildInstallationId: capture.builder?.installationId ?? null };
 }
 
+function isValidDeploymentIdentifier(value: string | null): value is string {
+    return typeof value === 'string' && value.length > 0 && value.length <= 128 && value.trim().length > 0;
+}
+
 /** Uncaptured history stays readable, but partial or malformed identities never become native authority. */
 export function readDeploymentAcceptedExecution(row: ReceiptCapture): DeploymentAcceptedExecutionV1 | null {
     if ((row.acceptedBuildMachineId === null) !== (row.acceptedBuildInstallationId === null)) return null;
-    const parsed = DeploymentAcceptedExecutionV1Schema.safeParse({ v: 1,
+    if (!isValidDeploymentIdentifier(row.acceptedControllerMachineId)
+        || !isValidDeploymentIdentifier(row.acceptedControllerInstallationId)) return null;
+    if (row.acceptedBuildMachineId !== null) {
+        if (!isValidDeploymentIdentifier(row.acceptedBuildMachineId)
+            || !isValidDeploymentIdentifier(row.acceptedBuildInstallationId)) return null;
+        return {
+            v: 1,
+            controller: { machineId: row.acceptedControllerMachineId, installationId: row.acceptedControllerInstallationId },
+            builder: { machineId: row.acceptedBuildMachineId, installationId: row.acceptedBuildInstallationId },
+        };
+    }
+    return {
+        v: 1,
         controller: { machineId: row.acceptedControllerMachineId, installationId: row.acceptedControllerInstallationId },
-        ...(row.acceptedBuildMachineId !== null ? { builder: { machineId: row.acceptedBuildMachineId,
-            installationId: row.acceptedBuildInstallationId } } : {}) });
-    return parsed.success ? parsed.data : null;
+    };
 }
 
 /** Captured receipt identity authorizes continuation, independently of the requester's current credential or membership. */

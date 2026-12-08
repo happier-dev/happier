@@ -14,6 +14,8 @@ import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/acti
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { Tx } from '@/storage/inTx';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Prisma } from '@prisma/client';
 import { admitDeploymentMachinesInTx, canDeployDeploymentEnvironment, canPromoteToDeploymentEnvironment, projectDeploymentControllerPlacementFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -21,7 +23,7 @@ import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, re
 import { admitDeploymentStoredContentInTx } from './deploymentStoredContent';
 import { resolveMachineAdmissionInTx, resourceContentMatchesMode } from '@/app/machines/machineAccess';
 import { readDeploymentAcceptedExecution, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
-import { readProjectSourceCustodyInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceCustodyInTx, readProjectSourcesCustodyInTx } from '@/app/projects/sources/projectSourceService';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { readAcceptedDeploymentDomainInTx, hasCurrentDeploymentDomainCaptureInTx, hasCurrentTemporaryDeploymentDomainInTx, readDeploymentDomainCollectorPlacementInTx,
@@ -190,6 +192,64 @@ export type DeploymentChildMachineRead = Readonly<{
     archiveOrigin?: DeploymentChildExecutionProofV1['archiveOrigin'];
 }>;
 
+type ArchiveLineageRow = Readonly<{
+    id: string;
+    environmentId: string;
+    state: string;
+    operation: string;
+    rollbackOfDeploymentId: string | null;
+    promotedFromDeploymentId: string | null;
+    projectSourceId: string | null;
+}>;
+
+async function readArchiveOriginLineageInTx(
+    tx: Tx,
+    startDeploymentId: string,
+    targetDeploymentId: string,
+): Promise<ArchiveLineageRow[]> {
+    const { sql, raw } = getActivePrismaRuntime();
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'sqlite'));
+    const q = dialect === 'mysql' ? '`' : '"';
+    const col = (name: string) => raw(`${q}${name}${q}`);
+    const depTbl = col('Deployment');
+    const envTbl = col('DeploymentEnvironment');
+    const basePath = dialect === 'mysql'
+        ? raw(`CAST(CONCAT('|', d.${q}id${q}, '|') AS CHAR(4000))`)
+        : raw(`CAST('|' || d.${q}id${q} || '|' AS TEXT)`);
+    const nextPath = dialect === 'mysql'
+        ? raw(`CONCAT(l.path, next_d.${q}id${q}, '|')`)
+        : raw(`(l.path || next_d.${q}id${q} || '|')`);
+    const noCycle = dialect === 'mysql'
+        ? raw(`LOCATE(CONCAT('|', next_d.${q}id${q}, '|'), l.path) = 0`)
+        : raw(`l.path NOT LIKE ('%|' || next_d.${q}id${q} || '|%')`);
+    return tx.$queryRaw<ArchiveLineageRow[]>(sql`
+        WITH RECURSIVE lineage AS (
+            SELECT d.${col('id')}, d.${col('environmentId')}, d.${col('state')}, d.${col('operation')},
+                d.${col('rollbackOfDeploymentId')}, d.${col('promotedFromDeploymentId')},
+                ${basePath} AS path
+            FROM ${depTbl} d
+            WHERE d.${col('id')} = ${startDeploymentId}
+            UNION ALL
+            SELECT next_d.${col('id')}, next_d.${col('environmentId')}, next_d.${col('state')}, next_d.${col('operation')},
+                next_d.${col('rollbackOfDeploymentId')}, next_d.${col('promotedFromDeploymentId')},
+                ${nextPath} AS path
+            FROM lineage l
+            JOIN ${depTbl} next_d ON next_d.${col('id')} = CASE
+                WHEN l.${col('operation')} = 'rollback' THEN l.${col('rollbackOfDeploymentId')}
+                WHEN l.${col('operation')} = 'promote' THEN l.${col('promotedFromDeploymentId')}
+                ELSE NULL
+            END
+            WHERE l.${col('id')} <> ${targetDeploymentId}
+                AND ${noCycle}
+        )
+        SELECT l.${col('id')}, l.${col('environmentId')}, l.${col('state')}, l.${col('operation')},
+            l.${col('rollbackOfDeploymentId')}, l.${col('promotedFromDeploymentId')},
+            e.${col('projectSourceId')}
+        FROM lineage l
+        LEFT JOIN ${envTbl} e ON e.${col('id')} = l.${col('environmentId')}
+    `);
+}
+
 /** Admitted native custody opens only its exact codec; key material keeps its own mode/readiness boundary. */
 export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: DeploymentChildAdmission,
     machineId: string, authentication: DeploymentAuthentication = {},
@@ -237,38 +297,43 @@ export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: Deplo
     if (archiveOrigin) {
         if (routing.kind !== 'member' && routing.kind !== 'build' || routing.kind === 'member' && routing.phase === 'cleanup') return null;
         if (machineId !== archiveOrigin.holderMachineId && machineId !== routing.machineId) return null;
-        let deploymentId: string | null = routing.kind === 'member' ? routing.selectedDeploymentId : routing.deploymentId;
+        const startDeploymentId = routing.kind === 'member' ? routing.selectedDeploymentId : routing.deploymentId;
+        const lineageRows = await readArchiveOriginLineageInTx(tx, startDeploymentId, archiveOrigin.deploymentId);
+        const byId = new Map(lineageRows.map(row => [row.id, row]));
+        let deploymentId: string | null = startDeploymentId;
         let expectedEnvironmentId: string | undefined = routing.input.environmentId;
         const seen = new Set<string>();
+        const walked: ArchiveLineageRow[] = [];
         let found = false;
         while (deploymentId) {
             if (seen.has(deploymentId)) return null;
             seen.add(deploymentId);
-            const receipt: Awaited<ReturnType<Tx['deployment']['findUnique']>> = await tx.deployment.findUnique({ where: { id: deploymentId } });
-            if (!receipt || expectedEnvironmentId !== undefined && receipt.environmentId !== expectedEnvironmentId
+            const receipt = byId.get(deploymentId);
+            if (!receipt || !receipt.projectSourceId
+                || expectedEnvironmentId !== undefined && receipt.environmentId !== expectedEnvironmentId
                 || receipt.id !== routing.deploymentId && !['succeeded', 'running_unverified'].includes(receipt.state)) return null;
-            const sourceEnvironment = await tx.deploymentEnvironment.findUnique({ where: { id: receipt.environmentId },
-                select: { projectSourceId: true } });
-            const source = sourceEnvironment ? await readProjectSourceCustodyInTx(tx, sourceEnvironment.projectSourceId) : null;
-            if (!source) return null;
-            const promotedFrom: string | null = 'promotedFromDeploymentId' in receipt && typeof receipt.promotedFromDeploymentId === 'string'
-                ? receipt.promotedFromDeploymentId : null;
+            const promotedFrom = receipt.promotedFromDeploymentId;
             if (receipt.operation === 'rollback' ? !receipt.rollbackOfDeploymentId || promotedFrom !== null
                 : receipt.operation === 'promote' ? !promotedFrom || receipt.rollbackOfDeploymentId !== null
                     : receipt.operation !== 'deploy' || receipt.rollbackOfDeploymentId !== null || promotedFrom !== null) return null;
+            walked.push(receipt);
             if (receipt.id === archiveOrigin.deploymentId) {
                 if (receipt.environmentId !== archiveOrigin.environmentId) return null;
-                owner = source.owner;
                 found = true;
                 break;
             }
             deploymentId = receipt.operation === 'rollback' ? receipt.rollbackOfDeploymentId : promotedFrom;
             expectedEnvironmentId = receipt.operation === 'rollback' ? receipt.environmentId : undefined;
         }
+        if (!found) return null;
+        const uniqueProjectSourceIds = [...new Set(walked.map(row => row.projectSourceId!))];
+        const custodies = await readProjectSourcesCustodyInTx(tx, uniqueProjectSourceIds);
+        if (uniqueProjectSourceIds.some(sourceId => !custodies.has(sourceId))) return null;
+        owner = custodies.get(walked.at(-1)!.projectSourceId!)!.owner;
         const capturedHolder = capturedMachines.some(machine => machine?.machineId === archiveOrigin.holderMachineId
             && machine.installationId === archiveOrigin.holderInstallationId);
         // A holder outside this job's captured placements is a new admission.
-        if (!found || !capturedHolder && !(await admitDeploymentMachinesInTx(tx, owner, [{ machineId: archiveOrigin.holderMachineId,
+        if (!capturedHolder && !(await admitDeploymentMachinesInTx(tx, owner, [{ machineId: archiveOrigin.holderMachineId,
             installationId: archiveOrigin.holderInstallationId, role: 'target' }])).ok) return null;
     } else {
         // Origin-free reads are only the existing installed setup roles, not archive-holder discovery.

@@ -2,7 +2,7 @@ import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
 import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentTargetLinkHeaderV1Schema, type DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
+import type { DeploymentTargetLinkHeaderV1, DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -184,23 +184,29 @@ export function readDeploymentTargetLinkState(row: Readonly<{ state: string; det
     return row.detachedAt ? 'detached' : row.state;
 }
 
-export function projectDeploymentTargetHeader(row: Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>) {
-    const state = readDeploymentTargetLinkState(row);
-    return DeploymentTargetLinkHeaderV1Schema.parse({
-        v: 1, id: row.id, environmentId: row.environmentId, revision: row.revision, role: row.role,
+export function projectDeploymentTargetHeader(row: Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>): DeploymentTargetLinkHeaderV1 {
+    const state = readDeploymentTargetLinkState(row) as DeploymentTargetLinkHeaderV1['state'];
+    return {
+        v: 1, id: row.id, environmentId: row.environmentId, revision: row.revision,
+        role: row.role as DeploymentTargetLinkHeaderV1['role'],
         source: row.sourceKind === 'plugin'
-            ? { kind: 'plugin', contribution: { pluginId: row.pluginId, localId: row.contributionLocalId } }
-            : { kind: row.sourceKind, id: row.hostTargetId }, targetKind: row.targetKind, state,
+            ? { kind: 'plugin', contribution: { pluginId: row.pluginId!, localId: row.contributionLocalId! } }
+            : { kind: 'host', id: row.hostTargetId! },
+        targetKind: row.targetKind, state,
         machines: row.machines.map(member => member.machineId),
-        members: row.machines.map(member => ({ machineId: member.machineId, installationId: member.installationId, state: member.state })),
+        members: row.machines.map(member => ({
+            machineId: member.machineId,
+            installationId: member.installationId,
+            state: member.state as DeploymentTargetLinkHeaderV1['members'][number]['state'],
+        })),
         ...(row.activeDeploymentId ? { activeDeploymentId: row.activeDeploymentId } : {}),
         ...(row.predecessorTargetLinkId ? { predecessorTargetLinkId: row.predecessorTargetLinkId } : {}),
-        ...(row.machineId ? { machineId: row.machineId, installationId: row.installationId } : {}),
+        ...(row.machineId && row.installationId ? { machineId: row.machineId, installationId: row.installationId } : {}),
         ...deploymentContentReference(row), createdByAccountId: row.createdByAccountId,
         createdAtMs: row.createdAt.getTime(), updatedAtMs: row.updatedAt.getTime(),
         ...(row.deletedAt ? { deletedAtMs: row.deletedAt.getTime() } : {}),
         ...(row.detachedAt ? { detachedAtMs: row.detachedAt.getTime() } : {}),
-    });
+    };
 }
 
 export async function readDeploymentTargetInTx(tx: Tx, environmentId: string, targetLinkId: string) {

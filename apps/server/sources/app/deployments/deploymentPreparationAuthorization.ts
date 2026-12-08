@@ -18,11 +18,12 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceScopesInTx, canManageProjectSourceOwnerInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourceOwnerInTx, readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceScopesInTx, canManageProjectSourceOwnerInTx, canManageProjectSourceOwnersInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, readDeploymentReferenceServiceListEnvironmentIdV1,
     readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, readCreatedDeploymentEnvironmentIdInTx,
+    readCreatedDeploymentEnvironmentIdsInTx,
     type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
 import { admitDeploymentMachineInTx, admitDeploymentMachinesInTx, projectDeploymentSourceAdmission, projectDeploymentSourceMachinePlacementFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -2096,8 +2097,8 @@ async function admitSetupCatalogAppsInTx(tx: Tx, binding: ExternalActionExecutio
     const sources = sourceIds.length === 0
         ? new Map<string, Awaited<ReturnType<typeof resolveProjectSourceAccessInTx>>>()
         : await resolveProjectSourcesAccessInTx(tx, binding.accountId, sourceIds, authentication);
-    const ownerManageChecks = new Map<string, boolean>();
     const ownerKeyOf = (owner: ProjectSourceOwnerV1) => owner.kind === 'account' ? `account:${owner.accountId}` : `team:${owner.teamId}`;
+    const newProjectOwnersByKey = new Map<string, ProjectSourceOwnerV1>();
     const machinesByOwner = new Map<string, { owner: ProjectSourceOwnerV1; inputs: Array<{ machineId: string; role: 'target'; installationId: string }> }>();
     for (const app of catalogApps) {
         const source = app.source ? sources.get(app.source.id) : undefined;
@@ -2105,24 +2106,30 @@ async function admitSetupCatalogAppsInTx(tx: Tx, binding: ExternalActionExecutio
         if (!owner) return false;
         const ownerKey = ownerKeyOf(owner);
         if (app.newProject) {
-            let canManageOwner = ownerManageChecks.get(ownerKey);
-            if (canManageOwner === undefined) {
-                canManageOwner = await canManageProjectSourceOwnerInTx(tx, binding.accountId, owner, authentication);
-                ownerManageChecks.set(ownerKey, canManageOwner);
-            }
-            if (!canManageOwner) return false;
+            if (!newProjectOwnersByKey.has(ownerKey)) newProjectOwnersByKey.set(ownerKey, owner);
         } else if (!source?.ok || !source.canManageOwner) return false;
         const bucket = machinesByOwner.get(ownerKey);
         const input = { machineId: app.machineId, role: 'target' as const, installationId: app.target.installationId };
         if (bucket) bucket.inputs.push(input);
         else machinesByOwner.set(ownerKey, { owner, inputs: [input] });
     }
+    if (newProjectOwnersByKey.size > 0
+        && !await canManageProjectSourceOwnersInTx(tx, binding.accountId, [...newProjectOwnersByKey.values()], authentication)) {
+        return false;
+    }
     for (const { owner, inputs } of machinesByOwner.values()) {
         if (!(await admitDeploymentMachinesInTx(tx, owner, inputs)).ok) return false;
     }
+    const createRequestKeys = [...new Set(catalogApps.flatMap(app =>
+        app.environment.kind === 'create' ? [app.environment.requestKey] : []))];
+    const createdEnvironmentIds = createRequestKeys.length > 0
+        ? await readCreatedDeploymentEnvironmentIdsInTx(tx, binding.accountId, createRequestKeys)
+        : new Map<string, string>();
     const appsWithEnv: Array<{ app: TemplateAdmission; environmentId: string }> = [];
     for (const app of catalogApps) {
-        const environmentId = await readTemplateEnvironmentId(tx, binding, app);
+        const environmentId = app.environment.kind === 'existing'
+            ? app.environment.environmentId
+            : createdEnvironmentIds.get(app.environment.requestKey) ?? null;
         if (!environmentId) {
             if (app.environment.kind === 'create' && app.target.kind === 'new') continue;
             return false;

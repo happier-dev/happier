@@ -1,5 +1,6 @@
 import { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 const DEFAULT_REPEAT_KEY_TTL_MS = 1000 * 60 * 60 * 24;
 
@@ -31,6 +32,20 @@ export async function fetchRepeatKey(tx: Tx, key: string, now: Date = new Date()
     } else {
         return null;
     }
+}
+
+export async function fetchRepeatKeys(tx: Tx, keys: readonly string[], now: Date = new Date()): Promise<Map<string, string>> {
+    const uniqueKeys = [...new Set(keys)];
+    const values = new Map<string, string>();
+    if (uniqueKeys.length === 0) return values;
+    for (const chunk of portableQueryChunks({ values: uniqueKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.repeatKey.findMany({
+            where: { key: { in: [...chunk] }, expiresAt: { gt: now } },
+            select: { key: true, value: true },
+        });
+        for (const row of rows) values.set(row.key, row.value);
+    }
+    return values;
 }
 
 export async function saveRepeatKey(

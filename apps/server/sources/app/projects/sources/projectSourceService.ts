@@ -476,6 +476,14 @@ export async function canManageProjectSourceOwnerInTx(tx: Tx, actorAccountId: st
     return (await resolveProjectSourceAdmissionInTx(tx, actorAccountId, [], authentication, [owner])).canManageOwner(owner);
 }
 
+/** Batch owner-manage check across multiple intended owners in one admission pass. */
+export async function canManageProjectSourceOwnersInTx(tx: Tx, actorAccountId: string, owners: readonly ProjectSourceOwnerV1[],
+    authentication: Authentication = {}): Promise<boolean> {
+    if (owners.length === 0) return true;
+    const admission = await resolveProjectSourceAdmissionInTx(tx, actorAccountId, [], authentication, owners);
+    return owners.every(owner => admission.canManageOwner(owner));
+}
+
 /** Create metadata once per actor's intent; replay reads current admitted state, never duplicates an unavailable row. */
 export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<ProjectSourcesReadOutputV1> {
     const parsed = ProjectSourcesCreateInputV1Schema.safeParse(input);
