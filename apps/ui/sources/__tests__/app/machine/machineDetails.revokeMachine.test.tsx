@@ -243,6 +243,18 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         expect(items.find((item) => item.title === 'machine.stopDaemon')?.disabled).toBe(false);
     });
 
+    it('reports an offline remote daemon even when its last published PID remains visible', async () => {
+        machineState.current.activeAt = Date.now() - 120_000;
+        machineState.current.daemonState = { pid: 123 };
+        const { default: MachineDetailScreen } = await import('@/app/(app)/machine/[id]');
+
+        await renderScreen(<MachineDetailScreen />);
+
+        const items = itemSpy.mock.calls.map(([props]) => props);
+        expect(items.find((item) => item.title === 'machine.status')?.detail).toBe('status.offline');
+        expect(items.find((item) => item.title === 'machine.stopDaemon')?.disabled).toBe(true);
+    });
+
     it('updates the visible machine name without interrupting success with an alert', async () => {
         promptSpy.mockResolvedValueOnce('theo-devbox');
         const { default: MachineDetailScreen } = await import('@/app/(app)/machine/[id]');

@@ -487,12 +487,12 @@ export default function MachineDetailScreen() {
         return recentPaths.slice(0, 5);
     }, [recentPaths, showAllPaths]);
 
-    const daemonStatus = !machine ? 'unknown' : isOnline ? 'likelyAlive' : 'stopped';
+    const daemonStatus = !machine ? 'unknown' : isOnline ? 'likelyAlive' : 'offline';
     const daemonStatusLabel =
         daemonStatus === 'likelyAlive'
             ? t('machine.daemonStatus.likelyAlive')
-            : daemonStatus === 'stopped'
-                ? t('machine.daemonStatus.stopped')
+            : daemonStatus === 'offline'
+                ? t('status.offline')
                 : t('machine.daemonStatus.unknown');
 
     const handleStopDaemon = async () => {
@@ -1201,10 +1201,10 @@ export default function MachineDetailScreen() {
                         <Item
                             title={t('machine.stopDaemon')}
                             titleStyle={{ 
-                                color: daemonStatus === 'stopped' ? '#999' : '#FF9500' 
+                                color: daemonStatus === 'offline' ? '#999' : '#FF9500'
                             }}
-                            onPress={daemonStatus === 'stopped' ? undefined : handleStopDaemon}
-                            disabled={isStoppingDaemon || daemonStatus === 'stopped'}
+                            onPress={daemonStatus === 'offline' ? undefined : handleStopDaemon}
+                            disabled={isStoppingDaemon || daemonStatus === 'offline'}
                             rightElement={
                                 isStoppingDaemon ? (
                                     <ActivitySpinner size="small" color={theme.colors.text.secondary} />
@@ -1212,7 +1212,7 @@ export default function MachineDetailScreen() {
                                     <Icon
                                         name="stop-circle" 
                                         size={20} 
-                                        color={daemonStatus === 'stopped' ? '#999' : '#FF9500'} 
+                                        color={daemonStatus === 'offline' ? '#999' : '#FF9500'}
                                     />
                                 )
                             }
