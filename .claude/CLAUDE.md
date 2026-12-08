@@ -30,17 +30,19 @@ Monitor runs through the discovered action contract: use start-and-wait or `exec
 
 ## Orchestration economy
 
-- **Keep the orchestrator context lean:** detail lives in the workspace tracking docs, not in lane
-  prompts or orchestrator prose. Every tracking-doc edit by a lane is auto-injected into the main
-  context — that is the (worthwhile) tax of the living-ledger pattern; don't add to it with
-  redundant status narration.
-- **Lane reports live in per-lane files; ONLY the orchestrator writes the shared TRACKING.md.**
-  This avoids the auto-injection tax entirely for lane detail: lanes write
-  `subagents/<lane>.md`, the orchestrator merges one-line statuses into the ledger. (Proven on the
-  2026-07-02 perf program: ~20 lanes, zero ledger injection churn.)
-- **Subagent final messages ≤ 20 lines.** The final message is for the orchestrator, not the user;
-  everything else belongs in the lane report file. Long final messages are pure orchestrator-context
-  burn.
+- **Keep the orchestrator context lean.** Put detail in the shared tracking document and lane reports. Keep lane prompts and orchestrator updates focused on the decision or handoff. Some tools inject tracking edits into the main context, so avoid repeating those edits in status messages.
+
+**Each lane owns its own report.** Only the orchestrator writes the shared tracking document and merges one-line statuses there. Keep the current verdict on line 1 and replace it in place. Use `IN PROGRESS` for active work, `DONE` for committed work with green deciding checks, `IMPLEMENTED_NOT_VERIFIED` with the owed check, or `BLOCKED` with the missing prerequisite.
+
+Keep reports within 150 lines. Put the verdict first, followed by a row table of check, verdict and evidence pointer, then residual risk. Save raw observations, counts and logs in evidence files and link them. On rerun or resumption, replace the relevant sections in place. Keep final handoffs and coordination replies short with the result, required action and evidence pointers.
+
+**Verification and digest economy.** Use a lower-cost verifier when it can re-derive the evidence. Reserve the strongest reviewer for ship boundaries, taste calls and high-risk judgments. Default to Claude for defensive reviews of authorization, credentials and encryption because Codex’s cybersecurity filter can refuse or terminate those reviews. Batch verification at meaningful boundaries. Have a verifier create a digest of lane findings and deciding evidence. Read the digest and targeted lines from its sources.
+
+**Waiting and recovery.** Prefer the run’s completion signal or native background notification. Use one bounded watcher only where there is no event path and check for failed runs at each wake. Batch decisions per wake. A blocked lane records the prerequisite, stops its own background jobs and parks. The orchestrator records the resume trigger. Keep the same orchestrator session at medium effort by default, raising effort for synthesis or decisions. Compact at completed milestones, retaining decisions, obligations, evidence pointers and resume triggers.
+
+**Check for overlap before dispatch.** Two orchestrators once launched the same fix a minute apart. Name an active owner for each remaining QA row. Partial rows once went unowned behind a “nothing remains” report. Set effort at launch when the tool supports it. Three UI lanes once inherited a low session default. A shared QA stack has one lifecycle owner: repeated lane restarts once kept the daemon down for hours.
+
+The destructive Git hook checks the whole command string, including each clause of a compound command.
 - **Reviewer ≠ author remains mandatory for corridor and ship gates.** Large plans reference the
   root constitution and repository skills rather than copying a private operating manual. Plan-local
   documents contain only product decisions, seam ownership, acceptance criteria, and evidence specific
@@ -57,10 +59,6 @@ Monitor runs through the discovered action contract: use start-and-wait or `exec
   updates. Micro-slicing (one-boolean extractions) provably grows god-files instead of shrinking
   them. A lane-specific net-negative LOC gate is allowed when measured god-file contraction is the
   explicit outcome; it is not a universal architecture or review rule.
-- **Coordinate real collisions, not dirty files.** Uncommitted and concurrently edited files are
-  normal shared state and do not reserve a file. Inspect current bytes and layer compatible changes;
-  coordinate only overlapping hunks, incompatible decisions for one live seam, generated outputs
-  with one producer, destructive moves/rewrites, or exclusive mutable runtime resources.
 - **Record material transitions, not every thought.** Update the lane report and orchestrator
   ledger when scope, ownership, validation basis, finding disposition, validation state, or a
   blocker materially changes. Do not create per-microchange packets or ledger churn.
@@ -85,21 +83,13 @@ Use the active root `AGENTS.md` rules ("Risk-weighted execution" and "Testing: c
 Use `.agents/skills/happier-implement-plan` for generic approved-plan execution, parallelism, dirty-worktree
 coordination, uncertainty resolution, status/evidence, QA/review boundaries, amendments, and
 completion. This file owns only the Claude/Happier execution-run mechanics above and the
-program-specific facts below; do not maintain a second copy of the cross-tool workflow here.
+domain guidance below; do not maintain a second copy of the cross-tool workflow here.
 
 Use Git safety and the existing plan/review workspace as the normal recovery surface. Snapshot only
 genuinely non-recoverable external/session evidence or when the user explicitly requests it; do not
 tar transcript trees before routine lanes.
 
-## Program-specific execution facts
+## Domain guidance
 
-- **Vocabulary coordination before introducing manifest/SDK/cross-package names:** plugin-sdk-v1
-  DEC-4 + providers-first-class reserve bare `provider(s)`/`providerId` for model providers and
-  mandate `agent*` for executable agents; voice/oauth/scm provider naming is on the keep-list.
-  Exchange ledger pointers with the owning plan's orchestrator and run their deny-list greps before
-  landing new vocabulary.
-- **Real voice/audio QA is possible — don't hand-wave it.** Recipe (fixture WAVs + Chromium
-  `--use-file-for-fake-audio-capture` + the `voiceQaController` injection seam + BlackHole for
-  sim/emulator mic) lives in the dev repo at
-  `.project/plans/2026-07-09-voice-deep-audit-and-provider-extensibility/VOICE-QA-STRATEGY.md`.
-  AEC/audio-focus/route quality stays an explicit human device gate — never fake-PASS it.
+- Before naming manifest, SDK or cross-package concepts, follow [the Agent catalog](../docs/agents-catalog.md) and coordinate the live seam with its owner. Use Agent terminology for executable agents and Provider terminology for model providers. Retain the distinct voice, OAuth and SCM provider terms.
+- Validate audio using fixture WAVs with Chromium’s `--use-file-for-fake-audio-capture`, the `voiceQaController` injection seam, or BlackHole for simulator microphone input where applicable. AEC, audio focus and route quality require human device checks.
