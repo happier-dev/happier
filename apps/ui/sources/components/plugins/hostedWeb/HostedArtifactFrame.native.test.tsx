@@ -123,6 +123,7 @@ describe('HostedArtifactFrame native adapter', () => {
         const nativeProps = nativeViewMock.mock.calls.at(-1)?.[0];
         expect(nativeProps).toBeDefined();
         if (!nativeProps) throw new Error('Native Artifact view did not receive props.');
+        expect(nativeProps).toMatchObject({ style: { flex: 1 } });
         expect(nativeProps).not.toHaveProperty('url');
         expect(attachHostMessages).toHaveBeenCalledTimes(1);
 

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import {
     PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
     PluginHostedWebSecurityPolicyV1Schema,
@@ -529,6 +530,7 @@ export function PluginHostedWebPane(props: Readonly<{
     artifactCandidatePreparing?: boolean;
 }>): React.ReactElement {
     const { theme, rt } = useUnistyles();
+    const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
     const localize = usePluginLocalizedTextResolver({ projection: props.pluginUiProjection });
     const descriptor = props.projectedContribution === undefined
         ? props.pluginUiProjection?.hostedWebById[props.contributionId]
@@ -1333,7 +1335,10 @@ export function PluginHostedWebPane(props: Readonly<{
                 testID={nativeArtifactReadyDiagnosticTestID ?? undefined}
                 accessible={false}
                 collapsable={false}
-                style={styles.nativeArtifactReadyDiagnosticRoot}
+                style={[
+                    styles.nativeArtifactReadyDiagnosticRoot,
+                    nativeArtifact && widgetViewportHeight !== undefined ? { flex: 0, height: widgetViewportHeight } : null,
+                ]}
             >
             <HostedFrameHost
                 key={[

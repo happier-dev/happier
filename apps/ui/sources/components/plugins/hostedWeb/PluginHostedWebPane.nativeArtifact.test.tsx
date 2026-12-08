@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -290,6 +292,48 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         nativeRouteBack.callback = null;
         nativeBack.reset();
     });
+
+    it('keeps the ready native widget visible in its host-declared body room', async () => {
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const native = createHandle();
+        const nativeArtifactAdoption = createNativeArtifactAdoption(native.handle);
+        const identity = {
+            pluginId: 'acme.preview',
+            contributionId: 'preview-web',
+            artifactDigest: `sha256:${'b'.repeat(64)}`,
+        } as const;
+        const readyId = ['plugin-hosted-web-native-ready', identity.pluginId, identity.contributionId, identity.artifactDigest].join(':');
+        const element = (height: number) => (
+            <WidgetPresentationProvider value={{
+                size: 'medium',
+                footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' },
+                geometry: { width: 336, height },
+            }}>
+                <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
+                    contributionId="hostedWeb:acme.preview:preview-web"
+                    surfaceContext={surfaceContext}
+                    pluginUiProjection={projection}
+                    platform="ios"
+                    nativeArtifactAdoption={nativeArtifactAdoption}
+                    nativeArtifactLoadedRuntimeIdentity={identity}
+                    mountInstanceKey="native-widget-room"
+                />
+            </WidgetPresentationProvider>
+        );
+        const screen = await renderScreen(element(164));
+        const onLoadEnd = frameProps.at(-1)?.onNativeArtifactLoadEnd as (() => void) | undefined;
+        await act(async () => { onLoadEnd?.(); });
+
+        const readHeight = () => StyleSheet.flatten(screen.findByTestId(readyId)?.props.style)?.height;
+        expect(readHeight()).toBe(164);
+
+        const mounts = frameMountCount;
+
+        await screen.update(element(230));
+        expect(readHeight()).toBe(230);
+        expect(frameMountCount).toBe(mounts);
+    });
+
     it('publishes only the exact current ready Artifact identity as a non-accessible native diagnostic', async () => {
         frameProps.length = 0;
         const first = createHandle();

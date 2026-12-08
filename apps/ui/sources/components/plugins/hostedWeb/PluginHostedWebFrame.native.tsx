@@ -92,6 +92,7 @@ export function PluginHostedWebFrame(props: Readonly<{
         return (
             <View style={styles.root}>
                 <View
+                    collapsable={false}
                     accessibilityElementsHidden={loading}
                     importantForAccessibility={loading ? 'no-hide-descendants' : 'auto'}
                     style={styles.frame}

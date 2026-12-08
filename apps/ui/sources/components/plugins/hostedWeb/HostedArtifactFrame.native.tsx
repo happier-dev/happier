@@ -8,7 +8,7 @@ import {
 import * as React from 'react';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { ARTIFACT_HTML_RESPONSE_SANDBOX_CSP_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import {
     requireNativeModule,
     requireNativeViewManager,
@@ -70,6 +70,7 @@ type HostedArtifactFrameNavigationCommand = Readonly<{
 }>;
 
 type HostedArtifactFrameNativeViewProps = Readonly<{
+    style?: StyleProp<ViewStyle>;
     /** Host-resolved accessible title for the child native WebView. */
     title: string;
     artifactHandleToken?: string;
@@ -282,6 +283,7 @@ function LoadedHostedNativeFrame(props: LoadedHostedNativeFrameProps): React.Rea
     return (
         <props.adapter.View
             ref={viewRef}
+            style={styles.frame}
             title={props.title}
             {...(props.source.kind === 'artifact'
                 ? {
@@ -329,6 +331,10 @@ export function HostedArtifactFrame(props: HostedArtifactFrameProps): React.Reac
         />
     );
 }
+
+const styles = StyleSheet.create({
+    frame: { flex: 1 },
+});
 
 type InlineDocumentFrameOptions = HostedNativeFrameSharedProps & Readonly<{
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];

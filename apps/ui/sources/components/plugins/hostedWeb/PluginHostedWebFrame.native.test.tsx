@@ -39,7 +39,7 @@ vi.mock('expo-modules-core', async (importOriginal) => {
         requireNativeModule: (name: string) => name === 'HappierHostedWebFrame'
             ? nativeModule : actual.requireNativeModule(name),
         requireNativeViewManager: (name: string) => {
-            if (name !== 'HappierHostedWebFrame') throw new Error(`Unexpected native view: ${name}`);
+            if (name !== 'HappierHostedWebFrame') return actual.requireNativeViewManager(name);
             return React.forwardRef((props: Record<string, unknown>, _ref) => {
                 if (typeof props.artifactHandleToken === 'string') artifactFrameProps.push(props);
                 else inlineDocumentFrameProps.push(props);
@@ -243,12 +243,17 @@ describe('PluginHostedWebFrame native Artifact adoption', () => {
             />
         );
         const screen = await renderScreen(renderArtifactFrame('loading'));
+        const findArtifactParent = () => screen.findAll((node) =>
+            node.props.accessibilityElementsHidden !== undefined
+            && node.findAll((child) => String(child.type) === 'HappierHostedWebFrame').length === 1,
+        ).at(-1);
 
         const artifact = artifactFrameProps.at(-1);
         expect(artifact).toBeDefined();
         expect(artifact?.title).toBe('Preview');
-        const loadingFrame = screen.findAll((node) => node.props.accessibilityElementsHidden !== undefined).at(-1);
+        const loadingFrame = findArtifactParent();
         expect(loadingFrame?.props).toMatchObject({
+            collapsable: false,
             accessibilityElementsHidden: true,
             importantForAccessibility: 'no-hide-descendants',
         });
@@ -272,8 +277,9 @@ describe('PluginHostedWebFrame native Artifact adoption', () => {
         expect(onLoadError).toHaveBeenCalledExactlyOnceWith(error);
 
         await screen.update(renderArtifactFrame('ready'));
-        const readyFrame = screen.findAll((node) => node.props.accessibilityElementsHidden !== undefined).at(-1);
+        const readyFrame = findArtifactParent();
         expect(readyFrame?.props).toMatchObject({
+            collapsable: false,
             accessibilityElementsHidden: false,
             importantForAccessibility: 'auto',
         });
