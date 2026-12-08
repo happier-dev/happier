@@ -564,6 +564,58 @@ describe('Happier SDK client', () => {
     }
   });
 
+  it('executes account-placed Actions without a target under an encrypted API token while still requiring a target for machine-placed Actions', async () => {
+    expect(getActionSpec('machines.pools.list').executionPlacement).toBe('account');
+    expect(getActionSpec('machines.runs.list').executionPlacement).toBe('machine');
+    const context = {
+      serverIdentityId: 'srv_sdk',
+      accountId: 'account-1',
+      tokenId: '123e4567-e89b-42d3-a456-426614174000',
+      contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=',
+    };
+    const wrappingSecret = new Uint8Array(32).fill(7);
+    const bearer = `hap_v1_${context.tokenId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
+    const token = formatAccountApiTokenCredentialV1({
+      bearer,
+      wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+      serverIdentityId: context.serverIdentityId,
+      accountId: context.accountId,
+      contentPublicKey: context.contentPublicKey,
+    });
+    const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${bearer}`);
+      const path = new URL(String(url)).pathname;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      requests.push({ path, body });
+      return responseForRequest(init, {
+        v: 1,
+        actionId: 'machines.pools.list',
+        execution: { ok: true, result: { pools: [] } },
+      });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const client = connect({ endpoint: 'http://daemon', token });
+    try {
+      await expect(client.actions.machines.pools.list({})).resolves.toEqual({ pools: [] });
+      expect(requests).toEqual([
+        {
+          path: '/v1/actions/machines.pools.list',
+          body: expect.objectContaining({ v: 1, input: {} }),
+        },
+      ]);
+      expect(requests[0]?.body).not.toHaveProperty('target');
+
+      await expect(client.actions.machines.runs.list({ machineId: 'machine-1' })).rejects.toMatchObject({
+        code: 'target_required',
+      });
+      expect(requests).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('rejects an unmarked predecessor session.list query success without consuming its rows', async () => {
     const fetch = vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => responseForRequest(init, {
       v: 1,

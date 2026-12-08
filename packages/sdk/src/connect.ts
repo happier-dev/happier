@@ -808,12 +808,24 @@ function createClient(
     let cachedMachineTargetKey: string | undefined;
     try {
       const encryption = credential.encryption;
-      if (encryption) {
-        const { ExternalActionTargetV1Schema } = await loadExternalActionApi();
-        const target = ExternalActionTargetV1Schema.safeParse(options.target ?? defaultTarget);
-        if (!target.success) throw new HappierTransportError('An encrypted Action requires an explicit target.', {
-          code: 'target_required', requestId,
-        });
+      const target = encryption
+        ? (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(options.target ?? defaultTarget)
+        : undefined;
+      if (encryption && target && !target.success) {
+        const actionSpec = await ensureActionSpec();
+        const parsedInput = actionSpec?.executionPlacementForInput && isPublicActionSpec(actionSpec)
+          ? getPublicActionInputSchema(actionSpec).safeParse(requestInput)
+          : undefined;
+        const executionPlacement = parsedInput?.success
+          ? actionSpec?.executionPlacementForInput?.(parsedInput.data, undefined, 'api')
+          : actionSpec?.executionPlacement;
+        if (executionPlacement !== 'account') {
+          throw new HappierTransportError('An encrypted Action requires an explicit target.', {
+            code: 'target_required', requestId,
+          });
+        }
+      }
+      if (encryption && target?.success) {
         const getAccountMaterial = () => encryption.getMaterial(async () => {
           const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
           return requestJson({
