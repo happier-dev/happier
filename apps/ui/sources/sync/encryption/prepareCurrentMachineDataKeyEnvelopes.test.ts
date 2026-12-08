@@ -70,6 +70,21 @@ describe('Machine current key preparation', () => {
         await expect(prepare('active')).rejects.toMatchObject({ code: 'encryption_material_unavailable' });
         await expect(prepare('historical')).resolves.toMatchObject({ encryptionMode: 'plain' });
     });
+    it('opens a current owner key with rotated-only custody, which holds no predecessor Account material', async () => {
+        const root = new Uint8Array(32).fill(41);
+        const encryption = Encryption.createForRotatedAccount({ readContentRoot: async () => root.slice() });
+        const current = new Uint8Array(32).fill(43);
+        const row: MachinePublishedRowV1 = { id: 'machine', managedMachineRef: null, metadataVersion: 2, daemonStateVersion: 0,
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine', contentRoot: root,
+                dataKey: current, randomBytes: nacl.randomBytes })),
+            metadata: encodeBase64((await new AES256Encryption(current).encrypt([{ host: 'host', platform: 'linux', happyCliVersion: '0.3',
+                homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }]))[0]!),
+            daemonState: null, storageMode: 'e2ee' };
+        const prepared = await encryption.prepareMachineContentKey({ machineId: 'machine', custodianAccountId: 'owner',
+            readAccountMode: async () => 'e2ee', accountE2eeCustody: 'active', observe: async () => row,
+            transition: async () => { throw new Error('a current owner key is never transitioned'); }, isCurrent: () => true });
+        expect(prepared).toMatchObject({ encryptionMode: 'e2ee', encryptionKey: current });
+    });
     it('custodian material selection rejects Account borrowing and opens an independent current owner key', async () => {
         const encryption = await Encryption.createFromContentKeyPair({ publicKey: holder.publicKey, machineKey: holder.secretKey });
         const borrowedEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: holder.secretKey, recipientPublicKey: holder.publicKey, randomBytes: nacl.randomBytes }));

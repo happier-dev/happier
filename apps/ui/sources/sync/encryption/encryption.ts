@@ -976,12 +976,18 @@ export class Encryption {
             return value;
         };
         const targetMode = await params.readAccountMode();
-        const accountMaterial = this.accountScopedCryptoMaterial;
-        if (!accountMaterial) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
         // The shared producer seals a current-format owner proposal from the admitted content root.
+        // Rotated-only custody holds no predecessor Account material: the admitted root alone is its material.
         const contentRoot = this.deriveFromContentRoot(root => root.slice(), await this.readRotatedContentRoot());
-        const material = contentRoot ? { ...accountMaterial, contentRoot } : accountMaterial;
+        const accountMaterial = this.accountScopedCryptoMaterial;
+        const material: AccountScopedContentCryptoMaterial | null = accountMaterial
+            ? (contentRoot ? { ...accountMaterial, contentRoot } : accountMaterial)
+            : contentRoot ? { type: 'contentRoot', contentRoot } : null;
         try {
+            if (!material) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
+            // A historical owner key equals predecessor Account material, which content-root custody does not hold.
+            const historicalKey = material.type === 'dataKey' ? material.machineKey
+                : material.type === 'legacy' ? material.secret : null;
             return await prepareMachineContentKeyV1<Opened>({ ...params, targetMode, material,
                 ...(material.type === 'dataKey' ? { dataKeyPublicKey: this.contentDataKey } : {}), randomBytes: getRandomBytes,
                 open: async row => {
@@ -997,10 +1003,11 @@ export class Encryption {
                             throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
                         }
                     }
-                    const opened: Opened = resolution.status === 'plain' ? { row, encryptionMode: 'plain' }
-                        : { row, encryptionMode: 'e2ee', encryptionKey: resolution.status === 'e2ee' ? resolution.dataKey
-                            : material.type === 'dataKey' ? material.machineKey : material.secret,
-                            ...(resolution.status === 'legacy' ? { legacy: true } : {}) };
+                    let opened: Opened;
+                    if (resolution.status === 'plain') opened = { row, encryptionMode: 'plain' };
+                    else if (resolution.status === 'e2ee') opened = { row, encryptionMode: 'e2ee', encryptionKey: resolution.dataKey };
+                    else if (historicalKey) opened = { row, encryptionMode: 'e2ee', encryptionKey: historicalKey, legacy: true };
+                    else throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
                     if ((row.metadata !== null && await decodeStored(opened, row.metadata) === null)
                         || (row.daemonState !== null && await decodeStored(opened, row.daemonState) === null)) throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
                     return opened;
