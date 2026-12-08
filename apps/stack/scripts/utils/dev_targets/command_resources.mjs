@@ -34,6 +34,8 @@ export const COMMAND_MEMORY_MEASUREMENTS = Object.freeze({
   // nl2 controller completed-slot-memory.jsonl, 2026-12-06 19:51 UTC to 12-07 01:51 UTC.
   // Sampled process-tree RSS for 568 gate-entry-load preparations on this host.
   'gate-entry-loads': Object.freeze({ samples: 568, p95KiB: 6142208, maxKiB: 7072636, roundingKiB: 1024 * 1024 }),
+  // 2026-12-08 04:04 UTC, nl2 declaration-restoration job cgroup memory.peak.
+  'gate-declaration-comparison': Object.freeze({ maxKiB: 24_206_458_880 / 1024, roundingKiB: 1024 * 1024 }),
   // 2026-11-21 nl3 and nl1 completed source-reload scope peaks (38 + 16).
   'source-reload': Object.freeze({ samples: 54, maxKiB: 7472696, roundingKiB: 512 * 1024 }),
   // 2026-11-10 completed-slot-memory.jsonl across linux1, windows2-linux, nl1, nl3:
@@ -69,6 +71,13 @@ const COMMIT_ENTRY_CPU_CORES = 2;
 // Node old space gets 75% of the job envelope. Leave 25% for other V8
 // spaces, native allocations, and sibling processes in the same scope.
 const NODE_OLD_SPACE_SHARE = 0.75;
+const declarationComparisonMemory = COMMAND_MEMORY_MEASUREMENTS['gate-declaration-comparison'];
+const declarationComparisonFloorKiB = Math.ceil(declarationComparisonMemory.maxKiB / declarationComparisonMemory.roundingKiB)
+  * declarationComparisonMemory.roundingKiB;
+const declarationComparisonResources = Object.freeze({
+  memoryKiB: declarationComparisonFloorKiB, minimumMemoryKiB: declarationComparisonFloorKiB,
+  cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation',
+});
 export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   // Finite daemon Plugin UI preparation uses the destination worker grant.
   // The cold core count also bounds the payload during broker succession.
@@ -145,9 +154,9 @@ export const HEAVYWEIGHT_COMMAND_RESOURCES = Object.freeze({
   },
   // Both gate compiler steps have the ordinary cold envelope and independent history.
   'gate-package-typecheck': { memoryKiB: COMPILATION_COLD_MEMORY_KIB, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
-  'gate-declaration-comparison': { memoryKiB: COMPILATION_COLD_MEMORY_KIB, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
+  'gate-declaration-comparison': declarationComparisonResources,
   // Final replay runs entry loads and declaration comparison serially under one slot.
-  'gate-final-recheck': { memoryKiB: COMPILATION_COLD_MEMORY_KIB, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
+  'gate-final-recheck': declarationComparisonResources,
   'compilation-ui': { memoryKiB: 20 * 1024 * 1024, cpuCores: TYPESCRIPT_CPU_CORES, diskClass: 'compilation' },
   // 2026-11-27 nl3 replay, UI declaration preparation, job cgroup memory.peak.
   // Cover the simultaneous preparation and workspace builds with 20% headroom,

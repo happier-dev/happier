@@ -394,7 +394,8 @@ export function createAdmissionBroker({ root,
       }
       return Math.max(floor, HEAVYWEIGHT_COMMAND_RESOURCES[COMMIT_TYPE_COHERENCE_ADMISSION_CLASS].memoryKiB);
     }
-    return floor;
+    const minimum = HEAVYWEIGHT_COMMAND_RESOURCES[item.resourceClass ?? item.className]?.minimumMemoryKiB ?? 0;
+    return Math.max(floor, minimum);
   }
   /** Worker-count options follow the same identity rule: with a recorded peak,
    * offer the worker counts whose modelled floor fits inside it (else the

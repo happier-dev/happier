@@ -313,7 +313,11 @@ setInterval(() => {}, 1e6);
 test('elapsed history and CPU idleness cannot cancel an admitted declaration comparison', { ...linux, timeout: 12_000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const { root } = await fixture(t, { readSlotCpuUsageUsec: () => 1_000 });
+  const memoryKiB = 64 * 1024 * 1024;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+    readSlotCpuUsageUsec: () => 1_000,
+  });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const identity = { className: 'gate-declaration-comparison', component: '.',
     entry: 'node scripts/workspaces/commitGateTypecheck.mjs', projects: ['packages/protocol'] };
@@ -430,12 +434,14 @@ test('real clients waiting across a broker succession re-register with their arr
 test('a replayed commit retains its original arrival in each gate class', { ...linux, timeout: 6000 }, async t => {
   for (const className of ['gate-entry-loads', 'gate-package-typecheck', 'gate-declaration-comparison', 'gate-final-recheck']) {
     await t.test(className, async t => {
-      let availableMemoryKiB = 100;
-      const { root, broker } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
+      const chargeKiB = HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB;
+      const totalMemoryKiB = chargeKiB + 100;
+      let availableMemoryKiB = totalMemoryKiB;
+      const { root, broker } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB }) });
       const order = [];
       const arrivedAt = String(Date.now() - 1);
       const signal = AbortSignal.timeout(4000);
-      const submit = (name, env = {}) => runAdmittedTask({ root, className, floorKiB: 60, repoDir: root, env, signal },
+      const submit = (name, env = {}) => runAdmittedTask({ root, className, floorKiB: chargeKiB, repoDir: root, env, signal },
         async () => { order.push(name); return 0; });
       const packetEnv = { HAPPIER_COMMIT_GATE_ARRIVED_AT: arrivedAt };
       await submit('initial pass');
@@ -445,7 +451,7 @@ test('a replayed commit retains its original arrival in each gate class', { ...l
       while (broker.status().waitingCount !== 1 && !signal.aborted) await new Promise(resolve => setImmediate(resolve));
       const replay = submit('post-loss recheck', packetEnv);
       while (broker.status().waitingCount !== 2 && !signal.aborted) await new Promise(resolve => setImmediate(resolve));
-      availableMemoryKiB = 70;
+      availableMemoryKiB = totalMemoryKiB;
       await requestAdmissionSample(root);
       await Promise.all([newcomer, replay]);
       assert.deepEqual(order, ['initial pass', 'post-loss recheck', 'newcomer']);
@@ -1046,8 +1052,8 @@ test('commit-gate jobs use cold admission charges and learn under their own clas
   for (const [className, diskClass, script, coldCores, coldGiB] of [
     ['gate-entry-loads', 'validation', 'commitTreeEntryLoads.mjs', 2, 3],
     ['gate-package-typecheck', 'compilation', 'commitPackageTypecheck.mjs', 6, 17],
-    ['gate-declaration-comparison', 'compilation', 'commitGateTypecheck.mjs', 6, 17],
-    ['gate-final-recheck', 'compilation', 'commitGateTypecheck.mjs', 6, 17],
+    ['gate-declaration-comparison', 'compilation', 'commitGateTypecheck.mjs', 6, 23],
+    ['gate-final-recheck', 'compilation', 'commitGateTypecheck.mjs', 6, 23],
   ]) {
     await t.test(className, async t => {
       const { root } = await fixture(t, {
@@ -1079,8 +1085,32 @@ test('commit-gate jobs use cold admission charges and learn under their own clas
       while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
 
       const next = await (await acquire(root, floorKiB, t, identity)).admit();
-      assert.equal(next.admitted.floorKiB, 2.5 * gib);
+      assert.equal(next.admitted.floorKiB, Math.max(2.5 * gib, HEAVYWEIGHT_COMMAND_RESOURCES[className].minimumMemoryKiB ?? 0));
       assert.equal(next.admitted.cpuCores, className === 'gate-entry-loads' ? coldCores : 8);
+    });
+  }
+});
+
+test('declaration comparison keeps its measured minimum through learned sizing', linux, async t => {
+  const gib = 1024 * 1024;
+  for (const resourceClass of ['gate-declaration-comparison', 'gate-final-recheck']) {
+    await t.test(resourceClass, async t => {
+      let availableMemoryKiB = 22 * gib;
+      const { root } = await fixture(t, {
+        readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 64 * gib }),
+        admitDisk: () => ({ admitted: true }),
+      });
+      const entry = 'node scripts/workspaces/checkCommitTypeCoherence.mjs';
+      const projects = ['packages/protocol'];
+      const key = JSON.stringify([resourceClass, '.', entry, projects]);
+      await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [10 * gib] }));
+      const waiter = await acquire(root, 17 * gib, t, { className: 'compilation', resourceClass, component: '.', entry, projects });
+      assert.equal((await requestAdmissionSample(root)).activeCount, 0, '22 GiB cannot fit the observed comparison');
+      availableMemoryKiB = 23 * gib;
+      await requestAdmissionSample(root);
+      const slot = await waiter.admit();
+      assert.equal(slot.admitted.floorKiB, 23 * gib, 'the learned 10 GiB estimate cannot lower the measured minimum');
+      await slot.release();
     });
   }
 });

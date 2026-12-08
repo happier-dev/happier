@@ -61,8 +61,8 @@ heavyweight_memory_floor_kib() {
     compilation) heavyweight_policy_floor='17825792' ;;
     gate-type-coherence) heavyweight_policy_floor='37748736' ;;
     gate-package-typecheck) heavyweight_policy_floor='17825792' ;;
-    gate-declaration-comparison) heavyweight_policy_floor='17825792' ;;
-    gate-final-recheck) heavyweight_policy_floor='17825792' ;;
+    gate-declaration-comparison) heavyweight_policy_floor='24117248' ;;
+    gate-final-recheck) heavyweight_policy_floor='24117248' ;;
     compilation-ui) heavyweight_policy_floor='20971520' ;;
     compilation-ui-tsrs) heavyweight_policy_floor='12582912' ;;
     compilation-cli) heavyweight_policy_floor='15728640' ;;
