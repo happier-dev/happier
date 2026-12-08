@@ -12,12 +12,14 @@ import { installModalComponentCommonModuleMocks } from './modalComponentTestHelp
 installModalComponentCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        const nativeWeb = await vi.importActual<typeof import('react-native-web')>('react-native-web');
         return createReactNativeWebMock({
             Platform: {
                 OS: 'web',
                 select: <T,>(values: { web?: T; default?: T }) => values.web ?? values.default,
             },
-            View: (props: React.HTMLAttributes<HTMLDivElement>) => React.createElement('div', props, props.children),
+            // Real RNW preserves dataSet card boundaries, including clicks inside nested sheets.
+            View: nativeWeb.View,
         });
     },
 });
@@ -49,6 +51,7 @@ vi.mock('react-native-keyboard-controller', () => ({
 
 // Prepare the real modal graph after its SDK boundaries, outside the behavioral budget.
 const { BaseModal } = await import('./BaseModal');
+const { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } = await import('@/keyboard/escape');
 const { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport } = await import('@/components/appShell/workspace/workspaceBrowserTransport');
 const { PopoverScrollSourceProvider, usePopoverScrollSourceRef } = await import('@/components/ui/popover/PopoverScrollSource');
 
@@ -96,7 +99,7 @@ describe('BaseModal (web focus)', () => {
         }
     });
 
-    it('dismisses the phone sheet before browser Back leaves its page (QB79)', async () => {
+    it.each([true, false])('dismisses the phone sheet before browser Back leaves its page (workspace bound: %s, QB79)', async (bound) => {
         const originalHref = window.location.href;
         const container = document.body.appendChild(document.createElement('div'));
         const root = createRoot(container);
@@ -109,7 +112,7 @@ describe('BaseModal (web focus)', () => {
             mirror: () => {},
             createId: () => `qb79:${++nextId}`,
         });
-        const unbind = bindWorkspaceBrowserHistory(transport);
+        const unbind = bindWorkspaceBrowserHistory({ ...(bound ? transport : {}), hasBrowserBackLayer, dispatchBrowserBackToLayerStack });
         function Page() {
             const [open, setOpen] = React.useState(false);
             return <>
@@ -123,7 +126,8 @@ describe('BaseModal (web focus)', () => {
             transport.enterHref('/before-filters', true);
             transport.enterHref('/with-filters', false);
             await act(async () => root.render(<Page />));
-            await act(async () => container.querySelector('button')!.click());
+            const opener = container.querySelector('button')!;
+            await act(async () => { opener.focus(); opener.click(); });
             expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Open issues only');
             window.history.back();
             await vi.waitFor(async () => {
@@ -131,11 +135,63 @@ describe('BaseModal (web focus)', () => {
                 expect(document.querySelector('[role="dialog"]')).toBeNull();
             });
             expect(window.location.pathname).toBe('/with-filters');
+            expect(document.activeElement).toBe(opener);
             expect(accept).not.toHaveBeenCalled();
 
             window.history.back();
-            await vi.waitFor(() => expect(accept).toHaveBeenCalledWith('/before-filters'));
+            await vi.waitFor(() => expect(window.location.pathname).toBe('/before-filters'));
+            if (bound) expect(accept).toHaveBeenCalledWith('/before-filters');
             expect(window.location.pathname).toBe('/before-filters');
+        } finally {
+            await act(async () => root.unmount());
+            unbind();
+            window.history.replaceState(null, '', originalHref);
+            container.remove();
+        }
+    });
+
+    it.each(['back', 'control'] as const)('closes a nested sheet by %s without leaving a stray browser entry', async (method) => {
+        const originalHref = window.location.href;
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const unbind = bindWorkspaceBrowserHistory({ hasBrowserBackLayer, dispatchBrowserBackToLayerStack });
+        function Page() {
+            const [outer, setOuter] = React.useState(false);
+            const [inner, setInner] = React.useState(false);
+            return <>
+                <button onClick={() => setOuter(true)}>Open modal</button>
+                <BaseModal visible={outer} motion="none" onClose={() => setOuter(false)}>
+                    <button data-testid="inner-opener" onClick={() => setInner(true)}>Filters</button>
+                    <BaseModal visible={inner} placement="bottom" motion="none" onClose={() => setInner(false)}>
+                        <button data-testid="inner-close" onClick={() => setInner(false)}>Close filters</button>
+                    </BaseModal>
+                </BaseModal>
+            </>;
+        }
+        try {
+            window.history.replaceState({ id: 'nested-before' }, '', '/before-nested');
+            window.history.pushState({ id: 'nested-page' }, '', '/nested');
+            await act(async () => root.render(<Page />));
+            await act(async () => { container.querySelector('button')!.focus(); container.querySelector('button')!.click(); });
+            const opener = document.querySelector<HTMLButtonElement>('[data-testid="inner-opener"]')!;
+            await act(async () => { opener.focus(); opener.click(); });
+            expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+            if (method === 'back') window.history.back();
+            else await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="inner-close"]')!.click());
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+            });
+            expect(document.activeElement).toBe(opener);
+            expect(window.location.pathname).toBe('/nested');
+            window.history.back();
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(document.querySelector('[role="dialog"]')).toBeNull();
+            });
+            expect(window.location.pathname).toBe('/nested');
+            window.history.back();
+            await vi.waitFor(() => expect(window.location.pathname).toBe('/before-nested'));
         } finally {
             await act(async () => root.unmount());
             unbind();

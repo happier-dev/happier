@@ -1,6 +1,5 @@
 import type { WorkspaceUrlTransport } from './workspaceNavigationAdapter';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
-import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
 import { interceptUnsavedChangesBrowserPopState } from '@/utils/navigation/runGuardedNavigation';
 import { readBrowserHistoryIndex, readBrowserHistoryNavigationAvailability } from '@/utils/navigation/browserHistoryNavigation';
 import { readAdmittedWorkspaceEntryHref, setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
@@ -134,10 +133,6 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                 if (decision.deciding) return true;
                 decision.deciding = true;
                 const direction = decision.delta < 0 ? -1 : 1;
-                if (direction === -1 && dispatchBrowserBackToLayerStack()) {
-                    pending = null;
-                    return true;
-                }
                 const proceed = () => {
                     if (pending !== decision) return;
                     pending = null;
@@ -156,12 +151,12 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
             }
             const direction = currentPosition !== null && browserPosition < currentPosition ? -1 : 1;
             if (currentPosition !== null && browserPosition !== currentPosition && authorizedId !== id
-                && ((direction === -1 && hasBrowserBackLayer()) || (input.guard && (input.needsGuard?.(direction) ?? true)))) {
+                && input.guard && (input.needsGuard?.(direction) ?? true)) {
                 if (currentId && id) {
                     const delta = browserPosition - currentPosition;
                     pending = { sourceId: currentId, targetId: id, delta, deciding: false };
                     // Native pop already changed the URL. Restore the source without adding
-                    // an entry before offering Back to its overlay or asking its editor to leave.
+                    // an entry before asking its editor to leave.
                     input.history.go(-delta);
                     return true;
                 }

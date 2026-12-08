@@ -26,6 +26,7 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 
 import { createWorkspaceNavigationAdapter, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
 import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
+import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
 import { useWorkspaceDisplayLayout, useWorkspaceState } from './useWorkspaceState';
 import { useWorkspaceTabSync } from './useWorkspaceTabSync';
@@ -610,11 +611,13 @@ export function WorkspaceProvider(props: Readonly<{
     }, [eligible, owner.isReady, hostsRoute, initialTab, inputPending, pathname, routeHref, runtime]);
 
     React.useLayoutEffect(() => {
-        if (!runtime.browser) return;
+        if (Platform.OS !== 'web' || props.appWindow) return;
         return bindWorkspaceBrowserHistory({
-            acceptPopState: hostsRoute && owner.isReady ? runtime.browser.acceptPopState : undefined,
+            acceptPopState: hostsRoute && owner.isReady ? runtime.browser?.acceptPopState : undefined,
+            hasBrowserBackLayer,
+            dispatchBrowserBackToLayerStack,
         });
-    }, [owner.isReady, hostsRoute, runtime]);
+    }, [owner.isReady, hostsRoute, runtime, props.appWindow]);
 
     // The phone records what is on screen as its one preview (or the tab it already is). It never
     // writes browser history: tab switches move the phone's stack, and only explicit opens become synced tabs.

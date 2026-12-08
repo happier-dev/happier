@@ -1,12 +1,16 @@
 import { interceptUnsavedChangesBrowserPopState } from '@/utils/navigation/runGuardedNavigation';
-import { BROWSER_HISTORY_NAVIGATION_CHANGED, trackBrowserHistoryNavigation } from '@/utils/navigation/browserHistoryNavigation';
+import { BROWSER_HISTORY_NAVIGATION_CHANGED, readBrowserHistoryIndex, trackBrowserHistoryNavigation } from '@/utils/navigation/browserHistoryNavigation';
 
 let browserWindow: Window | null = null;
 let releaseBrowserHistoryNavigation: (() => void) | null = null;
 let admittedEntryHref: string | null = null;
+let currentBrowserPosition: number | undefined;
+let restoringOverlayPosition: number | undefined;
 
 export type WorkspaceBrowserHistoryBinding = Readonly<{
     acceptPopState?: (state: unknown, event: PopStateEvent) => boolean;
+    hasBrowserBackLayer?: () => boolean;
+    dispatchBrowserBackToLayerStack?: () => boolean;
 }>;
 
 let workspaceHistoryBinding: WorkspaceBrowserHistoryBinding | null = null;
@@ -20,6 +24,28 @@ export function setAdmittedWorkspaceEntryHref(href: string | null): void {
 }
 
 function onWorkspacePopState(event: PopStateEvent): void {
+    const position = readBrowserHistoryIndex({ state: event.state });
+    // Overlay custody is document-wide, including phone routes rendered by Expo
+    // without a workspace transport. Restore the native entry before dismissing,
+    // so the next Back traverses normally and closing a control adds no history.
+    if (restoringOverlayPosition !== undefined && position !== undefined) {
+        event.stopImmediatePropagation();
+        if (position !== restoringOverlayPosition) {
+            window.history.go(restoringOverlayPosition - position);
+        } else {
+            restoringOverlayPosition = undefined;
+            workspaceHistoryBinding?.dispatchBrowserBackToLayerStack?.();
+        }
+        return;
+    }
+    if (position !== undefined && currentBrowserPosition !== undefined
+        && position < currentBrowserPosition && workspaceHistoryBinding?.hasBrowserBackLayer?.()) {
+        event.stopImmediatePropagation();
+        restoringOverlayPosition = currentBrowserPosition;
+        window.history.go(currentBrowserPosition - position);
+        return;
+    }
+    currentBrowserPosition = position;
     admittedEntryHref = null;
     if (workspaceHistoryBinding?.acceptPopState?.(event.state, event)) {
         event.stopImmediatePropagation();
@@ -53,14 +79,17 @@ export function installWorkspaceBrowserHistory(): void {
     releaseBrowserHistoryNavigation?.();
     browserWindow = window;
     admittedEntryHref = null;
+    restoringOverlayPosition = undefined;
     const target = window;
     releaseBrowserHistoryNavigation = trackBrowserHistoryNavigation(target.history,
         () => {
+            currentBrowserPosition = readBrowserHistoryIndex(target.history);
             const { pathname, search, hash } = target.location;
             if (admittedEntryHref !== null && pathname + search + hash !== admittedEntryHref) admittedEntryHref = null;
             target.dispatchEvent(new Event(BROWSER_HISTORY_NAVIGATION_CHANGED));
         },
         url => projectAdmittedEntryUrl(target, url));
+    currentBrowserPosition = readBrowserHistoryIndex(target.history);
     window.addEventListener('popstate', onWorkspacePopState, true);
 }
 

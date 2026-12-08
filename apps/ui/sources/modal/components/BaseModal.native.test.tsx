@@ -61,13 +61,12 @@ vi.mock('react-native', async () => {
     });
 });
 vi.mock('react-native-safe-area-context', async () => {
-    return {
-        useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-        initialWindowMetrics: {
-            insets: { top: 24, bottom: 16, left: 10, right: 12 },
-            frame: { x: 0, y: 0, width: 0, height: 0 },
-        },
-    };
+    const { createSafeAreaContextMock } = await import('@/dev/testkit/mocks/safeAreaContext');
+    const boundary = await createSafeAreaContextMock();
+    return { ...boundary, initialWindowMetrics: {
+        insets: { top: 24, bottom: 16, left: 10, right: 12 },
+        frame: { x: 0, y: 0, width: 0, height: 0 },
+    } };
 });
 
 // The native keyboard-controller is the system boundary; keep the modal's real keyboard policy.
