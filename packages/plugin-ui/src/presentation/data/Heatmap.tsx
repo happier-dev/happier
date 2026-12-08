@@ -340,7 +340,7 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
     </View>) : <View style={{ flexDirection: 'row', gap }}>{props.columns.map((column) => <View key={column.id} style={{ gap }}>{props.rows.map((row) => renderCell(row, column))}</View>)}</View>}
   </>, [bar?.width, bars, dots, gap, props.columns, props.rows, props.testID, renderCell, rowLabelWidth, rowMajor, strip, text.caption]);
   const grid = <>
-    <View style={{ position: 'relative' }}>
+    <View style={{ position: 'relative', gap: geometry.contentGap }}>
       {marks}
       {ownsDensePlot && plotLayout ? <View pointerEvents="box-none" style={{ position: 'absolute', left: dots ? rowLabelWidth + HAPPIER_GRID_ROW_LABEL_GAP_PX : 0, right: 0, top: 0, bottom: 0 }}>
         <GridPlotLayer layout={plotLayout} selectedId={selectedId} onSelect={key => {

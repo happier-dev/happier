@@ -68,3 +68,29 @@ describe('Daily first-read room on the Usage page, as a browser lays it out', ()
         expect(held).toBeGreaterThanOrEqual(settled - 24);
     });
 });
+
+describe('Usage punchcard first-read room, as a browser lays it out', () => {
+    it.each([326, 600])('matches the settled weekday and hour grid (%i px)', async (width) => {
+        const { DotGrid, resolveHappierDataGridContentHeightPx, resolveHappierDataGridGeometry } = await import('@happier-dev/plugin-ui/presentation');
+        const { SURFACE_THEME } = await import('./usageDailyHeldRoom.fixture');
+        const rows = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(label => ({ id: label, label }));
+        const columns = Array.from({ length: 24 }, (_, hour) => ({ id: String(hour), label: hour % 6 === 0 ? `${hour}:00` : '' }));
+        const cells = rows.flatMap(row => columns.map(column => ({
+            id: `${row.id}-${column.id}`, row: row.id, column: column.id, label: `${row.label}, hour ${column.id}`, value: 1,
+        })));
+        const geometry = resolveHappierDataGridGeometry({
+            variant: 'dots', rows: rows.length, columns: columns.length, wideRowLabels: true, columnLabels: true,
+        });
+        const held = resolveHappierDataGridContentHeightPx(geometry, rows.length, columns.length, width);
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+            root!.render(<View testID="punchcard" style={{ width }}>
+                <DotGrid theme={SURFACE_THEME} label="Usage by weekday and hour" {...{ rows, columns, cells }} />
+            </View>);
+        });
+        const measured = await measureWebLayout(host, { viewport: { width: Math.max(width, 400), height: 800 }, settle: replay => act(replay) });
+        expect(measured.rect('punchcard').height).toBeCloseTo(held, 0);
+    });
+});
