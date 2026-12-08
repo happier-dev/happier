@@ -289,8 +289,9 @@ export function repriceUsageAnalyticsSummary(value: UsageAnalyticsQueryResponse,
         return value.priceCatalog === catalog ? value : { ...value, priceCatalog: catalog };
     }
     const pricing = reuse ?? createUsagePricingReuse(catalog, overrides, mode);
-    const price = (population: UsagePricingPopulation) => priceUsagePricingPopulation(population, catalog, overrides, mode, pricing);
-    const total = price(summary.pricing.totals!);
+    const price = (population: UsagePricingPopulation, includeCacheSavings = false) =>
+        priceUsagePricingPopulation(population, catalog, overrides, mode, { reuse: pricing, includeCacheSavings });
+    const total = price(summary.pricing.totals!, value.insights !== undefined);
     const ranked = (key: string, limit: number) => {
         const entries = summary.rankedPricing?.[key]?.map(entry => ({ ...entry.value, cost: price(entry.population).cost,
             ...(entry.sources ? { sources: entry.sources.map(source => ({ ...source.value, cost: price(source.population).cost })) } : {}) }));

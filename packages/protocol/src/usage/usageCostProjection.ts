@@ -31,6 +31,19 @@ export interface UsageModelCostEstimate {
   breakdown?: Readonly<{ cacheSavingsUsd: number }>;
 }
 
+export function createUsageCacheSavingsAccumulator() {
+  const savings = createUsageMoneyAccumulator(usageMoneyFromNumber(0));
+  let complete = true;
+  return {
+    add(estimate: UsageModelCostEstimate | null, tokens: UsageAnalyticsContribution['tokens']) {
+      if (!estimate && tokens.cacheRead !== 0) complete = false;
+      if (estimate?.breakdown) savings.add(readUsageMoney(estimate.breakdown, 'cacheSavingsUsd', estimate.breakdown.cacheSavingsUsd));
+    },
+    get amountUsd() { return usageMoneyToNumber(savings.value()); },
+    get complete() { return complete; },
+  };
+}
+
 /** A deferred live resolver is needed only when pricing changes; an explicit checkpoint admits its operands. */
 export type UsagePricingReuseSource = UsagePricingReuse | (() => UsagePricingReuse | undefined);
 
@@ -169,18 +182,13 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
   if (!value.contributions) return { ...value, priceCatalog: catalog };
   const completeCostEvidence = hasCompleteUsageCostEvidence(value);
   const facts = createUsageSourceCostFacts();
-  let cacheSavings = usageMoneyFromNumber(0);
-  let cacheSavingsComplete = true;
+  const cacheSavings = value.insights ? createUsageCacheSavingsAccumulator() : undefined;
   const estimateCost = createUsageModelCostEstimator(catalog, overrides, pricing);
   const contributions: UsageAnalyticsContribution[] = [];
   for (const row of value.contributions) {
     const categories = row.tokenCategories ?? resolveUsageTokenCategories(row.tokens, null);
     const { estimate, cost } = priceUsageObservation(row.cost, row.modelId, categories, catalog, overrides, mode, estimateCost(row.modelId, categories));
-    if (value.insights) {
-      if (!estimate && row.tokens.cacheRead !== 0) cacheSavingsComplete = false;
-      if (estimate?.breakdown) cacheSavings = addUsageMoney(cacheSavings,
-        readUsageMoney(estimate.breakdown, 'cacheSavingsUsd', estimate.breakdown.cacheSavingsUsd));
-    }
+    cacheSavings?.add(estimate, row.tokens);
     const existing = resolveUsageCostFacts(cost);
     const base = { tokens: row.tokens, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
       complete: row.eventCount !== undefined && completeCostEvidence };
@@ -225,7 +233,7 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
   let insights = value.insights;
   if (insights) {
     const { cacheSavingsUsd: _oldSavings, ...otherInsights } = insights;
-    insights = { ...otherInsights, ...(cacheSavingsComplete ? { cacheSavingsUsd: usageMoneyToNumber(cacheSavings) } : {}) };
+    insights = { ...otherInsights, ...(cacheSavings?.complete ? { cacheSavingsUsd: cacheSavings.amountUsd } : {}) };
   }
   const response = { ...value, totals, contributions, costFacts: groupedFacts, priceCatalog: catalog, costPresentation, coverage, insights,
     series: ranking.series,

@@ -1,6 +1,6 @@
 import type { UsageAnalyticsContribution, UsageObservationCost, UsageObservationTokens, UsagePricingPopulation } from './usageAnalyticsContracts.js';
 import { addUsageCost, aggregateUsageContributionCosts, addUsageMeasuredTokens, createUsageCostAccumulator, createUsageCostPartitionAccumulator, addUsageTokens, createEmptyUsageCost, resolveUsageContributionCostsByMode, selectResolvedUsageCost, usageCostAggregationBasis, type AggregatedUsageCost } from './usageAggregation.js';
-import { createUsageModelCostEstimator, priceUsageObservation } from './usageCostProjection.js';
+import { createUsageCacheSavingsAccumulator, createUsageModelCostEstimator, priceUsageObservation } from './usageCostProjection.js';
 import type { UsagePricingReuse } from './usagePricingReuse.js';
 import { hasUnresolvedUsageReportedTotalScope, resolveUsageCostBasis, resolveUsageCostFacts, serializeUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
@@ -243,10 +243,10 @@ export function mergeUsagePricingPopulations(populations: readonly UsagePricingP
 
 /** Shared exact arithmetic owners price grouped operands just as they price rows. */
 export function priceUsagePricingPopulation(population: UsagePricingPopulation, catalog: UsageModelPriceCatalog,
-    overrides: UsageModelPriceOverridesV1, mode: UsageCostMode, reuse?: UsagePricingReuse) {
+    overrides: UsageModelPriceOverridesV1, mode: UsageCostMode,
+    { reuse, includeCacheSavings = true }: { reuse?: UsagePricingReuse; includeCacheSavings?: boolean } = {}) {
     const costs = createUsageCostPartitionAccumulator(createEmptyUsageCost(), mode);
-    let savings = usageMoneyFromNumber(0);
-    let cacheSavingsComplete = true;
+    const savings = includeCacheSavings ? createUsageCacheSavingsAccumulator() : undefined;
     let pricedContributionCount = 0;
     const pricingSources = new Set<string>();
     const facts = createUsageSourceCostFacts();
@@ -257,8 +257,7 @@ export function priceUsagePricingPopulation(population: UsagePricingPopulation, 
         const priced = priceUsageObservation(raw, group.modelId, categories, catalog, overrides, mode, estimateCost(group.modelId, categories));
         const cost = priced.cost;
         const estimate = priced.estimate;
-        if (!estimate && group.tokens.cacheRead !== 0) cacheSavingsComplete = false;
-        savings = addUsageMoney(savings, readUsageMoney(estimate?.breakdown ?? {}, 'cacheSavingsUsd', estimate?.breakdown?.cacheSavingsUsd ?? 0));
+        savings?.add(estimate, group.tokens);
         if (cost.apiEquivalentUsd !== undefined) {
             pricedContributionCount += group.contributionCount;
             pricingSources.add(cost.pricingSource ?? 'effective_model_prices');
@@ -279,5 +278,5 @@ export function priceUsagePricingPopulation(population: UsagePricingPopulation, 
     const projectedFacts = facts.values();
     return { cost: serializeUsageCostBasis(total, mode), selected, selectedCost: selectResolvedUsageCost(total, mode),
         pricedContributionCount, pricingSources: [...pricingSources].sort(), apiEquivalentUsd: total.apiEquivalentUsd ?? null,
-        facts: projectedFacts, cacheSavingsUsd: usageMoneyToNumber(savings), cacheSavingsComplete };
+        facts: projectedFacts, cacheSavingsUsd: savings?.amountUsd ?? 0, cacheSavingsComplete: savings?.complete ?? false };
 }

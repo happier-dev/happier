@@ -519,6 +519,40 @@ it('reads cache-savings operands only for ranked responses with insights', () =>
   } finally { readMoney.mockRestore(); }
 });
 
+it('reads grouped savings only for the Insights total, independent of priced rankings', () => {
+  const count = 128;
+  const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 1_000_000, cacheWrite: 0, total: 2_000_000 };
+  const cost = { reportedUsd: 1, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const };
+  const contributions = Array.from({ length: count }, (_, index) => ({ id: String(index),
+    observedAtMs: 500, sessionId: null, turnId: null, agentId: null, modelId: `model-${index}`, machineId: null,
+    projectKey: null, workspaceId: null, source: null, eventCount: 1, tokens, tokenCategories: tokens, cost }));
+  const catalog = { ...bundledUsageModelPriceCatalog, models: Object.fromEntries(contributions.map(row =>
+    [row.modelId, { inputUsdPerMillion: 7, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 2 }])) };
+  const value: UsageAnalyticsQueryResponse = { v: 1, contributions,
+    totals: { eventCount: count, tokens: createEmptyUsageTokens(), cost }, breakdowns: { model: [] } };
+  const request = UsageAnalyticsQueryRequestSchema.parse({ breakdowns: ['model'], topLimit: 1 });
+  const json = (response: UsageAnalyticsQueryResponse) => JSON.parse(JSON.stringify(response));
+  const compact = UsageAnalyticsQueryResponseSchema.parse(json(projectUsageAnalyticsSummary(
+    repriceUsageAnalyticsResponse(value, catalog, {}, 'auto', request), request)));
+  expect(compact.contributions).toBeUndefined();
+  expect(compact.summary?.rankedPricing?.['breakdowns:model']).toHaveLength(count);
+  const readMoney = vi.spyOn(usageMoney, 'readUsageMoney');
+  try {
+    const ordinary = repriceUsageAnalyticsResponse(compact, catalog);
+    const ordinaryReads = readMoney.mock.calls.filter(([, field]) => field === 'cacheSavingsUsd').length;
+    readMoney.mockClear();
+    const withInsights = repriceUsageAnalyticsResponse({ ...compact, insights: {
+      activeDays: 1, longestStreakDays: 1, sessionsUsed: 0, messagesUsed: 0, modelsTried: count,
+      favoriteModelChangeCount: 0, cacheSavingsUsd: 0,
+    } }, catalog);
+    expect(ordinary.totals).toEqual(withInsights.totals);
+    expect(ordinary.breakdowns).toEqual(withInsights.breakdowns);
+    expect(withInsights.insights?.cacheSavingsUsd).toBe(5 * count);
+    expect([ordinaryReads, readMoney.mock.calls.filter(([, field]) => field === 'cacheSavingsUsd').length])
+      .toEqual([0, count]);
+  } finally { readMoney.mockRestore(); }
+});
+
 it('reuses only network-admitted compact server prices; private, catalog, mode and rich projections remain live', () => {
   const catalog = { ...bundledUsageModelPriceCatalog, models: { model: { inputUsdPerMillion: 7, outputUsdPerMillion: 0 } } };
   const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 1000 } });

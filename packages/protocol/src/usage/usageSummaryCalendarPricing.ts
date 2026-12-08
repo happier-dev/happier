@@ -78,7 +78,7 @@ export function repriceUsageSummaryCalendarPricing(value: UsageAgentCalendar, po
     reuse?: UsagePricingReuse): UsageAgentCalendar {
     const costs = new Map([...calendarPricingTargets(value, populations)].map(([key, inputs]) => {
         const calculate = () => priceUsagePricingPopulation(mergeUsagePricingPopulations(inputs.map(input => input.population)),
-            catalog, overrides, mode, reuse).selected;
+            catalog, overrides, mode, { reuse, includeCacheSavings: false }).selected;
         return [key, reuse ? reuse.calendarTarget(key, inputs, calculate) : calculate()] as const;
     }));
     const figures = (previous: CalendarFigures, key: string): CalendarFigures => {
