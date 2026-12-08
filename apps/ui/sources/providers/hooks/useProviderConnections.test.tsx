@@ -45,7 +45,7 @@ let otherServerId = '';
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { useProviderConnections } = await import('./useProviderConnections');
 const { useProviderActionClient } = await import('@/providers/actions/useProviderActionClient');
-const { useProviderCatalogCounts } = await import('./useProviderCatalogCounts');
+const { useProviderCatalogCounts, useProviderConnectionCatalogCount } = await import('./useProviderCatalogCounts');
 const { useProviderModelPickerVisibility } = await import('./useProviderModelPickerVisibility');
 
 describe('useProviderConnections', () => {
@@ -350,6 +350,43 @@ describe('useProviderConnections', () => {
         expect(hook.getCurrent().data?.connections).toMatchObject([{ connectionId: 'pc_a' }]);
         expect(hook.getCurrent().catalog?.connections.map(row => row.id)).toEqual(['pc_a', 'pc_b']);
         expect(hook.getCurrent().catalog?.accountGrants).toHaveLength(1);
+    });
+
+    it('publishes the selected model count only when its saved catalog changes', async () => {
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: Array.from({ length: 64 }, (_, index) => ({
+                v: 1, id: `pc_${index}`, source: { kind: 'custom', template: buildCustomProviderTemplate({
+                    ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://models.example.test/v1', requiresApiKey: false,
+                }) }, role: 'named', displayName: `Acme ${index}`, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+            })),
+            manualModelsByConnectionId: { pc_0: [{ id: 'selected-model', addedAt: 1 }] },
+        });
+        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
+        });
+        const declarationContext = { kind: 'account' } as const;
+        const models = [] as const;
+        const publications = vi.fn();
+        const hook = await renderHook(() => {
+            const count = useProviderConnectionCatalogCount({ serverId, declarationContext, connectionId: 'pc_0', enabled: true, models });
+            React.useEffect(() => { publications(count); }, [count]);
+            return count;
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ shown: 1, total: 1 }));
+        publications.mockClear();
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        const changedUnrelated = ProviderConnectionsCatalogV1Schema.parse({ ...catalog,
+            manualModelsByConnectionId: { ...catalog.manualModelsByConnectionId, pc_63: [{ id: 'unrelated-model', addedAt: 2 }] },
+        });
+        await act(async () => { applyAcknowledgedProviderCatalog(scope, changedUnrelated, 2, true, null); });
+        expect(publications).toHaveBeenCalledTimes(0);
+        await act(async () => { applyAcknowledgedProviderCatalog(scope, ProviderConnectionsCatalogV1Schema.parse({ ...changedUnrelated,
+            manualModelsByConnectionId: { ...changedUnrelated.manualModelsByConnectionId, pc_0: [
+                { id: 'selected-model', addedAt: 1 }, { id: 'another-selected-model', addedAt: 3 },
+            ] },
+        }), 3, true, null); });
+        expect(hook.getCurrent()).toEqual({ shown: 2, total: 2 });
+        expect(publications).toHaveBeenCalledTimes(1);
     });
 
     it('shares one in-flight catalog and Machine read, then adopts an ACK without another describe', async () => {

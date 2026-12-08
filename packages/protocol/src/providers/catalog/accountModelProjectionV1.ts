@@ -3,6 +3,7 @@ import type { ProviderContributionV1 } from '../contributions/v1.js';
 import type { CustomProviderTemplateV1 } from '../connections/customTemplateV1.js';
 import type { ProviderConnectionV1 } from '../connections/v1.js';
 import type { ProviderConnectionsCatalogV1 } from '../connections/catalogSchemasV1.js';
+import type { ProviderConnectionId } from '../ids.js';
 import type { ProviderDefaultModelSelectionsByAgentTargetKeyV1 } from '../selection/v1.js';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '../../rpc/providers.js';
 import type { DaemonProviderModelsResponseV1 } from '../../rpc/providers.js';
@@ -17,7 +18,7 @@ import { readOwnRecordValue } from '../ownRecordValue.js';
 import { canonicalizeProviderContributionKeyV1 } from '../contributionIdentityV1.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import { DaemonProviderModelProjectionGroupV1Schema } from '../../rpc/providers.js';
-import { hasProviderExperimentalConfirmation } from '../settings/v1.js';
+import { hasProviderExperimentalConfirmation, type ProviderManualModelV1 } from '../settings/v1.js';
 import { projectProviderModelReasoningForAgent } from './reasoningEffort.js';
 import { resolveEffectiveProviderEndpointV1 } from '../connections/effectiveEndpointV1.js';
 
@@ -58,34 +59,54 @@ type AccountConnectionCatalogInputV1 = Readonly<{
   source: ProviderContributionV1 | CustomProviderTemplateV1;
 }>;
 
-function mergeAccountConnectionCatalog(input: AccountConnectionCatalogInputV1) {
+function mergeAccountConnectionCatalog(source: AccountConnectionCatalogInputV1['source'], manualModels: readonly ProviderManualModelV1[] = []) {
   return mergeProviderCatalogV1({
-    staticModels: 'staticModels' in input.source.catalog ? input.source.catalog.staticModels : [],
-    manualModels: readOwnRecordValue(input.catalog.manualModelsByConnectionId, input.connection.id) ?? [],
+    staticModels: 'staticModels' in source.catalog ? source.catalog.staticModels : [],
+    manualModels,
     probeState: { snapshot: null, staleProbeModels: [] },
-    ...('membershipPolicy' in input.source.catalog ? { membershipPolicy: input.source.catalog.membershipPolicy } : {}),
+    ...('membershipPolicy' in source.catalog ? { membershipPolicy: source.catalog.membershipPolicy } : {}),
   });
+}
+
+function isAccountConnectionModelHidden(visibility: ProviderConnectionsCatalogV1['modelVisibilityByRef'],
+  connectionId: ProviderConnectionId, modelId: string): boolean {
+  return readOwnRecordValue(visibility, serializeModelVisibilityRefV1({
+    scope: 'allAgents', providerConnectionId: connectionId, modelId,
+  })) === 'hidden';
 }
 
 /** Account management rows; machine probes and runtime availability are separate observations. */
 export function projectAccountProviderConnectionModelsV1(input: AccountConnectionCatalogInputV1):
   Extract<DaemonProviderModelsResponseV1, { status: 'success' }>['models'] {
-  return mergeAccountConnectionCatalog(input).rows.map(row => ({
+  const { catalog, connection, source } = input;
+  return mergeAccountConnectionCatalog(source, readOwnRecordValue(catalog.manualModelsByConnectionId, connection.id)).rows.map(row => ({
     id: row.descriptor.id, name: row.descriptor.name, source: row.sources.manual ? 'manual' : 'static',
     // Editor operations and reasoning options need exact model facts on Account-only reads too.
     ...(row.descriptor.modelOptions || row.descriptor.inlineCompletion || row.descriptor.nextEdit ? {
       descriptor: ProviderModelDescriptorV1Schema.parse(projectProviderModelGenerationSettings(
-        row.descriptor, input.connection.modelSettings?.[row.descriptor.id],
+        row.descriptor, connection.modelSettings?.[row.descriptor.id],
       )),
     } : {}),
     stale: false, loadState: 'unknown',
-    visibility: readOwnRecordValue(input.catalog.modelVisibilityByRef, serializeModelVisibilityRefV1({
-      scope: 'allAgents', providerConnectionId: input.connection.id, modelId: row.descriptor.id,
-    })) === 'hidden' ? 'hidden_all_agents' : 'visible',
+    visibility: isAccountConnectionModelHidden(catalog.modelVisibilityByRef, connection.id, row.descriptor.id) ? 'hidden_all_agents' : 'visible',
   }));
 }
 
 export type AccountProviderCatalogCountV1 = Readonly<{ shown: number; total: number }>;
+
+export function projectAccountProviderConnectionCatalogCountV1(input: Readonly<{
+  connectionId: ProviderConnectionId;
+  source: AccountConnectionCatalogInputV1['source'];
+  manualModels?: readonly ProviderManualModelV1[];
+  visibility: ProviderConnectionsCatalogV1['modelVisibilityByRef'];
+}>): AccountProviderCatalogCountV1 {
+  const { rows } = mergeAccountConnectionCatalog(input.source, input.manualModels);
+  let shown = 0;
+  for (const row of rows) {
+    if (!isAccountConnectionModelHidden(input.visibility, input.connectionId, row.descriptor.id)) shown += 1;
+  }
+  return { shown, total: rows.length };
+}
 
 /** One batched summary projection from the admitted Account catalog, without per-connection reads. */
 export function projectAccountProviderCatalogCountsV1(input: Readonly<{
@@ -98,8 +119,10 @@ export function projectAccountProviderCatalogCountsV1(input: Readonly<{
     const source = connection.source.kind === 'custom' ? connection.source.template
       : declarations.get(canonicalizeProviderContributionKeyV1(connection.source.contributionKey));
     if (!source) continue;
-    const rows = projectAccountProviderConnectionModelsV1({ catalog: input.catalog, connection, source });
-    counts[connection.id] = { shown: rows.filter(row => row.visibility !== 'hidden_all_agents').length, total: rows.length };
+    counts[connection.id] = projectAccountProviderConnectionCatalogCountV1({
+      connectionId: connection.id, source, manualModels: readOwnRecordValue(input.catalog.manualModelsByConnectionId, connection.id),
+      visibility: input.catalog.modelVisibilityByRef,
+    });
   }
   return counts;
 }
@@ -120,7 +143,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       ? declarations.get(canonicalizeProviderContributionKeyV1(connection.source.contributionKey)) : undefined;
     const source = connection.source.kind === 'custom' ? connection.source.template : declaration?.definition;
     if (!source) continue;
-    const merged = mergeAccountConnectionCatalog({ catalog: input.catalog, connection, source });
+    const merged = mergeAccountConnectionCatalog(source, readOwnRecordValue(input.catalog.manualModelsByConnectionId, connection.id));
     const endpoints = source.endpointTemplates.map(endpoint => {
       const effective = resolveEffectiveProviderEndpointV1({ connection, template: endpoint });
       return effective.baseUrl ? { ...endpoint, baseUrl: effective.baseUrl, requiresEndpointOverride: undefined,
