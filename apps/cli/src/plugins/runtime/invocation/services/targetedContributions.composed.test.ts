@@ -2,7 +2,6 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
 import { describe, expect, it, vi } from 'vitest';
-import { setImmediate } from 'node:timers/promises';
 
 import {
     preparePluginJsonSchema,
@@ -542,7 +541,7 @@ describe('targeted contribution observation service', () => {
         expect(projected.contributions).toEqual([]);
     });
     it.each(['allConfigured', 'selected'] as const)(
-        'handles a fenced contributor during durable uninstall while the %s list storage read is pending',
+        'omits a retired contributor from %s lists before durable uninstall publication',
         async (selection) => {
             const incumbent = await triageListRegistry(true);
             const removed = await triageListRegistry(false);
@@ -556,11 +555,16 @@ describe('targeted contribution observation service', () => {
                 isCurrent: () => !target.signal.aborted,
             });
             const observation = service.observeForSelf(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated() {} });
-            const storageGate = deferred<void>();
             const publicationGate = deferred<void>();
             const publicationEntered = deferred<void>();
-            // Only the network-backed Collection boundary is held pending.
-            const context = emptyTriageDataContext(target.signal, service, async () => { await storageGate.promise; });
+            const context = emptyTriageDataContext(target.signal, service, async () => {});
+            const list = async () => TriageListEntriesResultV1Schema.parse(await createTriageListEntriesActionHandler()({
+                v: 1,
+                sources: selection === 'allConfigured'
+                    ? { kind: 'allConfigured' }
+                    : { kind: 'selected', sourceInstances: [{ sourceInstanceId: '11111111-1111-4111-8111-111111111111', configurationRowId: 'source-row-a' }] },
+                order: 'newest', limit: 10,
+            }, context));
             let adoption: ReturnType<typeof controller.adoptPreparedRuntimeRegistry> | undefined;
             try {
                 const initial = await observation.readCurrent();
@@ -584,26 +588,21 @@ describe('targeted contribution observation service', () => {
                 expect(incumbent.readPluginSourceCustody?.(GITHUB_PLUGIN_MANIFEST.id)).toBeNull();
                 expect(controller.readCurrentDurableRevision()).toBe(1);
 
-                let failure: unknown;
-                const list = Promise.resolve(createTriageListEntriesActionHandler()({
-                    v: 1,
-                    sources: selection === 'allConfigured'
-                        ? { kind: 'allConfigured' }
-                        : { kind: 'selected', sourceInstances: [{ sourceInstanceId: '11111111-1111-4111-8111-111111111111', configurationRowId: 'source-row-a' }] },
-                    order: 'newest', limit: 10,
-                }, context)).catch((error: unknown) => { failure = error; });
-                try {
-                    // Cross a real event-loop turn: admission must be owned
-                    // before the independently blocked storage read settles.
-                    await setImmediate();
-                    expect(failure).toMatchObject({ code: 'plugin_targeted_contributions_unavailable' });
-                } finally {
-                    storageGate.resolve();
-                    await list;
+                expect((await observation.readCurrent()).contributions.map((entry) => entry.contributor))
+                    .toEqual(remainingContributors);
+                const pending = await list();
+                expect(pending.configuredSourcesStatus).toBe('complete');
+                if (selection === 'allConfigured') {
+                    expect(pending.configuredSources).toContainEqual(expect.objectContaining({
+                        source: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.source,
+                        sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId,
+                    }));
+                } else {
+                    expect(pending.configuredSources).toEqual([]);
                 }
 
-                // A failed list has not shut down the controller or rolled back
-                // the committed removal. Publication restores complete reads.
+                // Publishing the new registry preserves the view already served
+                // after the committed retirement.
                 publicationGate.resolve();
                 await adoption;
                 expect((await observation.readCurrent()).contributions.map((entry) => entry.contributor))
@@ -612,17 +611,11 @@ describe('targeted contribution observation service', () => {
                 expect(current.registry).toBe(removed);
                 expect(current.durableRevision).toBe(1);
                 await current.release();
-                const result = TriageListEntriesResultV1Schema.parse(await createTriageListEntriesActionHandler()({
-                    v: 1, sources: { kind: 'allConfigured' }, order: 'newest', limit: 10,
-                }, context));
+                const result = await list();
                 expect(result.configuredSourcesStatus).toBe('complete');
-                expect(result.configuredSources).toEqual([expect.objectContaining({
-                    source: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.source,
-                    sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId,
-                })]);
+                expect(result.configuredSources).toEqual(pending.configuredSources);
                 expect(result.window.rows).toEqual([]);
             } finally {
-                storageGate.resolve();
                 publicationGate.resolve();
                 await adoption;
                 observation.dispose();
@@ -631,14 +624,13 @@ describe('targeted contribution observation service', () => {
         },
     );
 
-    it('owns a late admission rejection after list storage has already failed', async () => {
-        const registry = await triageListRegistry(true);
+    it('cancels the list before a cold admission failure reaches storage', async () => {
         const admissionGate = deferred<void>();
         const admissionEntered = deferred<void>();
         const controller = createPluginReloadController({ resolveRuntimeRegistry: async () => {
             admissionEntered.resolve();
             await admissionGate.promise;
-            return registry;
+            throw new Error('Cold registry unavailable');
         } });
         const target = new AbortController();
         const service = createReloadControllerTargetedContributionsService({ reloadController: controller }).bind({
@@ -646,24 +638,21 @@ describe('targeted contribution observation service', () => {
             signal: target.signal,
             isCurrent: () => !target.signal.aborted,
         });
-        const storageFailure = new Error('Account Collection is unavailable');
-        const context = emptyTriageDataContext(target.signal, service, async () => { throw storageFailure; });
-        const unhandled: unknown[] = [];
-        const recordUnhandled = (reason: unknown) => { unhandled.push(reason); };
-        process.on('unhandledRejection', recordUnhandled);
+        const caller = new AbortController();
+        let storageReadStarted = false;
+        const context = emptyTriageDataContext(caller.signal, service, async () => { storageReadStarted = true; });
         try {
-            const list = createTriageListEntriesActionHandler()({
+            const list = expect(createTriageListEntriesActionHandler()({
                 v: 1, sources: { kind: 'allConfigured' }, order: 'newest', limit: 10,
-            }, context);
-            await expect(list).rejects.toBe(storageFailure);
+            }, context)).rejects.toMatchObject({ code: 'plugin_targeted_contributions_aborted' });
+            void list.catch(() => undefined);
             await admissionEntered.promise;
-            target.abort();
-            await setImmediate();
-            expect(unhandled).toEqual([]);
+            caller.abort();
+            await list;
+            expect(storageReadStarted).toBe(false);
         } finally {
             admissionGate.resolve();
             await controller.shutdown();
-            process.off('unhandledRejection', recordUnhandled);
         }
     });
 
