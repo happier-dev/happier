@@ -1925,12 +1925,39 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             createdAtMs: 1000, appliedToLocalId: 'replay-input', appliedAtMs: 2000,
         } } });
         const screen = await renderSessionView();
-        await act(async () => { await emitSessionResumeRequest('s1'); });
+        let resumed: boolean | null = null;
+        await act(async () => { resumed = await emitSessionResumeRequest('s1'); });
         expect({ confirmations: modalMockState.current?.spies.confirm.mock.calls.length,
             alerts: modalMockState.current?.spies.alert.mock.calls }).toMatchObject({ confirmations: 1, alerts: [] });
         expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new', params: expect.objectContaining({ dataId: expect.any(String) }) }));
         expect(resumeCalls()).toHaveLength(0);
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        // Opening the continuation did not resume this Session; an armed-continuation banner and its queued row stay.
+        expect(resumed).toBe(false);
+        await screen.unmount();
+    });
+
+    it('ends a declined replay continuation without repeating the resume failure', async () => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionReplayEnabled: true,
+            sessionReplayStrategy: 'recent_messages', sessionReplayRecentMessagesCount: 100, sessionReplayMaxSeedChars: 120000, sessionReplaySummaryRunnerV1: null } });
+        const { codexSessionId: _vendorId, ...metadata } = currentSession().metadata!;
+        updateSession({ metadata: { ...metadata, codexSessionId: '', forkV1: {
+            v: 1, parentSessionId: 'replay-parent', parentCutoffSeqInclusive: 7,
+            createdAtMs: 1000, strategy: 'replay', agentHint: { agentId: 'codex' },
+        }, replaySeedV1: {
+            v: 1, seedText: '', sourceSessionId: 'replay-parent', sourceCutoffSeqInclusive: 7,
+            createdAtMs: 1000, appliedToLocalId: 'replay-input', appliedAtMs: 2000,
+        } } });
+        modalMockState.current?.spies.confirm.mockResolvedValueOnce(false);
+        const screen = await renderSessionView();
+        let resumed: boolean | null = null;
+        await act(async () => { resumed = await emitSessionResumeRequest('s1'); });
+        // The declined dialog already said Resume failed; nothing repeats it.
+        expect({ confirmations: modalMockState.current?.spies.confirm.mock.calls.length,
+            alerts: modalMockState.current?.spies.alert.mock.calls }).toMatchObject({ confirmations: 1, alerts: [] });
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(resumeCalls()).toHaveLength(0);
+        expect(resumed).toBe(false);
         await screen.unmount();
     });
 

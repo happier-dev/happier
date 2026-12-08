@@ -4742,19 +4742,21 @@ export function useSessionComposerController({
                     t('settingsSession.replayResume.footer'),
                     { confirmText: t('common.continue') },
                 );
-                if (wantsReplay) {
-                    // Continuation is authored through the canonical New Session
-                    // screen with this Session attached as source context, so the
-                    // one Replay-seeded creation owner (`session.spawn_new`)
-                    // creates the child. The legacy `session.continueWithReplay`
-                    // RPC stays a compatibility ingress with no UI product use.
-                    try {
-                        return await continueFromTranscript();
-                    } catch (e) {
-                        maybeAlert(e instanceof Error ? e.message : t('session.resumeFailed'));
-                        return false;
-                    }
+                // The dialog already said Resume failed: declining it ends here.
+                if (!wantsReplay) return false;
+                // Continuation is authored through the canonical New Session
+                // screen with this Session attached as source context, so the
+                // one Replay-seeded creation owner (`session.spawn_new`)
+                // creates the child. The legacy `session.continueWithReplay`
+                // RPC stays a compatibility ingress with no UI product use.
+                // Opening it does not resume this Session, so the answer stays
+                // false and an armed continuation keeps its banner and queued row.
+                try {
+                    await continueFromTranscript();
+                } catch (e) {
+                    maybeAlert(e instanceof Error ? e.message : t('session.resumeFailed'));
                 }
+                return false;
             }
 
             maybeAlert(t('session.resumeFailed'));
