@@ -40,7 +40,7 @@ import { HOME_IDENTITY_ACTION_IDS_V1, type HomeIdentityActionIdV1 } from '../tea
 import { TeamDirectoryErrorV1Schema } from '../teams/directory/v1.js';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceErrorV1Schema } from '../teams/credentials/resourceV1.js';
 import { ManagedIdentityProviderErrorV1Schema } from '../identity/providers.js';
-import { ManagedGitHubAppErrorV1Schema } from '../identity/githubApps.js';
+import { ManagedGitHubAppCloneSourcesErrorV1Schema, ManagedGitHubAppErrorV1Schema } from '../identity/githubApps.js';
 import { AccountDirectoryRouteErrorResponseV1Schema } from '../auth/accountDirectory.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
 import { DeploymentActionFailureV1Schema } from '../deployments/deploymentActionsV1.js';
@@ -146,6 +146,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   TeamCredentialResourceErrorV1Schema,
   ManagedIdentityProviderErrorV1Schema,
   ManagedGitHubAppErrorV1Schema,
+  ManagedGitHubAppCloneSourcesErrorV1Schema,
   AccountDirectoryRouteErrorResponseV1Schema,
   SavedSecretResourceActionErrorV1Schema,
   DeploymentActionFailureV1Schema,

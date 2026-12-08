@@ -17,6 +17,9 @@ import {
 import { z } from 'zod/mini';
 import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscovery, projectActionDefinitionSummaryForExternalDiscovery } from './actionCatalog.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/githubAppsActionIdsV1.js';
+import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
+import { listActionSpecMcpToolBindings, PublicActionIdSchema } from './actionSpecs.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { prepareExternalActionResponseEnvelopeV1 } from './externalActionApi.js';
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
@@ -107,6 +110,29 @@ describe('actionCatalog action-definition adapter', () => {
     ));
     expect(spawn.inputHints?.fields.filter(field => field.path === 'modelSelection' || field.path.startsWith('modelSelection.')))
       .toMatchObject([{ path: 'modelSelection', optionsSourceId: 'agents.models.available' }]);
+  });
+
+  it('describes the managed repository, branch, and credential selectors to MCP callers creating a Session', () => {
+    const spawn = getActionDefinitionForCatalogSurface({ id: 'session.spawn_new', surface: 'mcp' });
+    const placement = spawn?.inputHints?.fields.find(field => field.path === 'managedTargetPlacement');
+    expect(placement?.description).toEqual(expect.stringContaining('projectFiles'));
+    for (const field of ['source', 'branch', 'gitAccount', 'gitHubApp']) {
+      expect(placement?.description).toEqual(expect.stringContaining(field));
+    }
+  });
+
+  it('offers the read-only managed clone-source directory to External MCP callers', () => {
+    const id = MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1;
+    expect(getActionDefinitionForCatalogSurface({ id, surface: 'mcp' })).toMatchObject({
+      id, sideEffectClass: 'read',
+    });
+    expect(listActionSpecMcpToolBindings()).toContainEqual(['identity_githubApps_cloneSources_list', id]);
+    expect(PublicActionIdSchema.safeParse('identity.githubApps.remove').success).toBe(false);
+  });
+
+  it('preserves the managed clone-source refusal when an installation is outside the requester scope', () => {
+    expect(readHomeDomainActionErrorV1({ error: 'github_installation_unavailable' }))
+      .toMatchObject({ code: 'github_installation_unavailable' });
   });
 
   it('reads one settings snapshot per ordinary catalog search and rechecks the next search', async () => {

@@ -1431,6 +1431,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["artifact_folders_move", "artifact.folders.move"],
   ["artifact_folders_delete", "artifact.folders.delete"],
   ["artifact_folder_set", "artifact.folder.set"],
+  ["identity_githubApps_cloneSources_list", "identity.githubApps.cloneSources.list"],
   ["sessions_external_materialize_start", "sessions.external.materialize.start"],
   ["sessions_external_takeover_start", "sessions.external.takeover.start"],
   ["sessions_external_operation_status_get", "sessions.external.operation.status.get"],

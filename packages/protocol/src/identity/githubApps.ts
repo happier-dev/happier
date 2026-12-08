@@ -46,6 +46,9 @@ export const ManagedGitHubAppCloneSourcesOutputV1Schema = lazyZodSchema(() => z.
 ]));
 export type ManagedGitHubAppCloneSourcesInputV1 = z.infer<typeof ManagedGitHubAppCloneSourcesInputV1Schema>;
 export type ManagedGitHubAppCloneSourcesOutputV1 = z.infer<typeof ManagedGitHubAppCloneSourcesOutputV1Schema>;
+export const ManagedGitHubAppCloneSourcesErrorV1Schema = lazyZodSchema(() => z.strictObject({ error: z.enum([
+  'github_installation_unavailable', 'github_installation_suspended', 'team_seat_required', 'github_credential_unavailable',
+]) }));
 
 export const GitHubChannelRepositoryCredentialRequestV1Schema = lazyZodSchema(() => z.strictObject({
   selection: GitHubChannelRepositoryCredentialSelectionV1Schema,

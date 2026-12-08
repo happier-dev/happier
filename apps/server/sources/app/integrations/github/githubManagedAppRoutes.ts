@@ -1,5 +1,6 @@
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedAppManifest";
+import { ManagedGitHubAppCloneSourcesErrorV1Schema } from '@happier-dev/protocol/identity/githubApps';
 import { ManagedGitHubAppCreateInputV1Schema, ManagedGitHubAppCreateOutputV1Schema, ManagedGitHubAppManifestSetupStartInputV1Schema, ManagedGitHubAppManifestSetupStartOutputV1Schema, ManagedGitHubAppUpdateInputV1Schema, ManagedGitHubAppUpdateOutputV1Schema, ManagedGitHubAppInstallationV1Schema, ManagedGitHubAppErrorV1Schema, ManagedGitHubAppRemoveInputV1Schema, ManagedGitHubAppRemoveOutputV1Schema, ManagedGitHubAppsListHttpBodyV1Schema, ManagedGitHubAppsListQueryV1Schema, ManagedGitHubAppsListOutputV1Schema, ManagedGitHubAppVerifyInstallationInputV1Schema, ManagedGitHubAppVerifyInstallationOutputV1Schema, ManagedGitHubAppCloneSourcesInputV1Schema, ManagedGitHubAppCloneSourcesOutputV1Schema, MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, type ManagedGitHubAppErrorCodeV1 } from '@happier-dev/protocol/identity/githubApps';
 import { TeamIdentityErrorV1Schema, type TeamIdentityErrorCodeV1 } from '@happier-dev/protocol/teams';
 import { randomBytes } from "node:crypto";
@@ -45,16 +46,13 @@ const ERROR_RESPONSES = {
     503: ManagedGitHubAppRouteErrorV1Schema,
 } as const;
 
-const CloneSourcesErrorSchema = z.strictObject({ error: z.enum([
-    'github_installation_unavailable', 'github_installation_suspended', 'team_seat_required', 'github_credential_unavailable',
-]) });
-
 /** Code requester directory; registered with its first picker consumer. */
 export function registerGitHubAppCloneSourcesRoute(app: Fastify): void {
     app.post(homeDomainActionPathForMethod(MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate],
         schema: { body: ManagedGitHubAppCloneSourcesInputV1Schema, response: {
-            200: ManagedGitHubAppCloneSourcesOutputV1Schema, 403: CloneSourcesErrorSchema, 503: CloneSourcesErrorSchema,
+            200: ManagedGitHubAppCloneSourcesOutputV1Schema,
+            403: ManagedGitHubAppCloneSourcesErrorV1Schema, 503: ManagedGitHubAppCloneSourcesErrorV1Schema,
         } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');

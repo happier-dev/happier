@@ -64,13 +64,10 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       },
     };
     const row = metadata[id];
-    // `list` returns the already-redacted registration/installation projection
-    // and is the one managed-App operation an automation caller may carry. Every
-    // other row either accepts write-only App key material or answers with a
-    // one-time browser handoff, so it stays on an authenticated human caller —
-    // withholding the Agent tool surface alone would still leave the same spec
-    // reachable to an API-token or trusted-plugin caller through the public ABI.
-    const isSafeRead = id === 'identity.githubApps.list' || id === MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1;
+    // Automation may read the redacted registrations and the requester's scoped
+    // clone-source directory. App administration requires a present user.
+    const isCloneSourceRead = id === MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1;
+    const isSafeRead = id === 'identity.githubApps.list' || isCloneSourceRead;
     return {
       id, approval: { result: 'required' },
       ...(['identity.githubApps.remove', 'identity.githubApps.create', 'identity.githubApps.manifestSetup.start',
@@ -95,10 +92,11 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
         ui: true,
         voice: false,
         agent: isSafeRead,
-        mcp: false,
+        mcp: isCloneSourceRead,
         cli: true,
         rpc: false,
       },
+      ...(isCloneSourceRead ? { bindings: { mcpToolName: id.replaceAll('.', '_') } } : {}),
       sideEffectClass: row.sideEffectClass,
       inputSchema: MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1[id],
       outputSchema: MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[id],
