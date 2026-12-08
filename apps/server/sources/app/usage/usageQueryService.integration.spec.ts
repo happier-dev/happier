@@ -136,6 +136,46 @@ describe("usageQueryService scoped aggregation", () => {
         })).toBe(0);
     });
 
+    it('refuses an explicit native link to another Account and keeps its usage private', async () => {
+        const owner = await createUsageOwner('native-link-owner');
+        const requester = await createUsageOwner('native-link-requester');
+        const externalIdentityTag = `direct:v1:${'d'.repeat(64)}`;
+        await db.session.update({ where: { id: owner.sessionId }, data: { externalIdentityTag } });
+
+        const nativeSessionLink = { sessionId: owner.sessionId, externalIdentityTag };
+        const buildLinkedEvent = async (accountId: string, label: string, linkedSessionId?: string) => {
+            const machine = await db.machine.create({ data: { id: `native-link-${label}`, accountId, metadata: '{}' } });
+            return UsageEventIngestRequestSchema.parse({
+                agentId: 'claude', source: 'claude-native', observedAt: Date.UTC(2026, 0, 1),
+                scope: 'turn_delta', isCumulative: false, externalKey: `native-link-${label}`,
+                subject: { kind: 'native', machineId: machine.id,
+                    agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                    sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-session', linkedSessionId },
+                nativeSessionLink,
+                tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+            });
+        };
+
+        const ownedEvent = await buildLinkedEvent(owner.accountId, 'owner');
+        expect(await recordUsageEvent(owner.accountId, ownedEvent)).toMatchObject({ ok: true });
+        expect((await querySession(owner.accountId, owner.sessionId)).totals).toMatchObject({
+            eventCount: 1, tokens: { total: 5 },
+        });
+
+        const foreignEvent = await buildLinkedEvent(requester.accountId, 'requester', owner.sessionId);
+        expect(await recordUsageEvent(requester.accountId, foreignEvent)).toEqual({
+            ok: false, error: 'native-link-not-found',
+        });
+        expect((await querySession(requester.accountId, owner.sessionId)).totals).toMatchObject({
+            eventCount: 0, tokens: { total: 0 },
+        });
+        expect(await db.usageEvent.count({ where: { accountId: requester.accountId } })).toBe(0);
+        expect((await querySession(owner.accountId, owner.sessionId)).totals).toMatchObject({
+            eventCount: 1, tokens: { total: 5 },
+        });
+    });
+
     beforeEach(() => {
         harness.resetEnv();
     });
