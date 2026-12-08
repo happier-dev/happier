@@ -644,7 +644,7 @@ describe('mounted native and hosted host reads', () => {
             expect(decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting?.totals).toEqual(accounting(10).totals);
             expect(hostEntry.getSnapshot().pending).toBe('initial');
             const nativeRead = await native.api.readResource(resource);
-            expect(nativeRead.digest).toBe(hostEntry.getSnapshot().digest);
+            expect(nativeRead.bytes).toEqual(hostEntry.getSnapshot().value!.bytes);
             const snapshots: PluginUiResourceSnapshot[] = [];
             function Probe() { snapshots.push(useLivePluginResource(resource).resource); return null; }
             const screen = await renderScreen(<PluginHostApiProviderInternal hostApi={native.api} resourceStore={controller.resourceStore}
@@ -653,17 +653,17 @@ describe('mounted native and hosted host reads', () => {
                 await frame.send({ kind: 'negotiate', apiRange: '*' });
                 const watch = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'held-watch',
                     subscriptionId: 'held-watch', payload: { resource } });
-                expect(watch.payload).toMatchObject({ kind: 'result', result: { digest: hostEntry.getSnapshot().digest } });
-                const before = hostEntry.getSnapshot().digest;
+                expect(watch.payload).toMatchObject({ kind: 'result', result: { digest: nativeRead.digest } });
                 comparison.resolve(Response.json(accounting(20)));
                 await act(async () => { await expect.poll(() => hostEntry.getSnapshot().pending).toBe('idle'); });
                 await flushHookEffects();
                 expect(snapshots.at(-1)).toBe(hostEntry.getSnapshot());
-                expect(hostEntry.getSnapshot().digest).not.toBe(before);
+                const digest = hostEntry.getSnapshot().value!.digest;
+                expect(digest).not.toBe(nativeRead.digest);
                 expect(frame.pushes).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ kind: 'subscription',
-                    event: expect.objectContaining({ kind: 'invalidated', digest: hostEntry.getSnapshot().digest }) }) }));
+                    event: expect.objectContaining({ kind: 'invalidated', digest }) }) }));
                 const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'held-read', payload: { resource } });
-                expect(read.payload).toMatchObject({ kind: 'result', result: { digest: hostEntry.getSnapshot().digest } });
+                expect(read.payload).toMatchObject({ kind: 'result', result: { digest } });
             } finally { await act(async () => screen.tree.unmount()); }
         } finally { comparison.resolve(Response.json(accounting(20))); frame.dispose(); native.dispose(); unwatchHost(); }
     });
@@ -675,7 +675,7 @@ describe('mounted native and hosted host reads', () => {
         // Keep the real host-widget demand active while native and hosted consumers join.
         const unwatchHost = hostEntry.subscribe(() => {}, true);
         await settleUsageDetail(hostEntry);
-        await native.api.readResource(reference);
+        const nativeRead = await native.api.readResource(reference);
         const queriesBefore = home!.requests.filter(request => request.path === '/v2/usage/query').length;
         const snapshots: PluginUiResourceSnapshot[] = [];
         function Probe() { snapshots.push(useLivePluginResource(reference).resource); return null; }
@@ -688,20 +688,22 @@ describe('mounted native and hosted host reads', () => {
         try {
             await frame.send({ kind: 'negotiate', apiRange: '*' });
             const watch = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'watch', subscriptionId: 'usage-watch', payload: { resource: reference } });
-            expect(watch.payload).toMatchObject({ kind: 'result', result: { digest: hostEntry.getSnapshot().digest } });
+            expect(watch.payload).toMatchObject({ kind: 'result', result: { digest: nativeRead.digest } });
             const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'read', payload: { resource: reference } });
-            expect(read.payload).toMatchObject({ kind: 'result', result: { digest: hostEntry.getSnapshot().digest } });
+            expect(read.payload).toMatchObject({ kind: 'result', result: { digest: nativeRead.digest } });
             expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toHaveLength(queriesBefore);
-            const beforeDigest = hostEntry.getSnapshot().digest;
             await act(async () => { tokens = 20; invalidateUsageQueryResources(lifetime);
-                await expect.poll(() => hostEntry.getSnapshot().digest).not.toBe(beforeDigest); });
+                await expect.poll(() => decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting?.totals.tokens.input)
+                    .toBe(20); });
             await flushHookEffects({ cycles: 20 });
             expect(snapshots.at(-1)).toBe(hostEntry.getSnapshot());
             expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toHaveLength(queriesBefore + 1);
+            const digest = hostEntry.getSnapshot().value!.digest;
+            expect(digest).not.toBe(nativeRead.digest);
             expect(frame.pushes).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ kind: 'subscription',
-                event: expect.objectContaining({ kind: 'invalidated', digest: hostEntry.getSnapshot().digest }) }) }));
+                event: expect.objectContaining({ kind: 'invalidated', digest }) }) }));
             const progressive = await frame.send({ kind: 'request', method: 'readResource', requestId: 'progressive-read', payload: { resource: reference } });
-            expect(progressive.payload).toMatchObject({ kind: 'result', result: { digest: hostEntry.getSnapshot().digest } });
+            expect(progressive.payload).toMatchObject({ kind: 'result', result: { digest } });
             expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toHaveLength(queriesBefore + 1);
             await act(async () => { controller.dispose(); });
             await flushHookEffects();
