@@ -457,6 +457,29 @@ describe('SessionCompanionContent (mounted)', () => {
         expect(full.tree.root.findByType(SessionWidgetHost).props).toMatchObject({ density: 'full', expanded: true });
     });
 
+    it('starts a full Companion body on the page text edge, where the pane title starts (D309-10, lab surf-COMP)', async () => {
+        // The full surface's title sits on the page text edge; a plain widget's text sits its own plain inset inside its
+        // frame. The rail keeps its narrow card padding.
+        const { HAPPIER_PAGE_METRICS, HAPPIER_WIDGET_FRAME_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const board = snapshot({ itemsById: new Map([['w1', readyItem('w1')]]) });
+        const shared = {
+            session,
+            serverId: 'server-a',
+            controller: controller([{ kind: 'widget' as const, widgetId: 'w1' }]),
+            boardBinding: binding({ itemsById: board.itemsById }),
+        };
+        const paddingOf = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            const scroll = screen.tree.root.find(node => node.props?.testID === 'session-companion-content' && node.props?.contentContainerStyle);
+            const style = [scroll.props.contentContainerStyle].flat(Infinity).reduce((all, entry) => ({ ...all, ...(entry ?? {}) }), {});
+            return style.paddingHorizontal;
+        };
+
+        const full = await renderScreen(<SessionCompanionContent {...shared} presentation="full" />);
+        expect(paddingOf(full) + HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx).toBe(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+        const rail = await renderScreen(<SessionCompanionContent {...shared} presentation="rail" />);
+        expect(paddingOf(rail)).toBe(12);
+    });
+
     it('renders a recoverable pending state, never a deletion, while the inventory is incomplete', async () => {
         const renderer = await renderScreen(
             <SessionCompanionContent

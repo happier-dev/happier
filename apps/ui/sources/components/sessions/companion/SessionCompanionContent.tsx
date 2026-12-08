@@ -80,6 +80,7 @@ import {
     resolveSessionCompanionOuterRailWidthPx,
     SESSION_COMPANION_CONTENT_HORIZONTAL_PADDING_PX,
 } from './layout/resolveSessionCompanionPlacement';
+import { HAPPIER_PAGE_METRICS, HAPPIER_WIDGET_FRAME_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 const stylesheet = StyleSheet.create((theme) => ({
     scroll: { flex: 1, minHeight: 0 },
@@ -89,6 +90,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: 12,
         paddingHorizontal: SESSION_COMPANION_CONTENT_HORIZONTAL_PADDING_PX,
     },
+    // The full surface is a page: its widgets' text starts on the page text edge, under the pane title (lab
+    // surf-COMP, review D309-10). A plain widget insets its own text, so the column gives the rest.
+    contentFull: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx - HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx },
 }));
 
 type PendingWidgetState = Readonly<{
@@ -702,7 +706,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
     return <View style={styles.scroll}>
         <>
 
-        <ScrollView ref={node => { scrollRef.current = node; surfaceDrag.ref(node); }} style={styles.scroll} contentContainerStyle={styles.content} testID={testID}
+        <ScrollView ref={node => { scrollRef.current = node; surfaceDrag.ref(node); }} style={styles.scroll} contentContainerStyle={full ? [styles.content, styles.contentFull] : styles.content} testID={testID}
             onScroll={event => { scrollOffsetY.current = event.nativeEvent.contentOffset.y; scrollOffset.value = scrollOffsetY.current;
                 voiceViewportTracker.onScroll(event); widgetDemandTracker.onScroll(event); dragRuntime.refresh();
                 }}
