@@ -10,6 +10,7 @@ import {
     listSessionRefreshImportsInTx,
     settleSessionRefreshImportInTx,
 } from "@/app/session/secretGrants/sessionSecretGrants";
+import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 
@@ -18,10 +19,9 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
     const result = SessionSecretGrantResultV1Schema;
     app.post("/v1/sessions/:sessionId/machine-secret-grants", {
         preHandler: app.authenticate, attachValidation: true,
-        // A Session-scoped restricted login reaches only its own Session's grants.
-        config: { restrictedCredentialBinding: { scope: "session", session: "params.sessionId" } },
+        config: { restrictedCredentialBinding: { scope: "session", session: "params.sessionId", machine: "body.machineId" } },
         schema: { params: z.strictObject({ sessionId: z.string().check(z.minLength(1)) }), body: SessionSecretGrantRequestV1Schema,
-            response: { 200: result, 400: result, 403: result, 404: result } },
+            response: { 200: result, 400: result, 403: z.union([result, AccountRouteAuthenticationForbiddenResponseSchema]), 404: result } },
     }, async (request, reply) => {
         if (request.validationError || request.params.sessionId !== request.body.sessionId) {
             return reply.code(400).send({ ok: false, error: "grant_invalid" });
