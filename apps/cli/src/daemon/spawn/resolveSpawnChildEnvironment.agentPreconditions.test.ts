@@ -733,6 +733,43 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
     }
   });
 
+  it.each(['opencode/big-pickle', 'loopback/model'] as const)('lets OpenCode launch %s with an empty native credential inventory', async (modelId) => {
+    const home = await createTempDir('happier-spawn-opencode-inventory-', tmpdir());
+    onTestFinished(async () => await removeTempDir(home));
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.opencode'] } });
+    onTestFinished(async () => await fixture.dispose());
+    const cli = writeExecutableShimSync({
+      dir: home,
+      fileName: process.platform === 'win32' ? 'opencode.cmd' : 'opencode',
+      contents: process.platform === 'win32'
+        ? '@echo off\r\nif "%1"=="--version" (echo 1.15.0 & exit /b 0)\r\nif "%1 %2"=="auth list" (echo 0 credentials & exit /b 0)\r\nexit /b 1\r\n'
+        : '#!/bin/sh\ncase "$*" in\n  --version) echo 1.15.0;;\n  "auth list") echo "0 credentials";;\n  *) exit 1;;\nesac\n',
+    });
+    const processEnv = { PATH: '', HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: fixture.happyHomeDir,
+      HAPPIER_OPENCODE_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath };
+    const configuredProvider = {
+      loopback: { npm: '@ai-sdk/openai-compatible', options: { baseURL: 'http://127.0.0.1:43175/v1' },
+        models: { model: { name: 'Loopback fixture' } } },
+    };
+    await expect(resolveSpawnChildEnvironment({
+      happyHomeDir: fixture.happyHomeDir,
+      pluginRuntimeRegistry: fixture.registry,
+      options: {
+        directory: home,
+        backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' },
+        modelSelection: { v: 1, updatedAt: 1, ref: {
+          agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: null, modelId,
+        } },
+      },
+      profileEnvironmentVariables: {},
+      daemonSpawnHooks: { resolveRuntimePrerequisites: async () => ({ ok: true }) },
+      processEnv: { ...processEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        provider: modelId === 'loopback/model' ? configuredProvider : {},
+      }) },
+      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+    })).resolves.toMatchObject({ ok: true, agentCliLaunchSpec: { resolvedPath: cli } });
+  });
+
   it.each(['profile', 'connected', 'provider'] as const)('admits credentials from the effective %s environment', async (source) => {
     const home = await createTempDir('happier-spawn-effective-auth-', tmpdir());
     try {

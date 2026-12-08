@@ -347,6 +347,8 @@ export type AgentCliAuthCommandResultV1 = Readonly<{
  * interprets its own bounded probe results.
  */
 export type AgentCliAuthContributionV1 = Readonly<{
+  /** Reports local credential inventory for display. The selected model route owns launch authentication. */
+  observesLocalCredentials?: true;
   /**
    * Where a terminal sign-in or sign-out is observable on disk, and on which platforms that holds.
    * The host reads only stat metadata of these home-relative paths (never contents) and remembers a

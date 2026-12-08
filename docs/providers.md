@@ -272,8 +272,11 @@ Retained Sessions resume with their admitted Connected Account binding from
 owner metadata. A cross-Agent transition clears the departing Agent's binding
 and resolves the target through `resolveSessionSpawnConnectedServicesDefaultsPayload`,
 the same Account-purpose default owner used by fresh creation. An existing
-Connected Account is not selected merely because it exists. Without a selected
-target account, Provider or Team route, native sign-in is required on the Machine.
+Connected Account is not selected merely because it exists. Agents with a native
+sign-in launch requirement apply it when the session has no selected Account,
+Provider or Team route. In 0.3 development, OpenCode's local auth listing reports
+credential inventory. OpenCode opens the selected native model route, including
+free models and models configured directly in OpenCode.
 An `agent_signed_out` resume retains the shared launch diagnostic and request
 identity through `session.open` and a committed `session.agentTransition` result.
 The composer offers the existing Machine Agent sign-in recovery; the Action

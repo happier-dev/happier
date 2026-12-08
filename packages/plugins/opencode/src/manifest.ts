@@ -231,6 +231,8 @@ export const OPENCODE_PLUGIN = definePlugin({
       },
       preflightSessionControls: OPENCODE_PREFLIGHT_SESSION_CONTROLS,
       cliAuth: {
+        // The inventory has no view of the selected open or configured model route.
+        observesLocalCredentials: true,
         detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>
           await detectOpenCodeCliAuthStatus({
             runAuthList: async () => await runDeclaredSystemToolCommand({
