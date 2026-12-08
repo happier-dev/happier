@@ -48,6 +48,7 @@ import { DesignAutoLayoutPad, type DesignArrange } from './designArrangeControls
 import {
   DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, designInspectorLock,
 } from './designInspectorLayout.js';
+import type { DesignImageBackgroundRemoval } from './designImageSection.js';
 import { DESIGN_LAYOUT_CSS } from './designLayoutCss.js';
 import {
   attachDesignCanvasGestures,
@@ -261,6 +262,11 @@ export type DesignCanvasEditorProps = Readonly<{
   onRedo?: () => void | Promise<void>;
   onEditError?: (message: string) => void;
   onInsertImage?: (file: File, target?: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>;
+  removeBackground?: Readonly<{
+    state?: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null;
+    onStart: (frameId: string, nodeId: string) => void;
+    onCancel?: () => void;
+  }>;
   onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeId: string | null) => void;
   onExpandToStudio?: () => void;
   /** How this Work can be shared: one choice shares at once; several open the Share menu. */
@@ -1242,6 +1248,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onArrange={editable ? (arrange) => { onLayerCommand({ kind: 'arrange', arrange }); } : undefined}
       measure={measureLayers}
       onInsertImage={editable && props.onInsertImage ? onInsertImage : undefined}
+      removeBackground={editable && props.removeBackground ? props.removeBackground : undefined}
       tab={activeInspectorTab === 'export' ? 'code' : activeInspectorTab}
       exportFrame={inspectorTab === 'export'}
       onTab={setInspectorTab}
@@ -3564,6 +3571,7 @@ type InspectorProps = {
   /** The canvas's measurement of drawn layers, in design pixels. */
   measure: (layerIds: readonly string[]) => readonly DesignMeasuredLayer[];
   onInsertImage: ((file: File, target: DesignLayerInsertTarget) => unknown) | undefined;
+  removeBackground?: DesignCanvasEditorProps['removeBackground'];
   /** Null on a read-only canvas: every value reads, nothing commits. */
   onEdit: ((frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void) | null;
   onSetTokens: ((tokens: Readonly<Record<string, string>>) => void) | undefined;
@@ -3708,6 +3716,7 @@ function InspectorBody(props: InspectorProps) {
             resolveAsset={props.resolveAsset}
             measure={props.measure}
             onInsertImage={props.onInsertImage}
+            removeBackground={props.removeBackground}
           />
         )}
       </div>
@@ -3856,6 +3865,7 @@ function StyleSections({
   resolveAsset,
   measure,
   onInsertImage,
+  removeBackground,
 }: {
   work: DesignWorkV1;
   frameId: string;
@@ -3871,6 +3881,7 @@ function StyleSections({
   resolveAsset?: InspectorProps['resolveAsset'];
   measure: InspectorProps['measure'];
   onInsertImage: InspectorProps['onInsertImage'];
+  removeBackground?: InspectorProps['removeBackground'];
 }) {
   // Keyed by layer at its call site, so another layer starts calm again.
   const [open, setOpen] = useState<ReadonlySet<StyleSectionId>>(new Set());
@@ -3886,9 +3897,23 @@ function StyleSections({
   const styleEdit = styleLocked ? null : onEdit;
   const patch = styleEdit ? (styles: Record<string, string | null>) => styleEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles }]) : undefined;
   const vector = layer.namespace === 'svg';
+  const layerBgRemoval: DesignImageBackgroundRemoval | undefined = removeBackground
+    ? (() => {
+      const active = removeBackground.state && removeBackground.state.frameId === frameId && removeBackground.state.nodeId === layerId
+        ? removeBackground.state : null;
+      return {
+        busy: Boolean(active?.busy),
+        progressLabel: active?.progressLabel ?? null,
+        error: active?.error ?? null,
+        onStart: () => removeBackground.onStart(frameId, layerId),
+        ...(removeBackground.onCancel ? { onCancel: removeBackground.onCancel } : {}),
+      };
+    })()
+    : undefined;
   const framing = (
     <DesignLayerFramingSections frame={frame} layerId={layerId} styles={styles} tokens={tokens} onEdit={onEdit}
-      resolveAsset={resolveAsset} measure={measure} onInsertImage={onInsertImage} />
+      resolveAsset={resolveAsset} measure={measure} onInsertImage={onInsertImage}
+      {...(layerBgRemoval ? { removeBackground: layerBgRemoval } : {})} />
   );
   // Read-only: a field without a commit renders as a read-only input.
   const set = (property: string, normalize = (value: string) => value) => patch ? (value: string) =>

@@ -11,6 +11,13 @@ type Styles = Readonly<Record<string, string>>;
 type Size = Readonly<{ width: number; height: number }>;
 type Cell = Readonly<{ x: 0 | 1 | 2; y: 0 | 1 | 2 }>;
 export type DesignImageFit = 'cover' | 'contain';
+export type DesignImageBackgroundRemoval = Readonly<{
+  busy?: boolean;
+  progressLabel?: string | null;
+  error?: string | null;
+  onStart: () => void;
+  onCancel?: () => void;
+}>;
 
 const ROWS = ['Top', 'Middle', 'Bottom'] as const;
 const COLUMNS = ['left', 'center', 'right'] as const;
@@ -83,6 +90,7 @@ export function DesignImageSection({
   box,
   onPatch,
   onReplace,
+  removeBackground,
 }: {
   styles: Styles;
   /** The image's URL from the host's asset resolver, or null while it has none. */
@@ -91,6 +99,7 @@ export function DesignImageSection({
   box: Size | null;
   onPatch?: (patch: Record<string, string>) => void;
   onReplace?: () => void;
+  removeBackground?: DesignImageBackgroundRemoval;
 }) {
   const [natural, setNatural] = useState<Size | null>(null);
   const written = styles['object-fit']
@@ -175,17 +184,51 @@ export function DesignImageSection({
           {fit === 'contain' ? ' · the whole image shows' : ''}
         </span>
       </p>
-      {onReplace ? (
+      {onReplace || removeBackground ? (
         <div className="dce-row2">
-          <button
-            type="button"
-            className="dce-btn secondary"
-            aria-label="Replace image"
-            onClick={onReplace}
-          >
-            Replace…
-          </button>
+          {onReplace ? (
+            <button
+              type="button"
+              className="dce-btn secondary"
+              aria-label="Replace image"
+              disabled={Boolean(removeBackground?.busy)}
+              onClick={onReplace}
+            >
+              Replace…
+            </button>
+          ) : null}
+          {removeBackground ? (
+            removeBackground.busy ? (
+              <button
+                type="button"
+                className="dce-btn secondary"
+                aria-label="Cancel background removal"
+                onClick={removeBackground.onCancel}
+              >
+                Cancel
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="dce-btn secondary"
+                aria-label="Remove background"
+                onClick={removeBackground.onStart}
+              >
+                Remove background
+              </button>
+            )
+          ) : null}
         </div>
+      ) : null}
+      {removeBackground?.busy && removeBackground.progressLabel ? (
+        <p className="dce-fcap" role="status">
+          <span>{removeBackground.progressLabel}</span>
+        </p>
+      ) : null}
+      {removeBackground?.error ? (
+        <p className="dce-fcap" role="alert">
+          <span>{removeBackground.error}</span>
+        </p>
       ) : null}
     </section>
   );

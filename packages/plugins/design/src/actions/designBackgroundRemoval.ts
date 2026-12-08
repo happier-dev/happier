@@ -37,8 +37,8 @@ export const designBackgroundRemovalActions = {
             }
             const { artifact, work, media } = await openDesignWorkContent(context, ref.artifactId, undefined, ref.serverId);
             if (!pluginJsonValuesEqual(artifact.revision, expectedRevision)) conflict(expectedRevision, artifact.revision);
-            if (!artifact.access || artifact.access === 'view') {
-                throw new PluginError({ code: 'forbidden', message: 'The Artifact is view-only.' });
+            if (artifact.access !== 'edit' && artifact.access !== 'owner') {
+                throw new PluginError({ code: 'forbidden', message: 'You do not have edit access to this Design Work.' });
             }
             const node = work.frames[frameId]?.layerTree.nodes[nodeId];
             const source = node?.kind === 'element' && node.namespace === 'html' && node.tag === 'img' && node.assetId

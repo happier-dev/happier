@@ -19,7 +19,10 @@ const cutout = createDesignPackageAssetV1('image/png', Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DQAAAEgQGALFXOsAAAAABJRU5ErkJggg==', 'base64'));
 const request = { ref, expectedRevision: baseRevision, frameId: 'frame', nodeId: 'subject' };
 
-async function fixture(run = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } }))) {
+async function fixture(
+    run = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } })),
+    access: 'owner' | 'edit' | 'comment' | 'view' = 'owner',
+) {
     const work = DesignWorkV1Schema.parse({
         v: 1, kind: 'design_work.v1', roots: ['frame'],
         nodes: { frame: { kind: 'frame', title: 'Preview', children: [] } },
@@ -48,7 +51,7 @@ async function fixture(run = vi.fn(async () => ({ image: { mimeType: 'image/png'
                 const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
                 expect(artifactId).toBe(ref.artifactId);
                 options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
-                return { artifact: { artifactId, header, revision, access: 'owner', body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
+                return { artifact: { artifactId, header, revision, access, body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
             }
             if (id === 'artifact.update') {
                 const input = ArtifactActionInputSchemasV1[id].parse(value);
@@ -173,6 +176,17 @@ it('propagates a model refusal and skips work entirely for a stale selection', a
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, { ...request, model: 'approved-pack' },
             { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: refused.code, details: refused.details });
         expect(run).toHaveBeenCalledWith(expect.objectContaining({ model: 'approved-pack' }), expect.anything());
+        expect(writes).toHaveLength(0);
+    } finally { await kit.dispose(); }
+});
+
+it('refuses comment-only Artifact access before running local inference', async () => {
+    const run = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } }));
+    const { kit, writes } = await fixture(run, 'comment');
+    try {
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request,
+            { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: 'forbidden' });
+        expect(run).not.toHaveBeenCalled();
         expect(writes).toHaveLength(0);
     } finally { await kit.dispose(); }
 });

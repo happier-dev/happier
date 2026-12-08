@@ -19,7 +19,7 @@ import {
   designBrandLockOf,
 } from './designBrandLock.js';
 import { Field } from './designField.js';
-import { DesignImageSection } from './designImageSection.js';
+import { DesignImageSection, type DesignImageBackgroundRemoval } from './designImageSection.js';
 import {
   designLockEdits,
   type DesignBrandLock,
@@ -158,6 +158,7 @@ export function DesignLayerFramingSections({
   resolveAsset,
   measure,
   onInsertImage,
+  removeBackground,
 }: {
   frame: DesignFrameV1;
   layerId: string;
@@ -171,6 +172,8 @@ export function DesignLayerFramingSections({
   onInsertImage?:
     | ((file: File, target: DesignLayerInsertTarget) => unknown)
     | undefined;
+  /** Local inference background removal on the selected saved Work image. */
+  removeBackground?: DesignImageBackgroundRemoval | undefined;
 }) {
   const layer = frame.layerTree.nodes[layerId];
   const lock = designInspectorLock(frame, layerId);
@@ -224,6 +227,7 @@ export function DesignLayerFramingSections({
             {...(canReplace
               ? { onReplace: () => chooser.current?.click() }
               : {})}
+            {...(canReplace && removeBackground ? { removeBackground } : {})}
           />
           {canReplace ? (
             <input

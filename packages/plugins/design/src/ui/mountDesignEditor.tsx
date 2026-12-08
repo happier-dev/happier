@@ -206,6 +206,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let root: Root | null = createRoot(input.element);
   let pending = Promise.resolve();
   let writes = 0;
+  let bgRemovalState: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null = null;
+  let bgRemovalAbort: AbortController | null = null;
   const layerHistory = createDesignLayerHistory();
   const canWrite = () => !repo || !repo.failure && !repo.refreshing;
   const editable = () => canEdit && !input.readOnly && !input.frozenPreview &&
@@ -993,6 +995,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onRedo: () => replay('redo'),
               ...(canWrite() ? {
                 onInsertImage: insertImage,
+                ...(artifact ? {
+                  removeBackground: {
+                    state: bgRemovalState,
+                    onStart: (frameId: string, nodeId: string) => { void removeBackground(frameId, nodeId); },
+                    onCancel: () => { bgRemovalAbort?.abort(); },
+                  },
+                } : {}),
                 onCreatePage: addPage,
                 onCreateFrame: createFrame,
                 onAddViewport: addViewport,
@@ -1416,6 +1425,66 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         allowLocked: entry.allowLocked, replaying: { direction, entry },
       });
     });
+  }
+
+  function formatBackgroundRemovalError(error: unknown): string {
+    if (isPluginError(error)) {
+      switch (error.code) {
+        case 'local_inference_unavailable': return 'Local inference is unavailable on this Machine.';
+        case 'local_inference_license_required': return 'Accept the model license in Local models before removing backgrounds.';
+        case 'local_inference_failed': return 'Could not remove the image background.';
+        case 'version_mismatch': return 'This Design Work changed before the cutout could be saved. Refresh and try again.';
+        case 'forbidden': return 'You do not have edit access to this Design Work.';
+        default: break;
+      }
+    }
+    return errorMessage(error, 'Could not remove the image background.');
+  }
+
+  async function removeBackground(frameId: string, nodeId: string) {
+    if (!artifact || !editable() || !canWrite() || bgRemovalState?.busy) return;
+    const controller = new AbortController();
+    bgRemovalAbort = controller;
+    bgRemovalState = { frameId, nodeId, busy: true, progressLabel: 'Removing background…', error: null };
+    render();
+    try {
+      // Flush any in-flight dirty layer edits through the existing save owner first.
+      await pending;
+      if (!root || input.signal.aborted || controller.signal.aborted) return;
+      const runSignal = AbortSignal.any([input.signal, controller.signal]);
+      const result = await input.executeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
+        ref: { serverId: input.serverId, artifactId: artifact.ref.artifactId },
+        expectedRevision: artifact.revision,
+        frameId,
+        nodeId,
+      }, { signal: runSignal });
+      if (!root || input.signal.aborted || controller.signal.aborted) return;
+      if (awaitingApproval(result, 'background removal')) {
+        bgRemovalState = null;
+        render();
+        return;
+      }
+      if (!isRecord(result) || typeof result.frameRevision !== 'number' || !isRecord(result.result) || !Array.isArray(result.result.inverse)) {
+        throw new Error('The saved cutout could not be read.');
+      }
+      const inverse = result.result.inverse.map(item => DesignLayerEditV1Schema.parse(item));
+      // Reopen authoritative Work media so the cutout asset is loaded, then record Undo exactly once.
+      await reopen();
+      if (!root || input.signal.aborted) return;
+      layerHistory.record({ frameId, inverse });
+      bgRemovalState = null;
+      render();
+    } catch (error) {
+      if (!root || input.signal.aborted) return;
+      if (controller.signal.aborted || (isPluginError(error) && error.code === 'plugin_operation_aborted')) {
+        bgRemovalState = null;
+      } else {
+        bgRemovalState = { frameId, nodeId, busy: false, progressLabel: null, error: formatBackgroundRemovalError(error) };
+      }
+      render();
+    } finally {
+      if (bgRemovalAbort === controller) bgRemovalAbort = null;
+    }
   }
 
   async function insertImage(file: File, target?: DesignLayerInsertTarget): Promise<readonly string[] | undefined> {

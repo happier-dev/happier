@@ -107,7 +107,6 @@ export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
     z.strictObject({ ...CanvasInsertLayersV1Schema.shape, layerTree: DesignLayerTreeV1Schema }),
     z.strictObject({ op: z.literal('duplicate'), ...addressed, ...position }),
     z.strictObject({ op: z.literal('replace_html'), ...addressed, html: z.string() }),
-    z.strictObject({ op: z.literal('set_asset'), ...addressed, assetId: designId }),
     z.strictObject({ op: z.literal('set_stylesheet'), stylesheet: z.string() }),
     z.strictObject({ op: z.literal('make_token'), ...addressed, modeId: designId,
         token: DesignTokensV1Schema.keyType, value: DesignTokensV1Schema.valueType }),
