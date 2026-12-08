@@ -521,6 +521,21 @@ export function createTelemetryCaptureReads(
       if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
       return parsed.data as TelemetryAnalyticsResult<K>;
     },
+    /** A captured query's detail, only when the person opens it. */
+    async query(id: string, signal?: AbortSignal) {
+      return settle(
+        DatabaseCaptureQueryGetResultV1Schema.safeParse(
+          await call(
+            DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+            {
+              source: source(environment),
+              id,
+            },
+            signal,
+          ),
+        ),
+      );
+    },
     /** A cut log line's whole body, only when the person opens it. */
     async logBody(id: string, signal?: AbortSignal) {
       const read = settle(
@@ -633,6 +648,7 @@ export function createHostedAnalyticsReads(
     readFindingDismissal: unsupported,
     dismissFinding: unsupported,
     trace: unsupported,
+    query: unsupported,
     logBody: unsupported,
     async analytics<K extends TelemetryAnalyticsRead>(
       kind: K,

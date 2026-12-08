@@ -1,6 +1,6 @@
 import { Profiler } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   TELEMETRY_EVENTS_TREND_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -696,6 +696,138 @@ describe('Environment Telemetry tabs', () => {
       expect(
         screen.findByTestId('telemetry.capture.trace.req-1'),
       ).not.toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('opens Environment Queries with zero detail reads on list open and reads one selected query detail on row selection', async () => {
+    const firstQuery = {
+      id: 'query-1',
+      worktree: 'environment:production',
+      kind: 'query',
+      source: 'otlp',
+      at: Date.UTC(2026, 10, 17, 19, 48),
+      durationMs: 18,
+      serviceName: 'billing-api',
+      shape: 'select id from invoices where account_id = ?',
+    } as const;
+    const secondQuery = {
+      id: 'query-2',
+      worktree: 'environment:production',
+      kind: 'query',
+      source: 'wire',
+      at: Date.UTC(2026, 10, 17, 19, 47),
+      durationMs: 42,
+      serviceName: 'billing-api',
+      shape: 'update invoices set status = ? where id = ?',
+    } as const;
+    const { invoke, calls } = collector(call => {
+      if (call.actionId.endsWith('/capture/queries/list')) {
+        return { ok: true, source, items: [firstQuery, secondQuery] };
+      }
+      if (call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1) {
+        const id = (call.input as { id?: string }).id;
+        if (id === 'query-1') {
+          return {
+            ok: true,
+            source,
+            detail: {
+              span: {
+                database: {
+                  statementKind: 'select',
+                  maskedSql: 'select id , total from invoices where account_id = ? : : integer',
+                },
+              },
+            },
+          };
+        }
+        if (id === 'query-2') {
+          return {
+            ok: true,
+            source,
+            detail: { sql: 'update invoices set status = ? where id = ?' },
+          };
+        }
+      }
+      return answers(call);
+    });
+    const screen = await mount(invoke);
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:queries');
+      await settle();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toHaveLength(0);
+      await reportCollectionLayout(screen, 'telemetry.capture.queries', { width: 390, height: 800 });
+      await settle();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toHaveLength(0);
+      expect(screen.findByTestId('telemetry.capture.query.query-1')).not.toBeNull();
+
+      await screen.pressByTestIdAsync('telemetry.capture.query.query-1');
+      await settle();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toEqual([
+        expect.objectContaining({
+          collectorMachineId: 'collector',
+          actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
+          input: { source, id: 'query-1' },
+        }),
+      ]);
+      expect(screen.findByTestId('project-deployments.telemetry.query')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('select id, total from invoices where account_id = ?::integer');
+
+      // Wide split keeps the list visible beside the selected query and reads the next selected row once.
+      await reportCollectionLayout(screen, 'telemetry.capture.queries', { width: 900, height: 800 });
+      await settle();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toHaveLength(1);
+      await screen.pressByTestIdAsync('telemetry.capture.query.query-2');
+      await settle();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toEqual([
+        expect.objectContaining({ actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: { source, id: 'query-1' } }),
+        expect.objectContaining({ actionId: DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input: { source, id: 'query-2' } }),
+      ]);
+      expect(screen.getTextContent()).toContain('update invoices set status = ? where id = ?');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('surfaces an unavailable query detail read and retries on demand', async () => {
+    const query = {
+      id: 'query-expired',
+      worktree: 'environment:production',
+      kind: 'query',
+      source: 'otlp',
+      at: Date.UTC(2026, 10, 17, 19, 48),
+      durationMs: 18,
+      serviceName: 'billing-api',
+      shape: 'select 1',
+    } as const;
+    let attempts = 0;
+    const { invoke, calls } = collector(call => {
+      if (call.actionId.endsWith('/capture/queries/list')) {
+        return { ok: true, source, items: [query] };
+      }
+      if (call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1) {
+        attempts += 1;
+        if (attempts === 1) return { ok: false, status: 'unavailable', code: 'capture_read_expired' };
+        return { ok: true, source, detail: { sql: 'select 1' } };
+      }
+      return answers(call);
+    });
+    const screen = await mount(invoke);
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:queries');
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.queries', { width: 390, height: 800 });
+      await screen.pressByTestIdAsync('telemetry.capture.query.query-expired');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.query.unavailable')).not.toBeNull();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toHaveLength(1);
+
+      await screen.pressByTestIdAsync('project-deployments.telemetry.query.retry');
+      await settle();
+      expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toHaveLength(2);
+      expect(screen.findByTestId('project-deployments.telemetry.query.unavailable')).toBeNull();
+      expect(screen.getTextContent()).toContain('select 1');
     } finally {
       await screen.unmount();
     }

@@ -24,7 +24,7 @@ import {
   type CaptureEndpointAction,
   type CaptureListDetail,
 } from '@happier-dev/plugins-telemetry/capture-views';
-import { formatHappierDuration } from '@happier-dev/plugin-ui/components';
+import { displayDatabaseStatementShape, formatHappierDuration } from '@happier-dev/plugin-ui/components';
 import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
@@ -480,6 +480,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   // An LLM call's trace replaces its list; Traces opens its requests beside the list (`CaptureTraces` detail).
   const trace = tab === 'llmCalls' && openTrace?.reads === reads ? openTrace : null;
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
+  const [openQueryId, setOpenQueryId] = React.useState<string | null>(null);
   const captureTab = isCaptureTab(tab) ? tab : null;
   const { state, more, discardOlder, refresh } = useTelemetryCaptureList(lifetime, reads, active && !trace && captureTab !== null,
     captureTab ?? 'endpoints', WINDOW_MS[windowId]);
@@ -504,6 +505,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     discardOlder();
     setOpenTrace(current => current?.reads === reads ? null : current);
     setOpenTraceId(null);
+    setOpenQueryId(null);
   } : null;
   const offline = collectorOnline === false;
   const readLogBody = React.useCallback((id: string) => active && reads ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
@@ -543,6 +545,13 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
         locale={locale} onAddCheck={canAddCheck ? setAddingCheck : undefined} />
     ) : null,
   }), [openTraceId, reads, lifetime, active, locale, canAddCheck]);
+  const queryDetail = React.useMemo<CaptureListDetail<DatabaseCaptureSummaryV1>>(() => ({
+    openId: openQueryId,
+    onOpenChange: setOpenQueryId,
+    render: (query) => reads ? (
+      <TelemetryQueryDetail key={query.id} reads={reads} active={active} query={query} />
+    ) : null,
+  }), [openQueryId, reads, active]);
   const data = captureTab ? state.data : null;
   const failed = captureTab !== null && state.failure !== null && !state.reading;
   const statusFailure = captureResourceFailure(collectorStatus?.error);
@@ -614,6 +623,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
   ) : data?.list === 'queries' ? (
     <CaptureQueries items={data.items} loading={state.reading} locale={locale}
+      detail={queryDetail}
       more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
   ) : (
     <SurfaceStateCard testID="project-deployments.telemetry.reading" kind="loading" size="line" title={t('common.loading')} />
@@ -974,6 +984,81 @@ export function TelemetryRequestDetail(props: Readonly<{
   );
 }
 
+type QueryRead =
+  | Readonly<{ kind: 'loading' }>
+  | Readonly<{ kind: 'ready'; sql: string | null }>
+  | Readonly<{ kind: 'unavailable'; code: string; reason?: string; failure?: ReturnType<typeof telemetryCaptureFailure> }>;
+
+function projectCapturedQuerySql(
+  detail: Awaited<ReturnType<TelemetryCaptureReads['query']>>['detail'],
+): string | null {
+  if (detail === null || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  if (typeof detail.sql === 'string' && detail.sql.length > 0) return detail.sql;
+  const span = detail.span;
+  if (span === null || typeof span !== 'object' || Array.isArray(span)) return null;
+  const database = span.database;
+  if (database === null || typeof database !== 'object' || Array.isArray(database)) return null;
+  return typeof database.maskedSql === 'string' && database.maskedSql.length > 0 ? database.maskedSql : null;
+}
+
+/** One captured statement's detail inside `CaptureQueries`'s detail slot (P6 F14d). */
+function TelemetryQueryDetail(props: Readonly<{
+  reads: TelemetryCaptureReads;
+  active: boolean;
+  query: DatabaseCaptureSummaryV1;
+}>) {
+  const { reads, active, query } = props;
+  const [read, setRead] = React.useState<QueryRead>({ kind: 'loading' });
+  const [attempt, setAttempt] = React.useState(0);
+  React.useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    setRead({ kind: 'loading' });
+    reads.query(query.id, controller.signal).then(
+      result => {
+        if (!controller.signal.aborted) setRead({ kind: 'ready', sql: projectCapturedQuerySql(result.detail) });
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        const failure = telemetryCaptureFailure(error);
+        const code = failure.code;
+        const reason = error instanceof HappyError && error.message !== code ? error.message : undefined;
+        setRead({ kind: 'unavailable', code, reason, failure });
+      },
+    );
+    return () => controller.abort();
+  }, [reads, active, query.id, attempt]);
+  return (
+    <View style={styles.detail} testID="project-deployments.telemetry.query">
+      {read.kind === 'loading' ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
+      ) : read.kind === 'unavailable' ? (
+        <SurfaceStateCard
+          testID="project-deployments.telemetry.query.unavailable"
+          kind="unavailable"
+          size="line"
+          title={read.reason ?? t('deploymentTelemetry.unavailable.title')}
+          diagnosticCode={read.code}
+          diagnosticDetail={read.failure ? formatActionFailureDetails(read.failure) : undefined}
+          action={{
+            label: t('common.retry'),
+            onPress: () => setAttempt(value => value + 1),
+            testID: 'project-deployments.telemetry.query.retry',
+          }}
+        />
+      ) : read.sql !== null ? (
+        <Text variant="body" style={styles.querySql} selectable testID="project-deployments.telemetry.query.sql">
+          {displayDatabaseStatementShape(read.sql)}
+        </Text>
+      ) : (
+        <Text variant="meta" style={styles.facts} testID="project-deployments.telemetry.query.empty">
+          {query.shape ? displayDatabaseStatementShape(query.shape) : t('deploymentTelemetry.unavailable.title')}
+        </Text>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   panel: { gap: theme.space.s16 },
   // The tab's own lines stand on the edge its Collection and the page's sections inset to.
@@ -990,5 +1075,6 @@ const styles = StyleSheet.create((theme) => ({
   titleLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s8 },
   // The request's identity in identifier type and the theme's ink, legible on either sheet.
   requestTitle: { ...Typography.mono(), color: theme.colors.text.primary },
+  querySql: { ...Typography.mono(), color: theme.colors.text.primary },
   identity: { gap: theme.space.s4, flexGrow: 1, flexShrink: 1, flexBasis: 240 },
 }));
