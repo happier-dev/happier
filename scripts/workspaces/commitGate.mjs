@@ -17,7 +17,7 @@ import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLoc
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
-import { affectsBundledPluginCompile, checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, isLightCommitPreparation, prepareCommitGeneratedOutputFreshness, readBundledManifestDrift, regenerateCommitOutputs, routesExactCommitWorkToNl3, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
+import { affectsBundledPluginCompile, checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, commitTreeEntryLoads, defaultCommitTreeLedger, isCommitRegenerableOutput, isLightCommitPreparation, prepareCommitGeneratedOutputFreshness, readBundledManifestDrift, regenerateCommitOutputs, routesExactCommitWorkToNl3, sameBundledManifestDrift, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { COMMIT_GATE_REEXEC, withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { WORKER_PREPARATION_STALLED } from './workerRowsProgress.mjs';
@@ -65,16 +65,16 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
 }
 
 async function runFastCommitGate({ repo, base, tree, phase = 'commit', cacheDir = process.env.P03_GATE_CACHE, env = process.env,
-  observe, freshness, reportDisjointInputs }) {
+  observe, freshness, reportDisjointInputs, compileRepair }) {
   const scratch = cacheDir ? undefined : allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-gate-');
   try {
-    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env, observe, freshness, reportDisjointInputs });
+    return await judgeFastCommit({ repo, base, tree, cacheDir: resolve(cacheDir ?? scratch), phase, env, observe, freshness, reportDisjointInputs, compileRepair });
   } finally {
     if (scratch) await removeHappierTempDirAsync(scratch);
   }
 }
 
-async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe, freshness, reportDisjointInputs }) {
+async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe, freshness, reportDisjointInputs, compileRepair }) {
   const notes = [];
   let checkedFreshness = freshness ?? { inputs: [] };
   let publicationGate;
@@ -132,7 +132,7 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
           reportDisjointInputs({ head: base, tree, paths, imports: serializeImportObservation(importReads), generatedInputs });
       }
     }
-    if (touchesBundledPluginCompilerInputs(paths)) {
+    if (!compileRepair && touchesBundledPluginCompilerInputs(paths)) {
       const check = BUNDLED_PLUGIN_COMPILE;
       const findings = await judge(check, async () => {
         const { bundledPluginCompileFindings } = await import('./checkCommitTypeCoherence.mjs');
@@ -146,7 +146,17 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
     } else {
       reportFreshnessInputs?.(checkedFreshness.inputs);
     }
-    if (observe) {
+    if (compileRepair) {
+      // The compile proof is exact-tree evidence, not an exemption from
+      // source, manifest, closure or runtime checks.
+      const closure = await judge('producer closure', () => commitProducerClosure({ repo, base, tree, readView, paths, observe }));
+      if (closure.findings.length) return refused('producer closure', closure.findings);
+      const boundary = await judge('plugin import boundary', () => commitExtensionBoundaries({ repo, base, tree }));
+      if (boundary.findings.length) return refused('plugin import boundary', boundary.findings);
+      const loads = await judge('tree entry loads', () => commitTreeEntryLoads({ repo, base, tree, env, phase: 'commit' }));
+      if (loads.findings.length) return refused('tree entry loads', loads.findings);
+    }
+    if (observe && !compileRepair) {
       // The former disjoint-publication path also checked this broader closure.
       // Establish that verdict in the same initial read view before reusing it.
       const closure = await judge('producer closure', () => commitProducerClosure({ repo, base, tree, readView, paths, observe }));
@@ -322,11 +332,13 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
     }
     return {};
   }
-  const gate = await runFastCommitGate({ ...basis, observe, freshness, reportDisjointInputs });
+  const proof = priority?.proof;
+  const compileRepair = Boolean(proof?.compile && proofMatches(git, { head, tree: exact.tree }, proof));
+  const gate = await runFastCommitGate({ ...basis, observe, freshness, reportDisjointInputs, compileRepair });
   for (const note of gate.notes) console.error(`commit gate: ${note}`);
   return gate.verdict === 'pass'
     ? { inputs: gate.inputs, publicationGate: gate.publicationGate, inheritedManifestDrift: gate.inheritedManifestDrift,
-      importClosure: gate.importClosure, producerClosureChecked: gate.producerClosureChecked }
+      importClosure: gate.importClosure, producerClosureChecked: gate.producerClosureChecked, compileRepair }
     : { gate };
 }
 
@@ -398,7 +410,7 @@ async function waitForLocalDisk(request, shortage, beforeAdmission) {
   }
 }
 
-async function proveExactHeadRestoration({ repo, git, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority }) {
+async function proveExactHeadRestoration({ repo, git, ref, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority }) {
   const proof = { head, tree, headTree: git(['rev-parse', `${head}^{tree}`]).trim(), matched: false };
   try { git(['merge-base', '--is-ancestor', breaking, head]); }
   catch (error) {
@@ -408,7 +420,7 @@ async function proveExactHeadRestoration({ repo, git, breaking, head, tree, repl
   if (!generatedOutputs.length && verifyHeadImportRepair({ repo, breaking, head, tree })) {
     return { ...proof, matched: true };
   }
-  const freshness = await prepareAdmittedPacket({ repo, replayScratchRoot, writerPriority,
+  const freshness = await prepareAdmittedPacket({ repo, ref, replayScratchRoot, writerPriority,
     freshnessRepair: { breaking, head, tree } });
   if (freshness.diskLow || freshness.preparationUnavailable) return freshness;
   if (freshness.freshnessProof) {
@@ -417,16 +429,12 @@ async function proveExactHeadRestoration({ repo, git, breaking, head, tree, repl
     return { ...proof, matched: true };
   }
   if (!generatedOutputs.length) {
-    const { verifyCommitTypeRestoration } = await import('./checkCommitTypeCoherence.mjs');
-    try {
-      const verified = await verifyCommitTypeRestoration({ repo, head, tree });
-      if (verified) {
-        console.error(`commit gate: Restores-HEAD verified compile repair: ${verified.map(row => `${row.file}:${row.line} TS${row.code}`).join(', ')}`);
-        return { ...proof, matched: true };
-      }
-    } catch (error) {
-      if (error.exitCode !== COMMIT_GATE_EXIT.unavailable) throw new CommitGateUnavailable('HEAD restoration proof', error);
-      return { unavailable: error.message };
+    const compiled = await prepareAdmittedPacket({ repo, ref, replayScratchRoot, writerPriority,
+      compileRestoration: { head, tree } });
+    if (compiled.diskLow || compiled.unavailable) return compiled;
+    if (compiled.resolved?.length) {
+      console.error(`commit gate: Restores-HEAD verified compile repair: ${compiled.resolved.map(row => `${row.file}:${row.line} TS${row.code}`).join(', ')}`);
+      return { ...proof, matched: true, compile: true };
     }
   }
   return freshness.unavailable ? { unavailable: freshness.unavailable } : proof;
@@ -517,7 +525,7 @@ function receiveReplayedTree(git, { head, tree, delta }, replayScratchRoot = com
 }
 
 // Worker transport receives trees, while the controller retains ancestry and ref authority.
-async function preparePacketOnWorker({ repo, ref, packet, message, priority, previous, offQueue, generatedOutputs, freshnessRepair,
+async function preparePacketOnWorker({ repo, ref, packet, message, priority, previous, offQueue, generatedOutputs, freshnessRepair, compileRestoration,
   replayScratchRoot, submitted, writerPriority }, reportDisjointInputs) {
   const { workerCommitPreparation } = await import('./commitPackageTypecheck.mjs');
   const git = gitIn(repo);
@@ -527,7 +535,7 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
     trees.add(tree);
     return tree;
   };
-  const head = freshnessRepair?.head ?? git(['rev-parse', '--verify', ref]).trim();
+  const head = (freshnessRepair ?? compileRestoration)?.head ?? git(['rev-parse', '--verify', ref]).trim();
   const headTree = treeOf(head);
   const isAncestor = rev => {
     try { git(['merge-base', '--is-ancestor', rev, head]); return true; }
@@ -539,13 +547,21 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
     const parent = git(['rev-list', '--parents', '-1', breaking]).trim().split(' ')[1];
     if (!parent) return {};
     request = { freshnessRepair: { breaking: treeOf(breaking), parent: treeOf(parent), head: headTree, tree: treeOf(tree) } };
+  } else if (compileRestoration) {
+    request = { compileRestoration: { head: headTree, tree: treeOf(compileRestoration.tree) }, compileBearing: true };
   } else {
     if (!isAncestor(packet.base)) return { head, timing: {}, unavailable: 'frozen packet base is no longer an ancestor of HEAD' };
     const exactPrevious = previous?.inputs && isAncestor(previous.head)
       ? { ...previous, head: treeOf(previous.head), tree: treeOf(previous.tree) } : undefined;
+    const proof = priority?.proof;
+    const compileRepair = proof?.compile && proof.headTree === headTree;
     request = { head: headTree, packet: { base: treeOf(packet.base), tree: treeOf(packet.tree) },
       message, previous: exactPrevious, offQueue, generatedOutputs, submitted, writerPriority,
-      compileBearing: touchesBundledPluginCompilerInputs(commitChangedPaths({ repo, ...packet })),
+      priority: compileRepair ? { proof } : undefined,
+      // Keep compiler reservation if the composed tree may differ from
+      // the proof. Only that exact composition can skip the compiler.
+      compileBearing: !(compileRepair && packet.tree === proof.tree && packet.base === head)
+        && touchesBundledPluginCompilerInputs(commitChangedPaths({ repo, ...packet })),
       captureDisjointInputs: Boolean(reportDisjointInputs) };
   }
   let outcome;
@@ -555,7 +571,7 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
     if (!prefix) return;
     try {
       const row = JSON.parse(line.slice(prefix.length));
-      if (!freshnessRepair && !row.diskLow && row.head !== headTree) throw new Error('worker result names the wrong preparation base');
+      if (!freshnessRepair && !compileRestoration && !row.diskLow && row.head !== headTree) throw new Error('worker result names the wrong preparation base');
       if (row.tree && !row.unavailable && !row.gate) receiveReplayedTree(git, row, replayScratchRoot);
       delete row.delta;
       if (row.head) row.head = head;
@@ -576,7 +592,7 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
   };
   const packetPaths = packet && commitChangedPaths({ repo, ...packet });
   const result = await workerCommitPreparation({ repo, trees, request, onStdoutLine, toolingTree: headTree,
-    staleAgainst: freshnessRepair ? undefined : { head, ref, current } });
+    staleAgainst: freshnessRepair || compileRestoration ? undefined : { head, ref, current } });
   if (result.stale) return { head, timing: {}, unavailable: 'prepared HEAD moved during nl3 admission' };
   if (result.failure?.code === WORKER_PREPARATION_STALLED) {
     return { head, timing: {}, unavailable: result.failure.message, preparationUnavailable: true };
@@ -651,7 +667,7 @@ function reusableFreshness({ repo, head, tree, previous }) {
 async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing,
   fastOnly = false, allowFreshness = false, generatedOutputs = [], exactTreeBasis = false }) {
   // Only a passing preparation from this gate version can be reused.
-  if (!prepared.inputs) return;
+  if (!prepared.inputs || prepared.compileRepair) return;
   if (!exactTreeBasis) {
     try { git(['merge-base', '--is-ancestor', prepared.head, head]); }
     catch (error) { if (error.status === 1) return; throw error; }
@@ -711,12 +727,20 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
 }
 
 async function preparePacket({ repo, ref, head: requestedHead, packet, message, priority, replayScratchRoot, submitted, previous, offQueue,
-  generatedOutputs = [], freshnessRepair, reportDisjointInputs, exactTreeBasis = false, env = process.env }) {
+  generatedOutputs = [], freshnessRepair, compileRestoration, reportDisjointInputs, exactTreeBasis = false, env = process.env }) {
   const diskLow = localDiskShortage({ repo, replayScratchRoot });
   if (diskLow) return { diskLow };
   if (freshnessRepair) {
     try { return { freshnessProof: await verifyFreshnessRestoration({ repo, ...freshnessRepair }) }; }
     catch (error) {
+      return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { unavailable: error.message };
+    }
+  }
+  if (compileRestoration) {
+    try {
+      const { verifyCommitTypeRestoration } = await import('./checkCommitTypeCoherence.mjs');
+      return { resolved: await verifyCommitTypeRestoration({ repo, ...compileRestoration }) };
+    } catch (error) {
       return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { unavailable: error.message };
     }
   }
@@ -775,8 +799,8 @@ async function prepareAdmittedPacket(request, reportDisjointInputs) {
       '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs', '--exec-admitted',
       '--', process.execPath, fileURLToPath(import.meta.url), '--prepare-packet',
     ], { cwd: repo, env: { ...process.env,
-      HAPPIER_COMMIT_GATE_COMPILE: request.packet
-        && touchesBundledPluginCompilerInputs(commitChangedPaths({ repo, ...request.packet })) ? '1' : '',
+      HAPPIER_COMMIT_GATE_COMPILE: (request.compileRestoration || request.packet
+        && touchesBundledPluginCompilerInputs(commitChangedPaths({ repo, ...request.packet }))) ? '1' : '',
       HAPPIER_COMMIT_GATE_WRITER_PRIORITY: request.writerPriority ? '1' : '' },
       stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true });
     let outcome;
@@ -922,7 +946,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
   const proveRestoration = async (breaking, { head, tree }, { locked = false, writerPriority = false } = {}) => {
     const started = performance.now();
     try {
-      return await proveExactHeadRestoration({ repo, git, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority });
+      return await proveExactHeadRestoration({ repo, git, ref, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority });
     } finally {
       const durationMs = Math.round(performance.now() - started);
       try {
@@ -969,7 +993,19 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
         disjointInputs = inputs;
         reportDisjointInputs?.(inputs);
       });
-      const prepared = await prepareAdmittedPacket({ ...request, writerPriority, previous, offQueue, submitted: Date.now() }, capture);
+      if (proof?.compile) {
+        const head = git(['rev-parse', '--verify', ref]).trim();
+        if (!proofMatches(git, { head, tree: proof.tree }, proof)) {
+          const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
+          const updated = await proveRestoration(priority.breaking, { head, tree: exact.tree }, { writerPriority });
+          if (updated.diskLow || updated.unavailable) return { head, priorityRetry: updated };
+          if (!updated.matched) return { head, priorityExpired: true };
+          proof = updated;
+        }
+      }
+      const currentPriority = priority && { ...priority, proof };
+      const prepared = await prepareAdmittedPacket({ ...request, priority: currentPriority, writerPriority, previous, offQueue,
+        submitted: Date.now() }, capture);
       if (disjointInputs && disjointInputs.head === prepared.head && disjointInputs.tree === prepared.tree) {
         prepared.disjointInputs = disjointInputs;
       }
@@ -1013,7 +1049,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
             proof = await proveRestoration(priority.breaking, prepared, { locked: true, writerPriority: true });
             if (proof.diskLow || proof.unavailable) return { priorityRetry: proof };
           }
-          if (!proof.matched) return { priorityExpired: true };
+          if (!proof.matched || (prepared.compileRepair && !proof.compile)) return { priorityExpired: true };
         }
         if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree })) {
           return { priorityExpired: true };

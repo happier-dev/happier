@@ -672,6 +672,56 @@ test('a queued writer uses the current gate admission at its publication turn',
     assert.deepEqual(upgrades.map(entry => ({ candidate: entry.candidate, arrival: entry.arrival })), [{ candidate, arrival }]);
   });
 
+for (const scenario of ['verified repair', 'new diagnostic', 'invalid syntax', 'missing trailer']) {
+  test(`Restores-HEAD publication: ${scenario}`, { skip: !hasFlock, timeout: 20_000 }, async t => {
+    const { repo, git } = await writerFixture(t);
+    const changed = 'packages/protocol/src/example.ts';
+    const source = join(repo, changed);
+    await mkdir(dirname(source), { recursive: true });
+    await writeFile(source, 'export const value: number = "broken";\n');
+    git('add', '--', changed);
+    git('commit', '-qm', 'break example');
+    const base = git('rev-parse', 'HEAD');
+    await writeFile(source, scenario === 'invalid syntax' ? 'export const value = ;\n' : 'export const value = 1;\n');
+    git('add', '--', changed);
+    const tree = git('write-tree');
+    const subject = 'fix(protocol): repair example';
+    const message = scenario === 'missing trailer' ? subject : `${subject}\n\nRestores-HEAD: ${base}`;
+    const candidate = git('commit-tree', tree, '-p', base, '-m', message);
+    const patch = join(repo, 'packet.patch');
+    const messageFile = join(repo, 'message.txt');
+    const preload = join(repo, 'compiler-boundary.mjs');
+    await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
+    await writeFile(messageFile, message + '\n');
+    // Simulate the external compiler process output at the comparison boundary.
+    const diagnostic = { file: changed, line: 1, column: 14, code: 2322, text: 'incompatible value' };
+    const fresh = { ...diagnostic, code: 2304, text: 'missing name' };
+    await writeFile(preload, `
+      if (process.argv[1]?.endsWith('/checkCommitTypeCoherence.mjs')) {
+        const targeted = process.argv.some(arg => arg.startsWith('--diagnostic-roots='));
+        const result = targeted ? ${JSON.stringify({
+          fresh: scenario === 'new diagnostic' ? [fresh] : [], resolved: [diagnostic], unowned: [],
+        })} : ${JSON.stringify({ fresh: [fresh], resolved: [], unowned: [] })};
+        await new Promise(resolve => process.stdout.write(JSON.stringify(result), resolve));
+        process.exit(0);
+      }
+    `);
+    const run = spawnSync(process.execPath, [gate, `--ref=${git('symbolic-ref', 'HEAD')}`, `--candidate=${candidate}`,
+      `--packet=${patch}`, `--message=${messageFile}`], {
+      cwd: repo, env: { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + preload].filter(Boolean).join(' ') },
+      encoding: 'utf8', timeout: 15_000,
+    });
+    if (scenario === 'verified repair') {
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(git('rev-parse', 'HEAD^{tree}'), tree);
+    } else {
+      assert.equal(run.status, COMMIT_GATE_EXIT.refused, run.stderr);
+      assert.equal(git('rev-parse', 'HEAD'), base);
+      assert.match(run.stderr, scenario === 'invalid syntax' ? /syntax/ : /bundled plugin source compile/);
+    }
+  });
+}
+
 test('an unavailable compiler comparison retries on the same writer ticket',
   { skip: !hasFlock, timeout: 35_000 }, async t => {
     const { repo, git } = await writerFixture(t);
