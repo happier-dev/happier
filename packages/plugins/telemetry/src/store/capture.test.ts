@@ -4,6 +4,39 @@ import { captureMigrations, createCaptureStore } from './capture.js';
 import { writeCaptureWorktree } from './worktrees.js';
 import { createCaptureSqliteFixture as fixture } from '../testing/sqlite.js';
 describe('capture store through SQLite', () => {
+ it('pages statements and transactions in one indexed read without scanning other Capture kinds', async () => {
+  const f = fixture();
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const plans: string[][] = [];
+   const db: DaemonDatabase = {
+    ...f.db,
+    async query<T extends DaemonDatabaseRow>(sql: string, params: readonly DaemonDatabaseValue[] = []) {
+     const plan = await f.db.query<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, params);
+     plans.push(plan.map(row => row.detail));
+     return f.db.query<T>(sql, params);
+    },
+   };
+   const store = createCaptureStore(db, () => {});
+   const worktree = 'chosen';
+   const row = { worktree, source: 'wire' } as const;
+   await store.write([
+    { ...row, id: 'a', kind: 'transaction', at: 1 },
+    { ...row, id: 'b', kind: 'query', at: 2 },
+    { ...row, id: 'c', kind: 'transaction', at: 2 },
+    { worktree, id: 'newer-span', source: 'otlp', kind: 'span', at: 3 },
+   ]);
+   const input = { worktree, kind: 'databaseActivity', limit: 1 } as const;
+   const first = await store.listPage(input);
+   const second = await store.listPage({ ...input, before: first.nextCursor });
+   expect(first.items.map(item => item.id)).toEqual(['c']);
+   expect(second.items.map(item => item.id)).toEqual(['b']);
+   expect(plans).toHaveLength(2);
+   for (const plan of plans) {
+    expect(plan.filter(step => step.includes('captureKindTime (worktree=? AND kind=?'))).toHaveLength(2);
+   }
+  } finally { f.close(); }
+ });
  it('reads each byte-bounded Show older query page in one SQLite statement', async () => {
   const f = fixture();
   try {

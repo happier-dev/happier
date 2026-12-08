@@ -196,8 +196,7 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
  }> {
   const predicates = ['worktree = ?'];
   const params: (string | number)[] = [input.worktree];
-  if (input.kind === 'databaseActivity') predicates.push("kind IN ('query', 'transaction')");
-  else if (input.kind) { predicates.push('kind = ?'); params.push(input.kind); }
+  if (input.kind && input.kind !== 'databaseActivity') { predicates.push('kind = ?'); params.push(input.kind); }
   if (input.applicationEvidenceOnly) predicates.push("kind IN ('span', 'log')", 'databaseMemberKey IS NULL');
   if (input.databaseMember !== undefined) {
    predicates.push('databaseMemberKey = ?'); params.push(createCanonicalJsonSigningInput(input.databaseMember));
@@ -231,10 +230,17 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   const pageLimit = `?${params.length + (excludeServices ? 2 : 1)}`;
   const exclusion = excludeServices
    ? ' AND NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value IS captureSummaries.serviceName)' : '';
-  const candidates = `WITH candidates AS MATERIALIZED (
- SELECT ${fields.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}${exclusion}
- ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)
- )`;
+  const scoped = `SELECT ${fields.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}${exclusion}`;
+  const newest = `ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)`;
+  // Keep the kind index for each stream so recent spans cannot make a database page scan the worktree.
+  const candidates = input.kind === 'databaseActivity'
+   ? `WITH scoped AS NOT MATERIALIZED (${scoped}), candidates AS MATERIALIZED (
+ SELECT * FROM (SELECT * FROM scoped WHERE kind = 'query' ${newest})
+ UNION ALL
+ SELECT * FROM (SELECT * FROM scoped WHERE kind = 'transaction' ${newest})
+ ${newest}
+ )`
+   : `WITH candidates AS MATERIALIZED (${scoped} ${newest})`;
   // Only already-redacted retained bodies are projected, scoped by BOTH keys.
   // substr works in Unicode code points, so the prefix cannot split UTF-8.
   return includeLogs ? `${candidates}, selected AS (
