@@ -121,7 +121,6 @@ export function StagedBar(props: Readonly<{ onReview: () => void }>) {
     // The bar becomes the receipt (lab dbEdit-applied): what was written, together, and when.
     return outcome?.tone === 'success' && draft.outcome?.kind === 'applied' ? (
       <Row justify="center">
-      <Stack>
       <Surface materialRole="floating" floatingRole="panel" padding="small">
         <Row gap="small" align="center">
           <Icon name="check" tone="success" />
@@ -134,15 +133,15 @@ export function StagedBar(props: Readonly<{ onReview: () => void }>) {
           />
         </Row>
       </Surface>
-      </Stack>
       </Row>
     ) : null;
   }
+  // A floating pill centred under the rows, at its content's width, as the receipt it becomes (lab dbEdit-staged).
   return (
+    <Row justify="center">
     <Surface materialRole="floating" floatingRole="panel" padding="small">
       <Row gap="small" align="center">
         <Text value={countLine(draft.counts, translate)} />
-        <Stack grow />
         <Button
           variant="plain"
           size="small"
@@ -157,6 +156,7 @@ export function StagedBar(props: Readonly<{ onReview: () => void }>) {
         />
       </Row>
     </Surface>
+    </Row>
   );
 }
 

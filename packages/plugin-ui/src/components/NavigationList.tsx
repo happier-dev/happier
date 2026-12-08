@@ -376,7 +376,9 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
     : `${props.accessibilityLabel ?? title}, ${props.status.label}`;
   const row = (
     <HappierListItem
-      rowRole="item"
+      // A column that is the whole page is a phone's collection page: its rows take that page's row pitch, the
+      // described column row's, rather than the dense pointer column's (lab dbBrowse/tablesp).
+      rowRole={pushes ? 'catalogRow' : 'item'}
       title={title}
       titleNumberOfLines={1}
       icon={props.icon !== undefined ? <Icon name={props.icon} tone="secondary" /> : props.mark}

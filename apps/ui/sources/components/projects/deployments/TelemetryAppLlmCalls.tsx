@@ -115,9 +115,11 @@ export function TelemetryAppLlmCalls(
     selection: TelemetryAppLlmCallSelection;
     onSelect: (selection: TelemetryAppLlmCallSelection) => void;
     onOpenCall: (call: CaptureAppLlmCallV1) => void;
+    /** Opens the add-telemetry brief, where the person may change the Environment's bindings. */
+    onAddWithAgent?: () => void;
   }>,
 ) {
-  const { reads, environmentId, lifetime, active, windowMs, locale, selection, onSelect, onOpenCall } = props;
+  const { reads, environmentId, lifetime, active, windowMs, locale, selection, onSelect, onOpenCall, onAddWithAgent } = props;
   const { theme } = useUnistyles();
   const chartTheme = usePluginUiTheme(theme);
   const formatCallCost = React.useCallback((amount: number, currency: string) => formatUsageCost(amount, currency, locale), [locale]);
@@ -210,6 +212,23 @@ export function TelemetryAppLlmCalls(
     annotation: t('deploymentTelemetry.llm.tokens', { count: formatTokenCount(tokens.total, locale) }),
     color: usageMeterFill(theme, index === 0),
   }));
+  // Nothing recorded in the window and nothing narrowed: one state says so, instead of each card saying "nothing"
+  // (lab p7Cost-empty). A filter that narrows to nothing keeps the cards, so the filter stays in reach.
+  if (!reading && routes.length === 0 && (calls?.value ?? []).length === 0 && !selection.serviceName && !selection.serviceVersion) {
+    return (
+      <View style={styles.body} testID="project-deployments.telemetry.llm">
+        <SurfaceStateCard
+          testID="project-deployments.telemetry.llm.empty"
+          kind="empty"
+          scene="searchWaiting"
+          title={t('deploymentTelemetry.llm.emptyTitle')}
+          reason={t('deploymentTelemetry.llm.emptyReason')}
+          {...(onAddWithAgent ? { action: { label: t('deploymentTelemetry.llm.addWithAgent'), onPress: onAddWithAgent,
+            testID: 'project-deployments.telemetry.llm.addWithAgent' } } : {})}
+        />
+      </View>
+    );
+  }
   const usageCard = (id: 'usage_cost_facts' | 'usage_daily', testID: string, title: string | null) => (
     <TelemetryCard testID={`${testID}.frame`} title={title}>
       {facts ? <UsageWidgetBody id={id} input={NO_INPUT} serverId={facts.authority.serverId} testID={testID} facts={facts}

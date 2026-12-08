@@ -1496,7 +1496,7 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('describes empty LLM costs and usage in terms of the app’s model calls', async () => {
+  it('says once that no model call was recorded and offers to add capture with an agent (lab p7Cost-empty)', async () => {
     const base = capabilityAnswers({ metrics: null, appLlmCost: now - 86_400_000, exceptions: null });
     const { invoke } = collector(request => {
       if (request.actionId.endsWith('/capture/costs/read'))
@@ -1512,13 +1512,12 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       await screen.pressByTestIdAsync('project-deployments.telemetry.tab:llmCalls');
       await settle();
-      expect(screen.findByTestId('project-deployments.telemetry.llm.costFacts.noMoney')).not.toBeNull();
-      expect(screen.findByTestId('project-deployments.telemetry.llm.daily.empty')).not.toBeNull();
-      const text = screen.getTextContent();
-      expect.soft(text).not.toContain(t('usage.board.page.noCostFactsReason'));
-      expect.soft(text).not.toContain(t('usage.board.page.noUsageReason'));
-      expect.soft(text).toContain(t('usage.board.page.noAppCallCostFactsReason'));
-      expect.soft(text).toContain(t('usage.board.page.noAppCallsReason'));
+      expect(screen.findByTestId('project-deployments.telemetry.llm.empty')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.llm.addWithAgent')).not.toBeNull();
+      // One state for the tab, not a "nothing" in each card.
+      expect(screen.findByTestId('project-deployments.telemetry.llm.costFacts.frame')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.llm.daily.frame')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.llm.calls.frame')).toBeNull();
     } finally { await screen.unmount(); }
   });
 

@@ -1,4 +1,4 @@
-import type { DatabaseAccessSummaryV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseAccessSummaryV1, DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 
 export function databaseWriteAccessReason(
@@ -20,4 +20,14 @@ export function databaseWriteAccessReason(
     default:
       return undefined;
   }
+}
+
+/** What agents may do with a Machine-held database, in words: the Agents choice and every place that states it. */
+export function databaseAgentAccessLabels(t: PluginTranslate): Readonly<Record<DatabaseAgentAccessV1, string>> {
+  return {
+    none: t('plugins.database.access.level.none', 'None'),
+    read: t('plugins.database.access.level.read', 'Read'),
+    readWriteAsk: t('plugins.database.access.level.ask', 'Read and write (asks first)'),
+    readWriteNoApproval: t('plugins.database.access.level.write', 'Read and write (no approval)'),
+  };
 }

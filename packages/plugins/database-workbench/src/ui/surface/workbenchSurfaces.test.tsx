@@ -2213,7 +2213,12 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
-      expect(await fixture.getByText('localhost:5432')).toBeTruthy();
+      // The header says where it is; the found-it row repeats the address under the variable that named it.
+      expect(document.body.textContent?.split('localhost:5432')).toHaveLength(3);
+      // Where it was found and who may change it read beside the facts (lab dbFind-overview).
+      expect(await fixture.getByText('Where Happier found it')).toBeTruthy();
+      expect(await fixture.getByText('DATABASE_URL in web')).toBeTruthy();
+      expect(await fixture.getByText('Editing from Happier')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
 
@@ -2965,6 +2970,48 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Open in customers' }));
       await settle(20);
       expect(replacePageLocation).toHaveBeenCalledWith(expect.objectContaining({ subPath: 'data/public/customers' }));
+    } finally { await fixture.dispose(); }
+  });
+  it('edits a long text value whole in a growing field and stages it on leaving (lab dbBrowse/longValue)', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const note = 'Includes 3 add-on seats for the design team (Mara, Jon, Ana) as discussed';
+    const daemon = daemonAnswers([writable], true);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'long-text', mountNonce: 'long-text' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
+      handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
+        if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return daemon(request);
+        return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: {
+          columns: [
+            { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
+            { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false },
+            { name: 'status', nativeType: 'invoice_status', semanticType: 'text', nullable: false },
+          ],
+          rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
+            { type: 'integer', value: '48212' }, { type: 'text', value: 'INV-2026-04812' }, { type: 'text', value: note },
+          ] }],
+          estimate: '48210', completeness: { complete: true },
+        } });
+      } },
+    });
+    try {
+      await settle(20);
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
+      await settle(20);
+      const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="status"]');
+      expect(field?.value).toBe(note);
+      expect(await fixture.queryByRole('button', { name: 'Review' })).toBeUndefined();
+      await act(async () => {
+        field!.focus();
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, `${note}\nPaid by card.`);
+        field!.dispatchEvent(new Event('input', { bubbles: true }));
+        field!.blur();
+      });
+      await settle(10);
+      expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
   it('names the tables that point at an open row and opens their rows filtered to it', async () => {

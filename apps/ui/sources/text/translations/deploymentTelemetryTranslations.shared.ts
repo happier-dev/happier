@@ -213,6 +213,10 @@ export type Copy = Readonly<{
     byRoute: string;
     reading: string;
     unavailable: string;
+    /** No model call and no cost in the window: one state for the whole tab, with the way to add capture. */
+    emptyTitle: string;
+    emptyReason: string;
+    addWithAgent: string;
   }>;
   /** Telemetry → Metrics (J5): one service's request time, traffic, errors and heap over the window. */
   metrics: Readonly<{
@@ -384,6 +388,9 @@ const en: Copy = {
     byRoute: 'By route',
     reading: 'Reading model calls',
     unavailable: 'Model calls aren’t available right now',
+    emptyTitle: 'No model calls recorded yet',
+    emptyReason: 'When your app calls a model, its SDK can record the model, tokens and time on each request. Happier prices them with your Usage prices.',
+    addWithAgent: 'Add with an agent…',
   },
   metrics: {
     service: 'Service',

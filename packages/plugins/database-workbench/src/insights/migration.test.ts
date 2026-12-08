@@ -24,7 +24,8 @@ it('hands a scoped migration to the shared editable Session path without sending
     }, { resolvedSession: { sessionId: 'existing', serverId: 'server' }, signal });
     expect(control.action).toBe('session.input.handoff');
     expect(result).toMatchObject({ kind: 'composed', destination: { kind: 'existing', session: { sessionId: 'existing' } } });
-    expect(drafted).toMatchObject({ input: { forgeEvidence: { items: [{ source: { kind: 'databaseFinding' } }] } } });
+    // The composer chip names the task in words, never its raw kind (lab p7AddNow-migration).
+    expect(drafted).toMatchObject({ input: { forgeEvidence: { items: [{ source: { kind: 'databaseFinding', label: 'Add a migration' } }] } } });
     expect(handoff.input.attachments).toBeUndefined();
     expect(JSON.parse(handoff.input.forgeEvidence!.items[0]!.text)).toEqual({ task });
     const cancelled = new AbortController();

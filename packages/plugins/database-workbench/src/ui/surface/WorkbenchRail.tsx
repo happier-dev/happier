@@ -35,7 +35,7 @@ import { sameRelation } from '../location.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { approxRowsLabel } from './sizes.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
-import { databaseWriteAccessReason } from './databaseAccessCopy.js';
+import { databaseAgentAccessLabels, databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { databaseFacts } from './engines.js';
 import { CataloguePagination } from './CataloguePagination.js';
 import { NavigationList } from '@happier-dev/plugin-ui/components';
@@ -132,12 +132,7 @@ function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; 
     | Readonly<{ execution: PluginActionExecution; pending?: never }>
     | null>(null);
   const selected = draft ?? level;
-  const choices = {
-    none: t('plugins.database.access.level.none', 'None'),
-    read: t('plugins.database.access.level.read', 'Read'),
-    readWriteAsk: t('plugins.database.access.level.ask', 'Read and write (asks first)'),
-    readWriteNoApproval: t('plugins.database.access.level.write', 'Read and write (no approval)'),
-  } satisfies Record<DatabaseAgentAccessV1, string>;
+  const choices = databaseAgentAccessLabels(t);
   const input = projectNativeJsonValueForTransport({
     target: instance.target(targetKey).target, agentAccess: selected,
   });

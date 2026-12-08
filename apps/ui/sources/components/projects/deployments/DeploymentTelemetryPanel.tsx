@@ -589,7 +589,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     <TelemetryAppLlmCalls key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
       reads={reads} readPrices={readPrices} environmentId={environment.id} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} onOpenCall={openRequest}
       selection={llmFilter?.reads === reads ? llmFilter.selection : ALL_LLM_CALLS}
-      onSelect={selection => setLlmFilter({ reads, selection })} />
+      onSelect={selection => setLlmFilter({ reads, selection })} {...(addTelemetry ? { onAddWithAgent: addTelemetry } : {})} />
   ) : tab === 'product' && reads ? (
     <ProductAnalyticsTab key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
       reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}

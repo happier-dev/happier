@@ -35,6 +35,7 @@ import { RelationHeader } from './RelationHeader.js';
 import { RelationStructure } from './RelationStructure.js';
 import { StagedBar, StagedReview } from './StagedChanges.js';
 import { OverviewFacts } from './OverviewFacts.js';
+import { OverviewAccess, OverviewSource } from './OverviewSections.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
 import { DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
@@ -77,6 +78,8 @@ function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunc
         meta={meta.length > 0 ? meta : [{ key: 'engine', text: databaseEngineName(descriptor.engine) }]}
       />
       <OverviewFacts targetKey={props.targetKey} />
+      <OverviewSource descriptor={descriptor} endpointLabel={facts?.endpointLabel ?? null} />
+      <OverviewAccess targetKey={props.targetKey} />
       <TableDirectory targetKey={props.targetKey} />
       {/* The database's own Automations (lab automations-v-database), on the subject its admitted read projected. */}
       {descriptor.automationSubject?.ok ? (

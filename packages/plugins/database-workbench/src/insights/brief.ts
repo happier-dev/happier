@@ -19,6 +19,27 @@ type SelectedFinding = Readonly<{
 }>;
 type Brief = Readonly<{ text: string; evidence: SessionInputForgeEvidenceV1 }>;
 
+/** The composer chip names the task or finding in words, never its raw kind (lab p7Setup-addTelemetry). */
+const TASK_LABEL: Readonly<Record<DatabaseTaskEvidenceV1['kind'], string>> = {
+    add_telemetry: 'Add telemetry',
+    migration: 'Add a migration',
+    enable_pg_stat_statements: 'Turn on statement statistics',
+    collector_role_recovery: 'Turn on the Telemetry role',
+    setup: 'Database setup',
+    connection: 'Database connection',
+};
+const FINDING_LABEL: Readonly<Record<DatabaseFindingBaselineV1['kind'], string>> = {
+    statements: 'Slow statements',
+    tables: 'Table finding',
+    indexes: 'Index finding',
+    activity: 'Database activity',
+    size: 'Database size',
+    indexAdvice: 'Index advice',
+    suspected_n_plus_one: 'Repeated queries (N+1)',
+    duplicate_work: 'Duplicate work',
+    repeated_query: 'Repeated query',
+};
+
 function findingBrief(instructions: readonly string[], label: string, evidence: object): Brief {
     return { text: instructions.join('\n\n'), evidence: { v: 1, items: [{
         source: { kind: 'databaseFinding', label }, author: { kind: 'process' }, text: JSON.stringify(evidence),
@@ -97,7 +118,7 @@ export function buildDatabaseFindingBriefV1(finding: DatabaseFindingV1 | Databas
         ];
         return {
             text: instructions.join('\n\n'),
-            evidence: { v: 1, items: [{ source: { kind: 'databaseFinding', label: `Database ${finding.kind} task` },
+            evidence: { v: 1, items: [{ source: { kind: 'databaseFinding', label: TASK_LABEL[finding.kind] },
                 author: { kind: 'process' }, text: JSON.stringify({ task: finding, ...(finding.kind === 'add_telemetry' ? { browserSetup: browserExceptionSetupReferenceV1 } : {}) }) }] },
         };
     }
@@ -125,5 +146,5 @@ export function buildDatabaseFindingBriefV1(finding: DatabaseFindingV1 | Databas
         ...(finding.omittedTextReason === undefined ? [] : ['Statement text is unavailable; its omission reason is included in the evidence.']),
         'Verify against the same database and interval basis using the exact verification Action operands included in the evidence.',
         'Done means explaining the cause, applying the agreed change, repeating this verification read, and comparing the before and after numbers while reporting any coverage or counter-reset limits.',
-    ], `Database ${finding.kind} finding`, { baseline: before, currentDetail: detail });
+    ], FINDING_LABEL[finding.kind], { baseline: before, currentDetail: detail });
 }

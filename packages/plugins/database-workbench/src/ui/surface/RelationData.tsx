@@ -421,9 +421,10 @@ function RowField(
   React.useLayoutEffect(() => {
     if (textual && props.editRequest !== null) focusTarget.focus();
   }, [focusTarget, props.editRequest, textual]);
-  const [value, setValue] = React.useState(
-    props.cell?.type === 'text' ? props.cell.value : '',
-  );
+  const original = props.cell?.type === 'text' ? props.cell.value : '';
+  const [value, setValue] = React.useState(original);
+  const stage = (next: string) =>
+    props.onStage(props.column.name, next === original && props.cell?.type !== 'null' ? null : { type: 'text', value: next });
   // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
   // stands beside it or, when long, beneath (lab dbBrowse/longValue).
   const reference = props.foreignKey && props.cell?.type !== 'null' ? props.foreignKey : undefined;
@@ -432,6 +433,8 @@ function RowField(
     props.column.primaryKey ? props.translate('plugins.database.column.key', 'key') : null,
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
   const text = shown.incomplete ? `${shown.text}…` : shown.text;
+  // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
+  const long = text.length > INLINE_VALUE_MAX_CHARACTERS || text.includes('\n');
   if (!textual || props.column.primaryKey) {
     const json = props.column.kind === 'json' && props.cell?.type !== 'null';
     if (reference) {
@@ -461,7 +464,7 @@ function RowField(
     }
     // One rule places a value: beside its name while it is short, otherwise beneath, with the type kept under the
     // name. The row never measures its way into a third order (name, value, type).
-    const beneath = json || text.length > INLINE_VALUE_MAX_CHARACTERS || text.includes('\n');
+    const beneath = json || long;
     if (beneath) {
       return (
         <Item
@@ -500,23 +503,32 @@ function RowField(
       accessoryBelow
       accessory={
         <Stack gap="small">
-          <TextField
-            label={props.column.name}
-            focusTarget={focusTarget}
-            value={value}
-            onChange={setValue}
-            autoCorrect={false}
-            autoCapitalize="none"
-            onSubmitEditing={() =>
-              props.onStage(
-                props.column.name,
-                value === (props.cell?.type === 'text' ? props.cell.value : '') &&
-                  props.cell?.type !== 'null'
-                  ? null
-                  : { type: 'text', value },
-              )
-            }
-          />
+          {long ? (
+            // A long value is read whole and edited in place (lab dbBrowse/longValue): the field grows with its text,
+            // Return is a new line, and leaving the field stages what changed.
+            <TextField
+              presentation="field"
+              multiline
+              minLines={1}
+              label={props.column.name}
+              focusTarget={focusTarget}
+              value={original}
+              onChange={setValue}
+              onCommit={stage}
+              autoCorrect={false}
+              autoCapitalize="none"
+            />
+          ) : (
+            <TextField
+              label={props.column.name}
+              focusTarget={focusTarget}
+              value={value}
+              onChange={setValue}
+              autoCorrect={false}
+              autoCapitalize="none"
+              onSubmitEditing={() => stage(value)}
+            />
+          )}
           {reference ? (
             <Button
               variant="plain"
