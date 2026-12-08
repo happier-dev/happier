@@ -47,7 +47,7 @@ import {
 import { createPluginPageLocationOwner, type PluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
 import { buildPluginPageWebRecoveryUrl, pluginPageTargetKey } from './pluginPageRoute';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import {
@@ -366,9 +366,11 @@ export function PluginPageContent(props: Readonly<{
     const browserHref = props.subPath !== null && home
         ? buildPluginPageWebRecoveryUrl(props.routePathFor(props.subPath, selectedView), home.canonicalServerUrl ?? home.serverUrl)
         : null;
-    const webRecoveryAction = browserHref ? {
+    const webRecoveryAction = browserHref && accountLifetime ? {
         label: t('machineProcesses.portMenu.openInBrowser'),
-        onPress: () => { if (accountLifetime?.isCurrent()) void openExternalUrl(browserHref); },
+        onPress: () => { void openExternalUrlWithFeedback(browserHref, {
+            serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId,
+        }); },
     } : undefined;
     const chromeTitle = resolvePluginPageView(page, props.views, props.pluginId, selectedView)?.label ?? null;
     const headerTitle = chromeTitle ?? t('pluginSurfaces.appPage.title');
@@ -539,6 +541,7 @@ export function PluginPageContent(props: Readonly<{
                         launch={launch ?? undefined}
                         mountInstanceKey={launch?.instanceKey}
                         unavailableAction={recoveryAction}
+                        webRecoveryAction={webRecoveryAction}
                         projectionInteractionEnabled={projection.phase === 'current'
                             && projection.interactionEnabled}
                     />

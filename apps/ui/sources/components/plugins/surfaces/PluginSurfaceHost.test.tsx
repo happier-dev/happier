@@ -2189,6 +2189,7 @@ const generatedHostedWebArtifactFixture = Object.freeze({
  */
 function createGeneratedHostedWebArtifactProjection(input: Readonly<{
     requiredHostMethods: readonly string[];
+    declaresContributionPoints?: boolean;
     allowedMessageKinds: readonly string[];
 }>): PluginUiProjectionModel {
     const targetFixture = primeExactTargetedContributions({
@@ -2243,6 +2244,7 @@ function createGeneratedHostedWebArtifactProjection(input: Readonly<{
     } as unknown as PluginUiProjectionModel, targetFixture, {
         displayName: 'Browser Inspector',
         version: generatedHostedWebArtifactFixture.releaseVersion,
+        declaresContributionPoints: input.declaresContributionPoints,
     });
 }
 
@@ -3608,6 +3610,61 @@ describe('PluginSurfacePlacementHost', () => {
                 await vi.waitFor(() => expect(screen.findByTestId('unsaved-plugin-notes')?.props.value ?? '').toBe(''));
                 expect(alert).not.toHaveBeenCalled();
                 await expect(api.setUnsavedChanges(true)).rejects.toMatchObject({ code: 'stale_surface' });
+            } finally { await act(async () => { await replacement.rollback(); }); }
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['desktop_hosted_artifact_wayland_gtk_container_unimplemented', 'transport_unavailable'])(
+        'offers the page browser recovery only for the documented Wayland refusal: %s', async code => {
+        const { PluginPageContent } = await import('../pages/PluginPageContent');
+        const { resolvePluginPages } = await import('../pages/pluginPages');
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        onTestFinished(() => alert.mockRestore());
+        const opened = vi.fn();
+        // Probe the OS adapter without changing the harness's browser credential storage.
+        const desktop = await import('@/utils/platform/desktopHost');
+        const host = vi.spyOn(desktop, 'isDesktopHost').mockReturnValue(true);
+        const invoke = vi.spyOn(desktop, 'invokeDesktopHost').mockResolvedValue({ kind: 'unavailable', code });
+        vi.stubGlobal('open', opened);
+        onTestFinished(() => { host.mockRestore(); invoke.mockRestore(); vi.unstubAllGlobals(); });
+        await prepareGeneratedHostedWebArtifactFrame();
+        const model = createGeneratedHostedWebArtifactProjection({ requiredHostMethods: [], allowedMessageKinds: ['ready', 'hostApi'], declaresContributionPoints: false });
+        const placement = { ...appPageHostedWebPlacement, generatedV2: true, occurrenceId: 'browser-hosted-artifact-generation-11' };
+        const page = resolvePluginPages({ target: { kind: 'app' }, placements: [placement] })[0];
+        if (!page) throw new Error('Expected admitted hosted page');
+        const screen = await renderScreen(<PluginPageContent pluginId="acme.browser" localId="notes" page={page}
+            projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                machineId: 'machine_1', serverId: 'server-a', platform: 'desktop', accountLifetime: pluginSurfaceAccountLifetime.value,
+                reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} }}
+            routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath="first" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
+            const recovery = () => screen.root.findAll(node => node.props.children === t('machineProcesses.portMenu.openInBrowser'));
+            if (code !== 'desktop_hosted_artifact_wayland_gtk_container_unimplemented') {
+                expect(recovery()).toHaveLength(0);
+                expect(opened).not.toHaveBeenCalled();
+                return;
+            }
+            expect(recovery().length).toBeGreaterThan(0);
+            const press = screen.findByTestId('plugin-hosted-web-unavailable-action')!.props.onPress;
+            await act(async () => { await press(); });
+            await vi.waitFor(() => expect(opened).toHaveBeenCalledWith('https://server-a/plugins/acme.browser/notes/first?server=https%3A%2F%2Fserver-a', '_blank', 'noopener,noreferrer'));
+            opened.mockClear();
+            const connection = surfaceConnection;
+            if (!connection) throw new Error('Expected routed credential');
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const replacement = await TokenStorage.setCredentialsForServerUrlWithRollback(connection.home.serverUrl,
+                { serverId: connection.home.id, expectedCredentials: connection.credentials },
+                { ...connection.credentials, token: createAccountTokenForTests('replacement-account') });
+            if (!replacement) throw new Error('Expected credential replacement');
+            try {
+                await act(async () => { await press(); });
+                await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+                const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                expect(alert.mock.calls.at(-1)?.[1]).toBe(resolveActionExecutionFailureMessage({ ok: false,
+                    errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }, 'fallback'));
+                expect(opened).not.toHaveBeenCalled();
             } finally { await act(async () => { await replacement.rollback(); }); }
         } finally { await screen.unmount(); }
     });

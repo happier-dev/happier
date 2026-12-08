@@ -6,8 +6,10 @@ import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/c
 import { t } from '@/text';
 
 import { usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
+import { DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE } from './hostedWebFrameCapability.web';
 
 export type PluginHostedWebUnavailableDiagnosticCode =
+    | typeof DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE
     | 'asset_not_declared'
     | 'directory_listing_disabled'
     | 'invalid_request_path'
@@ -81,6 +83,7 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
     value: unknown,
 ): PluginHostedWebUnavailableDiagnosticCode | null {
     switch (value) {
+        case DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE:
         case 'asset_not_declared':
         case 'directory_listing_disabled':
         case 'invalid_request_path':
@@ -158,6 +161,8 @@ export function PluginHostedWebUnavailable(props: Readonly<{
     onRetry?: () => void;
     /** Route-owned recovery callback; the shared presentation owner supplies its semantic label. */
     recoveryAction?: SurfaceStateAction;
+    /** The destination owner can reopen this route in a separately authenticated web client. */
+    webRecoveryAction?: SurfaceStateAction;
 }>): React.ReactElement {
     const presentation = resolvePluginSurfaceStatePresentation({
         state: 'unavailable',
@@ -169,7 +174,8 @@ export function PluginHostedWebUnavailable(props: Readonly<{
         throw new Error('plugin_hosted_web_unavailable_presentation_missing_card');
     }
     usePublishPluginSurfaceStateTitle(card.title);
-    const action = resolvePluginSurfaceStateAction({
+    const action = (props.diagnosticCode === DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE && props.webRecoveryAction)
+        || resolvePluginSurfaceStateAction({
             recoveryAction: presentation.recoveryAction,
             onRetry: props.onRetry,
             manageAction: props.recoveryAction,

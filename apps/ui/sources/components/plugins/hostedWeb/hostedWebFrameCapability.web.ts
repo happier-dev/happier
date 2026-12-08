@@ -7,9 +7,16 @@ import {
 
 import { invokeDesktopHost, isDesktopHost } from '@/utils/platform/desktopHost';
 
-function exactCapability(value: unknown): DaemonHostedWebFrameCapabilityV1 | null {
+export const DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE = 'desktop_hosted_artifact_wayland_gtk_container_unimplemented';
+
+type HostedWebFrameAvailability = Readonly<
+    | { kind: 'available'; capability: DaemonHostedWebFrameCapabilityV1 }
+    | { kind: 'unavailable'; code: string }
+>;
+
+function exactCapability(value: unknown): HostedWebFrameAvailability | null {
     const parsed = DaemonHostedWebFrameCapabilityV1Schema.safeParse(value);
-    return parsed.success ? Object.freeze({ ...parsed.data }) : null;
+    return parsed.success ? Object.freeze({ kind: 'available', capability: Object.freeze({ ...parsed.data }) }) : null;
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -21,11 +28,14 @@ function hasExactlyKeys(value: Readonly<Record<string, unknown>>, expected: read
     return actual.length === expected.length && expected.every((key) => Object.hasOwn(value, key));
 }
 
-function readNativeHostedArtifactFrameCapability(value: unknown): DaemonHostedWebFrameCapabilityV1 | null {
-    if (!isRecord(value) || value.kind !== 'available' || !hasExactlyKeys(value, ['kind', 'capability'])) {
-        return null;
+function readNativeHostedArtifactFrameAvailability(value: unknown): HostedWebFrameAvailability | null {
+    if (!isRecord(value)) return null;
+    if (value.kind === 'unavailable' && hasExactlyKeys(value, ['kind', 'code'])
+        && typeof value.code === 'string' && value.code) {
+        return Object.freeze({ kind: 'unavailable', code: value.code });
     }
-    return exactCapability(value.capability);
+    return value.kind === 'available' && hasExactlyKeys(value, ['kind', 'capability'])
+        ? exactCapability(value.capability) : null;
 }
 
 /**
@@ -33,23 +43,28 @@ function readNativeHostedArtifactFrameCapability(value: unknown): DaemonHostedWe
  * actually construct. This publishes a host fact only; Artifact admission,
  * source selection, and renderer fallback remain daemon/registry-owned.
  */
-let hostCapability: Promise<DaemonHostedWebFrameCapabilityV1 | null> | undefined;
+let hostAvailability: Promise<HostedWebFrameAvailability | null> | undefined;
 
-export function resolveHostedWebFrameCapability(): Promise<DaemonHostedWebFrameCapabilityV1 | null> {
+export async function resolveHostedWebFrameCapability(): Promise<DaemonHostedWebFrameCapabilityV1 | null> {
+    const availability = await resolveHostedWebFrameAvailability();
+    return availability?.kind === 'available' ? availability.capability : null;
+}
+
+export function resolveHostedWebFrameAvailability(): Promise<HostedWebFrameAvailability | null> {
     if (Platform.OS !== 'web') return Promise.resolve(null);
-    if (hostCapability) return hostCapability;
+    if (hostAvailability) return hostAvailability;
     // A pre-DOM read has no physical host to probe yet. Once mounted, the
     // adapter is a fact of this shell, independent of Machine, plugin or Account.
     if (!isDesktopHost() && !globalThis.document?.body) return Promise.resolve(null);
-    return hostCapability = detectHostedWebFrameCapability().then(capability => {
+    return hostAvailability = detectHostedWebFrameAvailability().then(availability => {
         // Share the active probe and retain a proven adapter. A failed probe
         // is not a permanent host fact: the next real demand can try again.
-        if (capability === null) hostCapability = undefined;
-        return capability;
+        if (availability?.kind !== 'available') hostAvailability = undefined;
+        return availability;
     });
 }
 
-async function detectHostedWebFrameCapability(): Promise<DaemonHostedWebFrameCapabilityV1 | null> {
+async function detectHostedWebFrameAvailability(): Promise<HostedWebFrameAvailability | null> {
 
     // The packaged Tauri host owns a direct Wry child view rather than a DOM
     // iframe. Its restricted Artifact-native owner, rather than the general
@@ -57,7 +72,7 @@ async function detectHostedWebFrameCapability(): Promise<DaemonHostedWebFrameCap
     // this exact physical adapter exists.
     if (isDesktopHost()) {
         try {
-            return readNativeHostedArtifactFrameCapability(await invokeDesktopHost<unknown>(
+            return readNativeHostedArtifactFrameAvailability(await invokeDesktopHost<unknown>(
                 'desktop_hosted_artifact_get_frame_capability',
             ));
         } catch {

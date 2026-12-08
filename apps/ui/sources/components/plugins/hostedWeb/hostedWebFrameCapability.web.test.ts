@@ -123,7 +123,12 @@ describe('hosted web frame capability', () => {
             kind: 'unavailable',
             code: 'desktop_hosted_artifact_wayland_gtk_container_unimplemented',
         });
-        expect(await unavailableHost.resolveHostedWebFrameCapability()).toBeNull();
+        const [refusal, projection] = await Promise.all([
+            unavailableHost.resolveHostedWebFrameAvailability(),
+            unavailableHost.resolveHostedWebFrameCapability(),
+        ]);
+        expect(refusal).toEqual({ kind: 'unavailable', code: 'desktop_hosted_artifact_wayland_gtk_container_unimplemented' });
+        expect(projection).toBeNull();
 
         vi.resetModules();
         const malformedHost = await import('./hostedWebFrameCapability.web');

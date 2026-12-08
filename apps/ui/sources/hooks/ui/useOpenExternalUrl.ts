@@ -2,8 +2,8 @@ import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { t } from '@/text';
 import { requestOpenExternalUrlResult } from '@/utils/url/requestOpenExternalUrl';
 
-export async function openExternalUrlWithFeedback(url: string): Promise<void> {
-    const result = await requestOpenExternalUrlResult(url);
+export async function openExternalUrlWithFeedback(url: string, options?: Parameters<typeof requestOpenExternalUrlResult>[1]): Promise<void> {
+    const result = await requestOpenExternalUrlResult(url, options);
     if (!result.ok) {
         const { presentActionTurnedOffNoticeIfOff } = await import('@/sync/ops/actions/actionTurnedOffNotice');
         if (presentActionTurnedOffNoticeIfOff(result, 'links.openExternal')) return;

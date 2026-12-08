@@ -22,6 +22,7 @@ import {
     type PluginUiHostedWebArtifactTechnicalAdmission,
 } from '@/sync/domains/plugins/ui/artifactAdoption';
 import { PluginHostedWebPane } from './PluginHostedWebPane';
+import { DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE, resolveHostedWebFrameAvailability } from './hostedWebFrameCapability.web';
 import {
     PluginHostedWebUnavailable,
     readPluginHostedWebUnavailableDiagnosticCode,
@@ -108,6 +109,14 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
         ownerRef.current = owner;
 
         void (async () => {
+            if (props.platform === 'desktop') {
+                const frame = await resolveHostedWebFrameAvailability();
+                if (!active || !isCurrent()) return;
+                if (frame?.kind === 'unavailable' && frame.code === DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE) {
+                    setUnavailableDiagnosticCode(frame.code);
+                    return;
+                }
+            }
             const adoptionInput = {
                 reader: props.reader!,
                 executionOrigin: props.executionOrigin,
@@ -229,6 +238,7 @@ export function PluginHostedWebArtifactAdoptionPane(props: Readonly<{
                     diagnosticCode={unavailableDiagnosticCode}
                     onRetry={retry}
                     recoveryAction={props.paneProps.unavailableAction}
+                    webRecoveryAction={props.paneProps.webRecoveryAction}
                 />
             ) : null}
             {renderPane(mountedArtifact, false)}
