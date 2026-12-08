@@ -234,6 +234,8 @@ describe('Database Insights surfaces', () => {
     const older = { ...selected, id: 'older', at: 0, shape: 'SELECT * FROM archive_entries' };
     const pushed = { ...selected, id: 'newest', at: 2, shape: 'SELECT * FROM new_entries' };
     const oldest = { ...selected, id: 'oldest', at: 0, shape: 'SELECT * FROM original_entries' };
+    const transaction = { id: 'captured-transaction', worktree: selected.worktree,
+      kind: 'transaction', source: 'wire', at: 2, durationMs: 8, outcome: 'rollback' } as const;
     const cursor = { at: selected.at, id: selected.id };
     const olderCursor = { at: older.at, id: older.id };
     const resources = resourceHandlers();
@@ -242,7 +244,7 @@ describe('Database Insights surfaces', () => {
     let resourceReads = 0;
     let watchOpens = 0;
     const commits = vi.fn();
-    let head: readonly (typeof selected | typeof pushed)[] = [selected];
+    let head: readonly (typeof selected | typeof pushed | typeof transaction)[] = [selected];
     let refused = false;
     let detailRefused = true;
     const content = () => {
@@ -271,11 +273,14 @@ describe('Database Insights surfaces', () => {
           return { ok: true, source, items: [oldest] };
         }
         case databaseActionLocalIdV1(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1):
+          if (request.input && typeof request.input === 'object' && 'id' in request.input && request.input.id === transaction.id) {
+            return { ok: true, source, detail: { transactionOutcome: transaction.outcome, executionIds: [selected.id] } };
+          }
           expect(request.input).toMatchObject({ id: selected.id });
           if (detailRefused) throw new PluginError({
             code: 'capture_source_unavailable', message: 'Capture is restarting; this query detail is temporarily unavailable.',
           });
-          return { ok: true, source, detail: { sql: 'select ? : : integer as id' } };
+          return { ok: true, source, detail: { sql: 'select ? : : integer as id', parameters: '[REDACTED]', error: 'Statement canceled' } };
         case databaseActionLocalIdV1(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1):
           expect(request.input).toMatchObject({ traceId: selected.traceId });
           return { ok: true, source, traceId: selected.traceId, summaries: [selected], slowChildSpans: [], logCorrelations: [],
@@ -344,7 +349,7 @@ describe('Database Insights surfaces', () => {
       expect(resourceReads).toBe(before.resourceReads);
       expect(commits).toHaveBeenCalledTimes(beforeNeighbor);
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(false);
-      head = [pushed, selected];
+      head = [pushed, transaction, selected];
       await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
       const newest = (await page.getAllByRole('button')).find(row => row.name?.startsWith(`${pushed.shape}, `));
@@ -374,6 +379,8 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Try again' }));
       await settle();
       expect(await page.queryByText('select ?::integer as id')).toBeTruthy();
+      expect(await page.queryByText('[REDACTED]')).toBeTruthy();
+      expect(await page.queryByText('Statement canceled')).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(2);
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(0);
       await page.press(await page.getByRole('button', { name: 'Inspect request' }));
@@ -382,6 +389,16 @@ describe('Database Insights surfaces', () => {
       expect(await page.queryByText('Different parameter values within one request')).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(2);
+      await page.press(await page.getByRole('button', { name: 'Queries' }));
+      await settle();
+      const transactionRow = (await page.getAllByRole('button'))
+        .find(item => item.name !== undefined && /^(?:Statement|Transaction), /.test(item.name));
+      if (!transactionRow) throw new Error('Expected the captured transaction row');
+      await page.press(transactionRow);
+      await settle();
+      expect(await page.queryByText('rollback')).toBeTruthy();
+      expect(reads(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1)).toBe(3);
+      expect(reads(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1)).toBe(1);
       await page.press(await page.getByRole('tab', { name: 'Statements' }));
       await settle();
       expect(watch.signal?.aborted).toBe(true);

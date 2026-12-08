@@ -99,10 +99,13 @@ blocking them, even when another Workbench read is stuck behind the lock.
 MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, including
 queries queued behind DDL. If the login cannot read the metadata lock instrument
 or it is off, Activity reports that coverage and still shows available row-lock waits.
-For a worktree with capture enabled, **Queries** shows captured statements. Open
-the associated request to inspect suspected N+1 queries. Queries shows a worktree-wide
-gap count when Capture misses observations. PostgreSQL keeps serving queries
-while Capture saves a batch. New observations fill a bounded follow-up buffer.
+For a worktree with capture enabled, **Queries** shows captured statements and
+PostgreSQL transactions for the selected database. Open a statement to inspect
+masked parameters and errors when available, or open a transaction to see its
+outcome. Open the associated request to inspect suspected N+1 queries. Queries
+shows a worktree-wide gap count when Capture misses observations. PostgreSQL
+keeps serving queries while Capture saves a batch. New observations fill a
+bounded follow-up buffer.
 Capture reports gaps when the buffer fills or a save fails, then attempts to save
 the next batch. Retained gaps stay visible after Capture restarts. **Clear**
 removes the selected worktree's history up to that point.
