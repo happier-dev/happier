@@ -35,9 +35,12 @@ function entry(id: string, name: string, extra: Readonly<Record<string, unknown>
     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true }, ...extra });
 }
 
-async function open(listed: () => readonly ReturnType<typeof entry>[]) {
+async function open(listed: () => readonly ReturnType<typeof entry>[],
+  intercept?: (path: string, init?: RequestInit) => Promise<Response | null>) {
   const consentedReads: string[] = [];
   home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
+    const intercepted = await intercept?.(path, init);
+    if (intercepted) return intercepted;
     if (path !== CONSENTED || (init?.method && init.method !== 'GET')) return null;
     consentedReads.push(path);
     return Response.json({ resources: listed() });
@@ -64,6 +67,34 @@ it('offers only the tokens the person let the Home read to deploy, and picks the
     expect(view.consentedReads).toHaveLength(1);
     // Nothing is created by choosing an existing token.
     expect(home!.creations).toHaveLength(0);
+  } finally {
+    await view.screen.unmount();
+    view.context.dispose();
+  }
+});
+
+it('retries first Cloud secret delegation after a specific Terms tick', async () => {
+  const requests: Array<{ termsAcceptance?: { version: string } }> = [];
+  const view = await open(() => home!.creations.map(created => entry(created.resourceId, created.displayName)),
+    async (path, init) => {
+      if (path !== '/v1/account/saved-secrets/resources' || init?.method !== 'POST') return null;
+      const body = JSON.parse(String(init.body)) as { termsAcceptance?: { version: string } };
+      requests.push(body);
+      return body.termsAcceptance ? null : Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+    });
+  const { Modal } = await import('@/modal');
+  vi.mocked(Modal.show).mockImplementationOnce((config) => {
+    queueMicrotask(() => (config.props as { onDecision: (accepted: boolean) => void }).onDecision(true));
+    return 'terms-modal';
+  });
+  try {
+    await view.settle(() => expect(view.screen.findAllByType(FieldTextInput)).toHaveLength(1));
+    const token = view.screen.findAllByType(FieldTextInput)[0]!;
+    await act(async () => token.props.onChangeText('cloud-token'));
+    await act(async () => view.screen.pressByTestId('project-deployments.platform.homeToken.save'));
+    await view.settle(() => expect(requests).toHaveLength(2));
+    expect(requests[0]).not.toHaveProperty('termsAcceptance');
+    expect(requests[1]).toMatchObject({ termsAcceptance: { version: '2026-12-06' } });
   } finally {
     await view.screen.unmount();
     view.context.dispose();

@@ -143,6 +143,74 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         expect(await open(owner.id)).toEqual({ ok: false, error: 'binding_not_found' });
     });
 
+    it('records a specific Cloud assent before a hosted worker can receive a new secret', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const resourceId = `cloud-secret-${randomUUID().slice(0, 8)}`;
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        try {
+            const create = (termsAcceptance?: { version: '2026-12-06' }) => app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+                headers: { 'x-test-user-id': owner.id },
+                payload: { resourceId, displayName: 'Cloud token', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+                    ...(termsAcceptance ? { termsAcceptance } : {}) },
+            });
+            const missing = await create();
+            expect(missing.statusCode).toBe(403);
+            expect(missing.json()).toEqual({ error: 'terms_acceptance_required' });
+            expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
+
+            const accepted = await create({ version: '2026-12-06' });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
+                expect.objectContaining({ accountId: owner.id, termsVersion: '2026-12-06',
+                    acceptedAt: expect.any(Date), context: 'provider_key_attachment' }),
+            ]);
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
+    it('enforces the Cloud consent at the saved-secret write owner', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const resourceId = `cloud-service-secret-${randomUUID().slice(0, 8)}`;
+        const input = { accountId: owner.id, resourceId, displayName: 'Cloud token', kind: 'token' as const,
+            encryptionMode: 'plain' as const, storedContent: SavedSecretResourceStoredContentV1Schema.parse({
+                t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] },
+            }), env: { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' } };
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'terms_acceptance_required' });
+        expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
+    });
+
+    it('requires assent when an existing key first gains a hosted-worker grant', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const resourceId = `cloud-update-secret-${randomUUID().slice(0, 8)}`;
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Cloud token', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodePlainV1(resourceId, 'Cloud token', 'secret') } });
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        try {
+            const update = (termsAcceptance?: { version: '2026-12-06' }) => app.inject({ method: 'POST',
+                url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+                headers: { 'x-test-user-id': owner.id },
+                payload: { resourceId, expectedRevision: 1, displayName: 'Cloud token', kind: 'token',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+                    ...(termsAcceptance ? { termsAcceptance } : {}) } });
+            expect((await update()).statusCode).toBe(403);
+            expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(1);
+            expect((await update({ version: '2026-12-06' })).statusCode).toBe(200);
+            expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(2);
+        } finally { vi.unstubAllEnvs(); await app.close(); }
+    });
+
     it('serves an explicitly consented Home-managed Social grant for an E2EE Account and refuses expiry', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' }, select: { id: true } });
         const resourceId = `social-standalone-${randomUUID().slice(0, 8)}`;

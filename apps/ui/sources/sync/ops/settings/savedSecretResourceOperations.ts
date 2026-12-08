@@ -7,6 +7,7 @@ import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/p
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, prepareSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { SavedSecretLegacyImportResult, SavedSecretVerifiedImportReference } from '@/sync/domains/settings/savedSecretTypes';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -1082,6 +1083,7 @@ export async function createSavedSecretResource(params: Readonly<{
     groupGrants: readonly string[];
     /** The person's explicit consent for their Home to read and use this value (see the preparation owner). */
     hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
+    termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     signal?: AbortSignal;
     onApprovalSucceeded?: (result: Extract<SavedSecretCreationResult, Readonly<{ ok: true }>>) => void | Promise<void>;
@@ -1130,7 +1132,7 @@ export async function createSavedSecretResource(params: Readonly<{
                 const outcome = await (params.executeAdmittedMutation ?? runTeamAction)({
                     scope: params.scope,
                     actionId: 'secrets.shared.create',
-                    input: prepared.input,
+                    input: { ...prepared.input, ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}) },
                     parse: (value) => SharedSavedSecretMutationOutputV1Schema.parse(value),
                     signal: params.signal,
                     onApprovalSucceeded: finishApproved,

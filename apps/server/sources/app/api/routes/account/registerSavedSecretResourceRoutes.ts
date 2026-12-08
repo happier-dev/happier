@@ -83,7 +83,7 @@ function savedSecretResourceErrorHttpStatus(
     error: SavedSecretResourceServiceError,
     missingResourceStatus: 400 | 404,
 ): 400 | 403 | 404 | 409 {
-    if (error === "forbidden" || error === "recipient_mode_unsupported"
+    if (error === "forbidden" || error === "recipient_mode_unsupported" || error === 'terms_acceptance_required'
         || error === 'team_authentication_required' || error === 'team_authentication_unavailable') return 403;
     if (error === "resource_not_found") return missingResourceStatus;
     if (error === "resource_changed" || error === "recipient_changed"
@@ -278,6 +278,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             kind: body.kind,
             encryptionMode: body.encryptionMode,
             storedContent: body.storedContent,
+            termsAcceptance: body.termsAcceptance,
             accountGrants: body.accountGrants,
             teamGrants: body.teamGrants,
             groupGrants: body.groupGrants,
@@ -313,7 +314,8 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         if (additionalResources.some(resource => resource === null)) return reply.code(400).send({ error: "invalid_resource" });
         let result;
         try {
-            result = await inTx((tx) => promoteSavedSecretResourceInTx(tx, {
+            result = await inTx(async (tx) => {
+                const promoted = await promoteSavedSecretResourceInTx(tx, {
                 accountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 resourceId: body.resourceId,
@@ -321,6 +323,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                 kind: body.kind,
                 encryptionMode: body.encryptionMode,
                 storedContent: body.storedContent,
+                termsAcceptance: body.termsAcceptance,
                 accountGrants: body.accountGrants,
                 teamGrants: body.teamGrants,
                 groupGrants: body.groupGrants,
@@ -336,7 +339,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                 additionalSavedSecretResources: additionalResources.filter((resource): resource is NonNullable<typeof resource> => resource !== null),
                 personalSecretPromotions: body.personalSecretPromotions,
                 opaquePresetRewrites: body.opaquePresetRewrites,
-            }), { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
+                });
+                return promoted;
+            }, { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" });
         } catch (error) {
             if (await readUserKvMutationConflict(error)) {
                 return reply.code(savedSecretResourceErrorHttpStatus('references_conflict', 400)).send({ error: 'references_conflict' });
@@ -383,6 +388,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             displayName: body.displayName,
             kind: body.kind,
             storedContent: body.storedContent,
+            termsAcceptance: body.termsAcceptance,
             ...(body.toMode ? { toMode: body.toMode } : {}),
             keyEnvelopes,
         }), {

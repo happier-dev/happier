@@ -8,6 +8,8 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { describeSavedSecretResourceContentV1, SavedSecretResourceStoredContentV1Schema, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
@@ -666,6 +668,7 @@ async function upsertSavedSecretResourceKeyEnvelopesInTx(
 const SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT = RESOURCE_RECIPIENT_ACCOUNT_SELECT;
 
 export type SavedSecretResourceServiceError =
+    | "terms_acceptance_required"
     | "invalid_resource"
     | "resource_not_found"
     | "forbidden"
@@ -1611,6 +1614,8 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
 
 export type CreateSavedSecretResourceInput = Readonly<{
     accountId: string;
+    termsAcceptance?: HostedTermsAcceptance;
+    env?: NodeJS.ProcessEnv;
     authentication?: TeamOperationAuthenticationContext;
     resourceId: string;
     displayName: string;
@@ -1622,6 +1627,35 @@ export type CreateSavedSecretResourceInput = Readonly<{
     groupGrants?: readonly string[];
     keyEnvelopes?: readonly SavedSecretRecipientEnvelopeInput[];
 }>;
+
+function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
+    return content.t === 'plain' && (content.v.v === 1 || content.v.v === 3)
+        ? content.v.hostedWorkerConsents ?? [] : [];
+}
+
+async function acceptNewHostedWorkerConsentsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    storedContent: SavedSecretResourceStoredContentV1;
+    termsAcceptance?: HostedTermsAcceptance;
+    env?: NodeJS.ProcessEnv;
+}>, previous?: SavedSecretResourceStoredContentV1): Promise<boolean> {
+    const before = previous ? hostedWorkerConsents(previous) : [];
+    const added = hostedWorkerConsents(input.storedContent).filter(next => !before.some(current =>
+        current.service === next.service && current.purpose === next.purpose));
+    if (added.length === 0) return true;
+    const contexts = new Set(added.map((consent): HostedTermsOptInContext =>
+        consent.purpose === 'api_deploy' ? 'provider_key_attachment' : 'hosted_secret_delegation'));
+    try {
+        for (const context of contexts) {
+            await acceptHostedTermsOptInInTx(tx, { accountId: input.accountId, context,
+                acceptance: input.termsAcceptance, env: input.env ?? process.env });
+        }
+        return true;
+    } catch (error) {
+        if (error instanceof HostedTermsOptInRequiredError) return false;
+        throw error;
+    }
+}
 
 /** Creates one owner-controlled resource and its explicit grant tuples. */
 export async function createSavedSecretResourceInTx(
@@ -1721,6 +1755,7 @@ async function writeSavedSecretResourceInTx(
                 && !grant.purpose.startsWith('growth_')))
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
+    if (!await acceptNewHostedWorkerConsentsInTx(tx, input)) return { ok: false, error: 'terms_acceptance_required' };
     const envelopeRecipients = [...new Set(
         requestedEnvelopes.map((envelope) => envelope.recipientAccountId),
     )];
@@ -1979,6 +2014,8 @@ export async function repairSavedSecretResourceKeyEnvelopesInTx(
 
 export type UpdateSavedSecretResourceInput = Readonly<{
     accountId: string;
+    termsAcceptance?: HostedTermsAcceptance;
+    env?: NodeJS.ProcessEnv;
     authentication?: TeamOperationAuthenticationContext;
     resourceId: string;
     expectedRevision: number;
@@ -2063,7 +2100,7 @@ export async function updateSavedSecretResourceInTx(
         () => listAuthorizedAccountIdsForResourceInTx(tx, input.resourceId), 'serializing');
     const resource = await tx.savedSecretResource.findUnique({
         where: { id: input.resourceId },
-        select: { ownerAccountId: true, encryptionMode: true, revision: true },
+        select: { ownerAccountId: true, encryptionMode: true, revision: true, storedContent: true },
     });
     if (!resource) return { ok: false, error: "resource_not_found" };
     if (resource.ownerAccountId !== input.accountId) return { ok: false, error: await refuseSavedSecretNonOwnerInTx(tx, input) };
@@ -2154,6 +2191,8 @@ export async function updateSavedSecretResourceInTx(
     if (!transition) {
         const backupRefusal = await readSavedSecretBackupReplacementRefusalInTx(tx, input);
         if (backupRefusal) return backupRefusal;
+        if (!await acceptNewHostedWorkerConsentsInTx(tx, input,
+            readStoredContent(input.resourceId, resource.storedContent))) return { ok: false, error: 'terms_acceptance_required' };
     }
     const updated = await tx.savedSecretResource.updateMany({
         where: { id: input.resourceId, ownerAccountId: input.accountId, revision: input.expectedRevision },
@@ -2658,7 +2697,8 @@ async function mutateSavedSecretCatalogsInTx(tx: Tx, input: Readonly<{
 
 function savedSecretPromotionResources(input: PromoteSavedSecretResourceInput): readonly CreateSavedSecretResourceInput[] {
     return [input, ...(input.additionalSavedSecretResources ?? []).map(resource => ({ ...resource,
-        accountId: input.accountId, authentication: input.authentication }))];
+        accountId: input.accountId, authentication: input.authentication,
+        termsAcceptance: input.termsAcceptance, env: input.env }))];
 }
 
 async function validateNotificationPromotionReferencesInTx(tx: Tx, input: PromoteSavedSecretResourceInput,

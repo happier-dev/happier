@@ -25013,6 +25013,11 @@ export type ActionDtoShape_7d0a7c64f7895885 = [
         fallback: 'compact' | 'regular' | 'tall';
     }
 ][0];
+export type ActionDtoShape_7d12e446c5887aff = [
+    undefined | {
+        version: '2026-12-06';
+    }
+][0];
 export type ActionDtoShape_7d158610604b00ea = [
     {
         kind: 'apiKey';
@@ -28256,6 +28261,9 @@ export type ActionDtoShape_8cd57edc7896dbe8 = [
 ][0];
 export type ActionDtoShape_8cd940cba536a85a = [
     null | ActionDtoShape_66eaf73e896883f7
+][0];
+export type ActionDtoShape_8ce22d1d6d03c0b6 = [
+    undefined | ActionDtoShape_aa2ff5d46bf4338d[]
 ][0];
 export type ActionDtoShape_8ce840a2c47f0d32 = [
     {
@@ -33936,6 +33944,20 @@ export type ActionDtoShape_aa2cf5cc825d45c6 = [
         groupId: string;
     } & {
         clientId?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_aa2ff5d46bf4338d = [
+    {
+        resourceId: string;
+        displayName: string;
+        kind: 'apiKey' | 'other' | 'password' | 'token';
+        encryptionMode: 'e2ee' | 'plain';
+        storedContent: ActionDtoShape_80e8d97b1e030891;
+        accountGrants?: string[] | undefined;
+        teamGrants?: string[] | undefined;
+        groupGrants?: string[] | undefined;
+        keyEnvelopes?: ActionDtoShape_1587c298f8c4d44c;
+        termsAcceptance?: ActionDtoShape_7d12e446c5887aff;
     }
 ][0];
 export type ActionDtoShape_aa3aebcbf586fdff = [
@@ -44550,19 +44572,6 @@ export type ActionDtoShape_e00a70afddb3e61b = [
         failureCause?: ActionFailureCauseV1 | undefined;
     }
 ][0];
-export type ActionDtoShape_e00d1418165e04f3 = [
-    {
-        resourceId: string;
-        displayName: string;
-        kind: 'apiKey' | 'other' | 'password' | 'token';
-        encryptionMode: 'e2ee' | 'plain';
-        storedContent: ActionDtoShape_80e8d97b1e030891;
-        accountGrants?: string[] | undefined;
-        teamGrants?: string[] | undefined;
-        groupGrants?: string[] | undefined;
-        keyEnvelopes?: ActionDtoShape_1587c298f8c4d44c;
-    }
-][0];
 export type ActionDtoShape_e0261a58c4b8d1a5 = [
     {
         sessionId: string;
@@ -46894,9 +46903,6 @@ export type ActionDtoShape_ec34082c772c1175 = [
 ][0];
 export type ActionDtoShape_ec3d938d82ac1079 = [
     string | undefined | ActionDtoShape_21b91e05628a1ee4
-][0];
-export type ActionDtoShape_ec50fdd894f79902 = [
-    undefined | ActionDtoShape_e00d1418165e04f3[]
 ][0];
 export type ActionDtoShape_ec69d2162905bfbd = [
     WorkflowSelectionEdit<'set_default', ActionDtoShape_dae657725bbd3fb8, object, true> | WorkflowSelectionEdit<'set_step_setting', ActionDtoShape_dae657725bbd3fb8, {

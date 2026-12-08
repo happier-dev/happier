@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
+import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
 
 import { AccountSettingsStoredContentEnvelopeSchema } from './accountSettingsStoredContentEnvelope.js';
 import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Schema, SavedSecretResourceRecipientEnvelopeV1Schema,
@@ -360,6 +361,7 @@ export const SharedSavedSecretCreateInputV1Schema = lazyZodSchema(() => z.strict
   teamGrants: z.optional(z.array(GrantIdSchema)),
   groupGrants: z.optional(z.array(GrantIdSchema)),
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 
 export type SharedSavedSecretCreateInputV1 = z.infer<typeof SharedSavedSecretCreateInputV1Schema>;
@@ -521,6 +523,7 @@ export const SharedSavedSecretUpdateInputV1Schema = lazyZodSchema(() => z.strict
   toMode: z.optional(z.enum(['plain', 'e2ee'])),
   /** Owner and current-recipient envelopes for a Plain to E2EE conversion. */
   keyEnvelopes: z.optional(z.array(SavedSecretResourceRecipientEnvelopeInputV1Schema)),
+  termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 
 export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -570,6 +573,7 @@ export const SavedSecretResourceActionErrorCodeV1Schema = lazyZodSchema(() => z.
   'recipient_mode_unsupported', 'settings_conflict', 'settings_invalid', 'internal',
   'references_conflict', 'references_invalid', 'resource_in_use', 'account_mode_mismatch',
   'team_authentication_required', 'team_authentication_unavailable',
+  'terms_acceptance_required',
 ]));
 export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.union([SavedSecretBackupRekeyRequiredV1Schema, z.strictObject({
   error: SavedSecretResourceActionErrorCodeV1Schema,

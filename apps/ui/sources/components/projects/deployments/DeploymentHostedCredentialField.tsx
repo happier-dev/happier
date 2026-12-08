@@ -2,6 +2,7 @@ import * as React from 'react';
 import { HomeTokenInformation, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { HostedWorkerSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 import { readHomeName, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -15,7 +16,8 @@ import { readHostedWorkerSecretChoices, type HostedWorkerSecretChoice } from '@/
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 
 import type { DeploymentHostedCredentialPin } from './platformTargetLink';
 
@@ -84,9 +86,15 @@ export function DeploymentHostedCredentialField(props: Readonly<{
     let failure: string | null = null;
     let saved: DeploymentHostedCredentialPin | null = null;
     try {
-      const result = await createSavedSecretResource({ scope: lifetime.scope,
+      const create = (termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION }) => createSavedSecretResource({ scope: lifetime.scope,
         name: t('projects.deployments.platformLink.homeTokenName', { platform: props.platform }), kind: 'token', value: secret,
-        accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: [HOME_DEPLOY_TOKEN_CONSENT] });
+        accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: [HOME_DEPLOY_TOKEN_CONSENT],
+        ...(termsAcceptance ? { termsAcceptance } : {}) });
+      let result = await create();
+      if (!result.ok && ('failure' in result ? result.failure?.code : result.reason) === 'terms_acceptance_required') {
+        const accepted = await requestHostedTermsAcceptance(undefined, tLoose('settingsAccount.nativePassword.cloudHostedSecretTermsConsent'));
+        if (accepted && shouldContinue() && lifetime.isCurrent()) result = await create({ version: HAPPIER_CLOUD_TERMS_VERSION });
+      }
       const ref = result.ok ? parseSavedSecretRefV1(result.resourceRef) : null;
       if (result.ok && ref?.kind === 'shared_resource') saved = { resourceId: ref.resourceId, resourceRevision: result.revision };
       else failure = result.ok ? 'invalid_action_output' : ('failure' in result ? result.failure?.code : undefined) ?? result.reason;
