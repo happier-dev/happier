@@ -179,7 +179,8 @@ describe('Usage settings UI Action admission', () => {
         raw.actionsSettingsV1 = { v: 1, actions: { 'usage.coach.dismiss': admission === 'disabled'
             ? { enabled: false } : { approvalRequiredSurfaces: ['ui'] } } };
         storage.getState().applySettings(settingsParse(raw), ++version);
-        const slice = { key, requestedQuery: query, shownQuery: query, pending: false, sources: [], coach };
+        const { slice: { accounting, sources } } = priceSlice();
+        const slice = { key, requestedQuery: query, shownQuery: query, pending: false, sources, accounting, coach };
         const identity = { query, authority: { serverId, accountId: 'usage-account' } };
         const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
             freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };

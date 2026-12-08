@@ -3194,14 +3194,16 @@ describe('usage query captured Resource adapter', () => {
       return undefined;
     });
     const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, session: 'affected',
-      includeQuotaHistory: false, includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
+      includeQuota: false, includeQuotaHistory: false,
+      includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
     const store = getUsageQueryResourceStore(captured);
     const entry = (query: ReturnType<typeof normalizeUsageQuery>) => store.getEntry({ hostRead: 'usage.query',
       input: projectNativeJsonValueForTransport({ queries: [query] }) });
     const relevant = entry(query);
     const unrelated = entry(normalizeUsageQuery({ ...query, session: 'unrelated' }));
     const earlier = entry(normalizeUsageQuery({ ...query, period: { startMs: 0, endMs: 100 } }));
-    const quotaOnly = entry(normalizeUsageQuery({ ...query, includeAccounting: false }));
+    const accountQuota = normalizeUsageQuery({ ...query, session: null, includeAccounting: false, includeQuota: true });
+    const quotaOnly = entry(accountQuota);
     const entries = [relevant, unrelated, earlier, quotaOnly];
     const releases = entries.map(row => row.subscribe(() => {}, true));
     const reads = () => home!.requests.filter(row => row.path === '/v2/usage/query').length;
@@ -3236,8 +3238,7 @@ describe('usage query captured Resource adapter', () => {
       releases[1]!();
       releases[1] = unrelated.subscribe(() => {}, true);
       await settled();
-      await readUiUsageQueryBatch(captured, { queries: [normalizeUsageQuery({ ...query, session: 'unrelated' }),
-        normalizeUsageQuery({ ...query, includeAccounting: false })] });
+      await readUiUsageQueryBatch(captured, { queries: [normalizeUsageQuery({ ...query, session: 'unrelated' }), accountQuota] });
       expect.soft(reads() - beforeReopen, 'Unaffected reopen/rebatch reuses its admitted accounting').toBe(0);
       expect.soft(home!.requests.slice(beforeReopenRequests)
         .map(row => row.path), 'Unaffected reopen/rebatch issues no HTTP').toEqual([]);
