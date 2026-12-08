@@ -31,6 +31,7 @@ export const SessionManagedPlacementV1Schema = lazyZodSchema(() => z.strictObjec
 export const SessionInPlaceWorkspaceSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('in_place'),
   workspace: ManagedWorkspaceAddressV2Schema,
+  agent: z.optional(z.enum(['workspace', 'controller'])),
 }));
 
 /** The saved selection retains the owning Machine's qualified configured entry. */

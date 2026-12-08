@@ -27,6 +27,7 @@ import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionPartici
 import { SessionAuthoringSelectionFieldsV1 } from '../authoring/selectionFieldsV1.js';
 import { ManagedWorkspaceAddressV2Schema, WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
+import { SessionInPlaceWorkspaceSelectionV1Schema } from './sessionPlacementSelectionV1.js';
 import { SessionProjectFilesSourceV1Schema } from './sessionProjectFilesSourceV1.js';
 import { WorkspaceManifestSchema } from '../../workspaces/manifestSchema.js';
 import { WorkspaceContentPolicyV1Schema } from '../control/handoff/workspaceSyncSchemas.js';
@@ -133,7 +134,9 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   promptStack: z.optional(SessionPromptStackV1Schema),
   managedCreation: z.optional(SessionManagedCreationV1Schema),
   /** Accepted guest checkout for a Session that runs in place. */
-  inPlaceWorkspace: z.optional(ManagedWorkspaceAddressV2Schema),
+  inPlaceWorkspace: z.optional(z.extend(ManagedWorkspaceAddressV2Schema, {
+    agent: SessionInPlaceWorkspaceSelectionV1Schema.shape.agent,
+  })),
   projectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
   projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
   projectFilesOrigin: z.optional(SessionProjectFilesOriginV1Schema),
@@ -241,11 +244,13 @@ export function sessionCreationCorrespondenceMatchesV1(
 function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
   const { externalActionRequestDigest: _birthEvidence, recipe: birthRecipe, ...identity } = value;
   const { branchName: _observedBranch, ...checkout } = birthRecipe.checkout ?? {};
-  const { projectFilesOrigin: _materializedOrigin, ...recipe } = birthRecipe;
+  const { projectFilesOrigin: _materializedOrigin, inPlaceWorkspace, ...recipe } = birthRecipe;
+  const { agent, ...workspace } = inPlaceWorkspace ?? {};
   return {
     ...identity,
     recipe: {
       ...recipe,
+      ...(inPlaceWorkspace ? { inPlaceWorkspace: { ...workspace, agent: agent ?? 'workspace' } } : {}),
       checkout: birthRecipe.checkout ? checkout : null,
       ...normalizeSessionCreationSelectionIdentityV1(birthRecipe),
     },

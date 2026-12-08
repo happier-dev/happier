@@ -15,6 +15,12 @@ describe('Session Project files placement transport', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionPlacement };
     const parsed = SessionSpawnNewInputV2Schema.parse(input);
     expect(parsed.sessionPlacement).toEqual(sessionPlacement);
+    for (const agent of ['workspace', 'controller']) {
+      const explicitPlacement = { ...sessionPlacement, agent };
+      expect(SessionSpawnNewInputV2Schema.parse({ ...input, sessionPlacement: explicitPlacement }).sessionPlacement)
+        .toEqual(explicitPlacement);
+    }
+    expect(SessionPlacementSelectionV1Schema.safeParse({ ...sessionPlacement, agent: 'elsewhere' }).success).toBe(false);
     expect(sessionProjectFilesOpenChildrenV1({ ...parsed, projectFiles: { kind: 'git_clone' } })).toEqual([]);
     expect(SessionSpawnNewInputV2Schema.safeParse({ ...input, executionTarget: { ...input.executionTarget, machineId: 'other' } }).success).toBe(false);
     expect(SessionSpawnNewInputV2Schema.safeParse({ ...input,

@@ -64,6 +64,18 @@ const retainedCorrespondence = {
 } as const;
 
 describe('SessionCreationCorrespondenceV1', () => {
+  it('retains the in-place Agent location in stored and authored recipes', () => {
+    const workspace = { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'project-checkout',
+      managedId: 'guest', controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/workspace/project' };
+    const implicit = { ...correspondence, recipe: { ...correspondence.recipe, inPlaceWorkspace: workspace } };
+    expect(SessionCreationCorrespondenceV1ReadSchema.parse(implicit)).toEqual(implicit);
+    for (const agent of ['workspace', 'controller']) {
+      const explicit = { ...implicit, recipe: { ...implicit.recipe, inPlaceWorkspace: { ...workspace, agent } } };
+      expect(SessionCreationCorrespondenceV1Schema.parse(explicit)).toEqual(explicit);
+      expect(SessionCreationCorrespondenceV1ReadSchema.parse(explicit)).toEqual(explicit);
+      expect(sessionCreationCorrespondenceMatchesV1(implicit, explicit)).toBe(agent === 'workspace');
+    }
+  });
   it('compares the authored source while retaining derived copy endpoints without changing retry intent', () => {
     const projectFilesSource = { target: { serverId: 'home', machineId: 'source-machine' }, directory: '/chosen/project' };
     const intended = { ...correspondence, recipe: { ...correspondence.recipe, projectFilesSource } };
