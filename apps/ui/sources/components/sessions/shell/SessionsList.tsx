@@ -114,11 +114,9 @@ import { SessionListHeaderControls } from './SessionListHeaderControls';
 import { useSessionListSearchTextByKey } from './useSessionListSearchTextByKey';
 import { useSessionListMemorySearchAugmentation } from './search/useSessionListMemorySearchAugmentation';
 import { useSessionListHeaderFilterRetention } from './search/useSessionListHeaderFilterRetention';
+import { SessionListSearchBar, type SessionListSearchOrigin } from './search/SessionListSearchBar';
+import { useSessionListSearchInset } from './search/useSessionListSearchInset';
 import { isSessionListPrimaryHeaderKind } from './sessionListPrimaryHeader';
-import {
-    getSessionListHeaderControlsAnchorKey,
-    hasActiveSessionListHeaderFilters,
-} from './sessionListFilters';
 import { useSessionListScrollRetention } from './scroll/useSessionListScrollRetention';
 import { buildSessionListRetentionKey } from './scroll/sessionListRetentionKey';
 import {
@@ -452,11 +450,18 @@ function resolveSessionTreeRowId(sessionKey: string | null): string | null {
 }
 
 const SessionsListHeader = React.memo(function SessionsListHeader(props: Readonly<{
+    /** Height reserved under the pinned search bar; it leads every header item so none starts under the bar. */
+    topInsetPx: number;
+    /** While a query narrows the list, results start right under the field; the reminder returns with the full list. */
+    searching: boolean;
     children?: React.ReactNode;
 }>) {
     return (
         <View>
-            <RecoveryKeyReminderBanner />
+            {props.topInsetPx > 0 ? (
+                <View testID="session-list-search-inset" style={{ height: props.topInsetPx }} />
+            ) : null}
+            {props.searching ? null : <RecoveryKeyReminderBanner />}
             {props.children}
         </View>
     );
@@ -518,7 +523,10 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         selectedHeaderTags,
         setSelectedHeaderTags,
     } = useSessionListHeaderFilterRetention(retentionKey);
-    const [activeSearchHeaderControlsAnchorKey, setActiveSearchHeaderControlsAnchorKey] = React.useState<string | null>(null);
+    // Explicitly opened by the reader; a retained query also shows the search bar, without focusing it.
+    const [searchOpened, setSearchOpened] = React.useState(false);
+    const [searchOrigin, setSearchOrigin] = React.useState<SessionListSearchOrigin>(null);
+    const searchVisible = searchOpened || searchQuery.trim().length > 0;
     const [refreshingSessions, setRefreshingSessions] = React.useState(false);
     const refreshingSessionsRef = React.useRef(false);
     const getSessionListMemoryCandidateKeys = React.useCallback(
@@ -546,11 +554,24 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         selectedTags: selectedHeaderTags,
         searchableTextBySessionKey,
         memoryMatchedSessionKeys: activeMemoryMatchedSessionKeys,
-        controlsAnchorKey: activeSearchHeaderControlsAnchorKey,
-    }), [activeMemoryMatchedSessionKeys, activeSearchHeaderControlsAnchorKey, searchQuery, searchableTextBySessionKey, selectedHeaderTags]);
+    }), [activeMemoryMatchedSessionKeys, searchQuery, searchableTextBySessionKey, selectedHeaderTags]);
 
-    const handleHeaderSearchOpenChange = React.useCallback((anchorKey: string, open: boolean) => {
-        setActiveSearchHeaderControlsAnchorKey((current) => open ? anchorKey : current === anchorKey ? null : current);
+    const closeSearch = React.useCallback(() => {
+        setSearchQuery('');
+        setSearchOpened(false);
+        setSearchOrigin(null);
+    }, [setSearchQuery]);
+    const handleSearchOpenChange = React.useCallback((open: boolean, origin?: SessionListSearchOrigin) => {
+        if (!open) {
+            closeSearch();
+            return;
+        }
+        setSearchOrigin(origin ?? null);
+        setSearchOpened(true);
+    }, [closeSearch]);
+    const handleSearchFocus = React.useCallback(() => {
+        // Focused, the field stays open until dismissed, even when its text is cleared.
+        setSearchOpened(true);
     }, []);
 
     const stopScrollEventPropagationOnWeb = React.useCallback((event: any) => {
@@ -801,6 +822,21 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         liveViewItems: listItems as ReadonlyArray<SessionListViewItem>,
     });
     const renderedListItems = frozenListProjection.viewItems;
+    const searchResultsSignature = React.useMemo(() => {
+        if (!searchVisible) return '';
+        let signature = '';
+        for (const item of renderedListItems) {
+            if (item.type === 'session') signature += `${item.serverId ?? ''}:${item.session.id}\n`;
+        }
+        return signature;
+    }, [renderedListItems, searchVisible]);
+    const searchInset = useSessionListSearchInset({
+        visible: searchVisible,
+        query: searchQuery,
+        resultsSignature: searchResultsSignature,
+        readOffsetY: scrollRetention.readOffsetY,
+        scrollToOffset: scrollToRetainedOffset,
+    });
     const rowStoreScopesRaw = React.useMemo(() => renderedListItems
         .filter((item): item is SessionListSessionItem => item.type === 'session')
         .map((item) => ({
@@ -1792,23 +1828,6 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         return `session:${index}`;
     }, []);
 
-    const headerControlsAnchorKey = React.useMemo(() => {
-        if (activeSearchHeaderControlsAnchorKey === null && !hasActiveSessionListHeaderFilters(headerFilters)) return null;
-        let fallback: string | null = null;
-        for (const item of listItems) {
-            if (item.type !== 'header' || !isSessionListPrimaryHeaderKind(item.headerKind)) continue;
-            const key = getSessionListHeaderControlsAnchorKey(item);
-            fallback ??= key;
-            if (key === activeSearchHeaderControlsAnchorKey) return key;
-        }
-        return fallback;
-    }, [activeSearchHeaderControlsAnchorKey, headerFilters, listItems]);
-    React.useEffect(() => {
-        if (activeSearchHeaderControlsAnchorKey !== null && activeSearchHeaderControlsAnchorKey !== headerControlsAnchorKey) {
-            setActiveSearchHeaderControlsAnchorKey(headerControlsAnchorKey);
-        }
-    }, [activeSearchHeaderControlsAnchorKey, headerControlsAnchorKey]);
-
     const collapsedKeys = collapsedGroupKeysV1 ?? EMPTY_COLLAPSED_GROUP_KEYS;
     const searchTrailingAccessory = React.useMemo(() => (
         memorySearch.isSearchingMemory ? (
@@ -1821,7 +1840,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
             />
         ) : null
     ), [memorySearch.isSearchingMemory, theme.colors.text.secondary]);
-    const renderHeaderControls = React.useCallback((anchorKey: string) => {
+    const renderHeaderControls = React.useCallback(() => {
         const menu = (
             <SessionListViewMenuButton
                 folderViewMode={sessionFolderViewMode}
@@ -1839,23 +1858,17 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
             <SessionListHeaderControls
                 allKnownTags={sessionTagsEnabled === true ? allKnownTags : EMPTY_SESSION_KEYS}
                 selectedTags={selectedHeaderTags}
-                searchQuery={searchQuery}
-                searchOpen={activeSearchHeaderControlsAnchorKey !== null && headerControlsAnchorKey === anchorKey}
+                searchOpen={searchVisible}
                 onSelectedTagsChange={setSelectedHeaderTags}
-                onSearchQueryChange={setSearchQuery}
-                onSearchOpenChange={(open) => handleHeaderSearchOpenChange(anchorKey, open)}
-                searchTrailingAccessory={searchTrailingAccessory}
+                onSearchOpenChange={handleSearchOpenChange}
                 viewMenu={menu}
             />
         );
     }, [
         allKnownTags,
-        headerControlsAnchorKey,
-        activeSearchHeaderControlsAnchorKey,
-        handleHeaderSearchOpenChange,
+        handleSearchOpenChange,
+        searchVisible,
         selectedHeaderTags,
-        searchQuery,
-        searchTrailingAccessory,
         sessionTagsEnabled,
         folderActionsEnabled,
         hideInactiveSessions,
@@ -1866,7 +1879,6 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         setSessionListFolderSortModeV1,
         setHideInactiveSessions,
         setSessionFolderViewModeV1,
-        setActiveSearchHeaderControlsAnchorKey,
     ]);
     const renderHeaderItem = React.useCallback((item: Extract<SessionListViewItem, { type: 'header' }>, index: number) => {
         const headerTestId = item.headerKind === 'project'
@@ -1964,9 +1976,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
             item.headerKind === 'server'
                 ? t('sessionsList.serverHeader', { server: item.title })
                 : item.title;
-        const controlsAnchorKey = getSessionListHeaderControlsAnchorKey(item);
-        const shouldRenderHeaderControls = isSessionListPrimaryHeaderKind(item.headerKind)
-            && (headerControlsAnchorKey === null || controlsAnchorKey === headerControlsAnchorKey);
+        const shouldRenderHeaderControls = isSessionListPrimaryHeaderKind(item.headerKind);
 
         return (
             <SessionListHeaderFrame
@@ -1980,7 +1990,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                     collapsed={isCollapsed}
                     onPress={() => handleToggleCollapse(collapseKey)}
                     headerTestId={headerTestId}
-                    rightElement={shouldRenderHeaderControls ? renderHeaderControls(controlsAnchorKey) : null}
+                    rightElement={shouldRenderHeaderControls ? renderHeaderControls() : null}
                 />
             </SessionListHeaderFrame>
         );
@@ -2002,7 +2012,6 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         handleResetWorkspaceName,
         setWorkspaceColor,
         handleToggleCollapse,
-        headerControlsAnchorKey,
         hasMultipleMachines,
         getRowMoveActionHandlers,
         registerTreeRowBounds,
@@ -2044,11 +2053,8 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
     );
     const selectedHeaderTagsSignature = buildStringListSignature(selectedHeaderTags);
     const virtualizedRowExtraData = React.useMemo(() => ({
-        headerControlsAnchorKey,
-        activeSearchHeaderControlsAnchorKey,
-        headerSearchQuery: searchQuery,
+        headerSearchOpen: searchVisible,
         headerSelectedTagsSignature: selectedHeaderTagsSignature,
-        headerSearchLoading: memorySearch.isSearchingMemory,
         // Stable renderItem refs do not update mounted engine cells. Viewport membership
         // must reach the row boundary before its local store subscription can activate.
         rowStoreSubscriptionKeys,
@@ -2088,11 +2094,8 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
         workspaceLabelsSignature,
         workspaceMachineSubtitlesEnabled,
     }), [
-        headerControlsAnchorKey,
-        activeSearchHeaderControlsAnchorKey,
-        searchQuery,
+        searchVisible,
         selectedHeaderTagsSignature,
-        memorySearch.isSearchingMemory,
         rowStoreSubscriptionKeys,
         selection.activeServerId,
         allKnownTagsSignature,
@@ -2237,8 +2240,8 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
     }, []);
 
     const renderVirtualizedHeader = React.useCallback(() => (
-        <SessionsListHeader>
-            <NewSessionDraftsSection density={rowPresentationSettings.density} />
+        <SessionsListHeader topInsetPx={searchInset.insetPx} searching={searchQuery.trim().length > 0}>
+            <NewSessionDraftsSection density={rowPresentationSettings.density} searchQuery={searchQuery} />
             <SessionFolderScopeBreadcrumb
                 breadcrumbs={folderBreadcrumbs}
                 onClear={handleClearSessionFolderFocus}
@@ -2246,7 +2249,7 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                 rootTitle={folderBreadcrumbRootTitle}
             />
         </SessionsListHeader>
-    ), [folderBreadcrumbRootTitle, folderBreadcrumbs, handleClearSessionFolderFocus, handleSelectSessionFolderBreadcrumb, rowPresentationSettings.density]);
+    ), [folderBreadcrumbRootTitle, folderBreadcrumbs, handleClearSessionFolderFocus, handleSelectSessionFolderBreadcrumb, rowPresentationSettings.density, searchInset.insetPx, searchQuery]);
 
     const renderVirtualizedFooter = React.useCallback(() => {
         return (
@@ -2270,16 +2273,18 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                 enabled={surfaceOwnership.dataActive}
                 refreshing={surfaceOwnership.dataActive && refreshingSessions}
                 onRefresh={surfaceOwnership.dataActive ? handleRefreshSessions : undefined}
+                // The pinned search bar covers the top of the list; draw the spinner below it.
+                progressViewOffset={searchInset.insetPx}
             />
         );
-    }, [handleRefreshSessions, refreshingSessions, surfaceOwnership.dataActive]);
+    }, [handleRefreshSessions, refreshingSessions, searchInset.insetPx, surfaceOwnership.dataActive]);
 
     const contentContainerStyle = React.useMemo(() => ({
         paddingBottom: safeArea.bottom + 128,
         maxWidth: layout.maxWidth,
     }), [safeArea.bottom]);
 
-    // Keep one list type while filtering: changing engines here remounts the focused header.
+    // Keep one list type while filtering: changing engines here remounts every mounted row.
     const virtualizedListContent = (
         <SessionListVirtualizedList
             ref={virtualizedListRef as never}
@@ -2350,6 +2355,18 @@ export const SessionsListContent = React.memo(function SessionsListContent(props
                     <SyncPerformanceReactProfiler id="sessions.list.virtualized">
                         {virtualizedListContent}
                     </SyncPerformanceReactProfiler>
+                    {searchVisible ? (
+                        <SessionListSearchBar
+                            query={searchQuery}
+                            autoFocus={searchOpened}
+                            trailingAccessory={searchTrailingAccessory}
+                            onQueryChange={setSearchQuery}
+                            onFocus={handleSearchFocus}
+                            onClose={closeSearch}
+                            onLayout={searchInset.handleBarLayout}
+                            origin={searchOrigin}
+                        />
+                    ) : null}
                     {/*
                      * The single list-level drop indicator. It is a viewport-level,
                      * non-interactive sibling of the scroll container: its geometry

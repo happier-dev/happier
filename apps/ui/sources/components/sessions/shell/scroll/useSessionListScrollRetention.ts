@@ -185,8 +185,12 @@ export function useSessionListScrollRetention(params: Readonly<{
         evaluatePresentation(visibleViewportHeightRef.current);
     }, [evaluatePresentation]);
 
+    /** The reader's last recorded offset on this surface. */
+    const readOffsetY = React.useCallback(() => retentionEntry.lastVisibleOffsetY, [retentionEntry]);
+
     return React.useMemo(() => ({
         handleLayout,
         handleScroll,
-    }), [handleLayout, handleScroll]);
+        readOffsetY,
+    }), [handleLayout, handleScroll, readOffsetY]);
 }

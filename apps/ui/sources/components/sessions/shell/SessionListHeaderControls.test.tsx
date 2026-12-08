@@ -27,141 +27,82 @@ afterEach(() => {
 });
 
 describe('SessionListHeaderControls', () => {
-    it('keeps typed search text visible while the parent search prop catches up', async () => {
+    it('toggles search from the header trigger', async () => {
         const { SessionListHeaderControls } = await import('./SessionListHeaderControls');
-        const onSearchQueryChange = vi.fn();
-        const screen = await renderScreen(
-            <SessionListHeaderControls
-                allKnownTags={[]}
-                selectedTags={[]}
-                searchQuery=""
-                searchOpen={true}
-                onSelectedTagsChange={vi.fn()}
-                onSearchOpenChange={vi.fn()}
-                onSearchQueryChange={onSearchQueryChange}
-                searchTrailingAccessory={null}
-                viewMenu={null}
-            />,
-        );
-
-        await act(async () => {
-            invokeTestInstanceHandler(
-                screen.findByTestId('session-list-search-input'),
-                'onChangeText',
-                'sta',
-            );
-        });
-
-        expect(onSearchQueryChange).toHaveBeenCalledWith('sta');
-        expect(screen.findByTestId('session-list-search-input')?.props.value).toBe('sta');
-    });
-
-    it('shows a clear button for a non-empty search when the trailing accessory is idle', async () => {
-        const { SessionListHeaderControls } = await import('./SessionListHeaderControls');
-        const onSearchQueryChange = vi.fn();
-        const screen = await renderScreen(
-            <SessionListHeaderControls
-                allKnownTags={[]}
-                selectedTags={[]}
-                searchQuery="memory"
-                searchOpen={true}
-                onSelectedTagsChange={vi.fn()}
-                onSearchOpenChange={vi.fn()}
-                onSearchQueryChange={onSearchQueryChange}
-                searchTrailingAccessory={null}
-                viewMenu={null}
-            />,
-        );
-
-        expect(screen.findByTestId('session-list-search-clear')).toBeTruthy();
-
-        await act(async () => {
-            invokeTestInstanceHandler(
-                screen.findByTestId('session-list-search-clear'),
-                'onPress',
-                { stopPropagation: vi.fn() },
-            );
-        });
-
-        expect(onSearchQueryChange).toHaveBeenCalledWith('');
-    });
-
-    it('does not keep the expanded search shell as a button around the clear button', async () => {
-        const { SessionListHeaderControls } = await import('./SessionListHeaderControls');
-        const screen = await renderScreen(
-            <SessionListHeaderControls
-                allKnownTags={[]}
-                selectedTags={[]}
-                searchQuery="memory"
-                searchOpen={true}
-                onSelectedTagsChange={vi.fn()}
-                onSearchOpenChange={vi.fn()}
-                onSearchQueryChange={vi.fn()}
-                searchTrailingAccessory={null}
-                viewMenu={null}
-            />,
-        );
-
-        expect(screen.findByTestId('session-list-search-trigger')?.props.accessibilityRole).toBeUndefined();
-        expect(screen.findByTestId('session-list-search-trigger')?.props.onPress).toBeUndefined();
-        expect(screen.findByTestId('session-list-search-clear')?.props.accessibilityRole).toBe('button');
-    });
-
-    it('keeps the clear button hidden while a search trailing accessory is active', async () => {
-        const { SessionListHeaderControls } = await import('./SessionListHeaderControls');
-        const screen = await renderScreen(
-            <SessionListHeaderControls
-                allKnownTags={[]}
-                selectedTags={[]}
-                searchQuery="memory"
-                searchOpen={true}
-                onSelectedTagsChange={vi.fn()}
-                onSearchOpenChange={vi.fn()}
-                onSearchQueryChange={vi.fn()}
-                searchTrailingAccessory={<IoniconsTestNode />}
-                viewMenu={null}
-            />,
-        );
-
-        expect(screen.findByTestId('session-list-search-trailing-accessory-content')).toBeTruthy();
-        expect(screen.findByTestId('session-list-search-clear')).toBeNull();
-    });
-
-    it('keeps a fixed search trailing accessory slot when the accessory content changes', async () => {
-        const { SessionListHeaderControls } = await import('./SessionListHeaderControls');
+        const onSearchOpenChange = vi.fn();
         const baseProps = {
             allKnownTags: [],
             selectedTags: [],
-            searchQuery: 'vector',
-            searchOpen: true,
-            onSearchOpenChange: vi.fn(),
             onSelectedTagsChange: vi.fn(),
-            onSearchQueryChange: vi.fn(),
+            onSearchOpenChange,
             viewMenu: null,
         };
+        const screen = await renderScreen(<SessionListHeaderControls {...baseProps} searchOpen={false} />);
 
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('session-list-search-trigger'), 'onPress', { stopPropagation: vi.fn() });
+        });
+        expect(onSearchOpenChange.mock.lastCall?.[0]).toBe(true);
+
+        await screen.update(<SessionListHeaderControls {...baseProps} searchOpen={true} />);
+        expect(screen.findByTestId('session-list-search-trigger')?.props.accessibilityState).toEqual({ selected: true });
+        // The input lives in the pinned search bar, never inside this recyclable header row.
+        expect(screen.findAllByTestId('session-list-search-input')).toHaveLength(0);
+
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('session-list-search-trigger'), 'onPress', { stopPropagation: vi.fn() });
+        });
+        expect(onSearchOpenChange).toHaveBeenLastCalledWith(false);
+    });
+});
+
+describe('SessionListSearchBar', () => {
+    const baseProps = {
+        autoFocus: true,
+        onQueryChange: vi.fn(),
+        onFocus: vi.fn(),
+        onLayout: vi.fn(),
+    };
+
+    it('closes search from the clear control while the trailing accessory is idle', async () => {
+        const { SessionListSearchBar } = await import('./search/SessionListSearchBar');
+        const onClose = vi.fn();
         const screen = await renderScreen(
-            <SessionListHeaderControls
-                {...baseProps}
-                searchTrailingAccessory={<React.Fragment><IoniconsTestNode /></React.Fragment>}
-            />,
+            <SessionListSearchBar {...baseProps} query="memory" trailingAccessory={null} onClose={onClose} />,
         );
-        const slot = screen.findByTestId('session-list-search-trailing-accessory');
-        expect(slot).toBeTruthy();
+
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('session-list-search-clear'), 'onPress', { stopPropagation: vi.fn() });
+        });
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes search on Escape', async () => {
+        const { SessionListSearchBar } = await import('./search/SessionListSearchBar');
+        const onClose = vi.fn();
+        const screen = await renderScreen(<SessionListSearchBar {...baseProps} query="" onClose={onClose} />);
+
+        await act(async () => {
+            invokeTestInstanceHandler(screen.findByTestId('session-list-search-input'), 'onKeyPress', { nativeEvent: { key: 'Escape' } });
+        });
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows busy content in the clear control slot without changing the slot', async () => {
+        const { SessionListSearchBar } = await import('./search/SessionListSearchBar');
+        const screen = await renderScreen(
+            <SessionListSearchBar {...baseProps} query="vector" trailingAccessory={<IoniconsTestNode />} onClose={vi.fn()} />,
+        );
+        const slotStyle = screen.findByTestId('session-list-search-trailing-accessory')?.props.style;
         expect(screen.findByTestId('session-list-search-trailing-accessory-content')).toBeTruthy();
-        const slotStyle = slot?.props?.style;
+        expect(screen.findByTestId('session-list-search-clear')).toBeNull();
 
         await screen.update(
-            <SessionListHeaderControls
-                {...baseProps}
-                searchTrailingAccessory={null}
-            />,
+            <SessionListSearchBar {...baseProps} query="vector" trailingAccessory={null} onClose={vi.fn()} />,
         );
-
-        const emptySlot = screen.findByTestId('session-list-search-trailing-accessory');
-        expect(emptySlot).toBeTruthy();
-        expect(emptySlot?.props?.style).toEqual(slotStyle);
+        expect(screen.findByTestId('session-list-search-trailing-accessory')?.props.style).toEqual(slotStyle);
         expect(screen.findAllByTestId('session-list-search-trailing-accessory-content')).toHaveLength(0);
+        expect(screen.findByTestId('session-list-search-clear')).toBeTruthy();
     });
 });
 

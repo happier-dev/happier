@@ -32,12 +32,14 @@ import {
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import {
     buildNewSessionDraftRowPresentation,
+    buildNewSessionDraftSearchText,
     resolveNewSessionDraftAgentId,
     resolveNewSessionDraftLaunchState,
     type NewSessionDraftLaunchState,
     type NewSessionDraftSummaryNames,
 } from '@/components/sessions/drafts/newSessionDraftPresentation';
 import type { SessionRowDensity } from '@/components/sessions/shell/row/resolveSessionRowPresentation';
+import { matchesSessionListSearchQuery } from '@/components/sessions/shell/sessionListFilters';
 import {
     SESSION_LIST_ROW_CORNER_RADIUS,
     resolveSessionListRowHeight,
@@ -223,7 +225,15 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
     onDelete: (draftId: string) => Promise<boolean>;
     launchStateByDraftId?: ReadonlyMap<string, NewSessionDraftLaunchState>;
     density?: SessionRowDensity;
+    /** The session list's search query; drafts that do not match it are not shown. */
+    searchQuery?: string;
 }>) {
+    const searchQuery = props.searchQuery ?? '';
+    const drafts = React.useMemo(() => (
+        searchQuery.trim().length === 0
+            ? props.drafts
+            : props.drafts.filter((draft) => matchesSessionListSearchQuery(buildNewSessionDraftSearchText(draft), searchQuery))
+    ), [props.drafts, searchQuery]);
     const rowFocusTargetsRef = React.useRef(new Map<string, FocusReturnTarget>());
     const listFocusFallbackRef = useFocusReturnFallbackRef<FocusReturnTarget>();
     const [pendingFocusRestore, setPendingFocusRestore] = React.useState<Readonly<{
@@ -236,19 +246,19 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
         launchStateByDraftId: props.launchStateByDraftId,
     }), [props.attachmentNeedsAttentionDraftIds, props.launchStateByDraftId, props.unavailableMachineIds]);
     const handleDelete = React.useCallback(async (draftId: string) => {
-        const deletedIndex = props.drafts.findIndex((draft) => draft.draftId === draftId);
-        const candidateDraftIds = props.drafts
+        const deletedIndex = drafts.findIndex((draft) => draft.draftId === draftId);
+        const candidateDraftIds = drafts
             .map((draft, index) => ({ draftId: draft.draftId, distance: Math.abs(index - deletedIndex), index }))
             .filter((candidate) => candidate.draftId !== draftId)
             .sort((left, right) => left.distance - right.distance || right.index - left.index)
             .map((candidate) => candidate.draftId);
         const deleted = await props.onDelete(draftId);
         if (deleted) setPendingFocusRestore({ deletedDraftId: draftId, candidateDraftIds });
-    }, [props.drafts, props.onDelete]);
+    }, [drafts, props.onDelete]);
     React.useEffect(() => {
         if (!pendingFocusRestore) return;
-        if (props.drafts.some((draft) => draft.draftId === pendingFocusRestore.deletedDraftId)) return;
-        const survivingDraftIds = new Set(props.drafts.map((draft) => draft.draftId));
+        if (drafts.some((draft) => draft.draftId === pendingFocusRestore.deletedDraftId)) return;
+        const survivingDraftIds = new Set(drafts.map((draft) => draft.draftId));
         const nextDraftId = pendingFocusRestore.candidateDraftIds.find((draftId) => survivingDraftIds.has(draftId));
         const nextTarget = nextDraftId ? rowFocusTargetsRef.current.get(nextDraftId) : null;
         restoreFocusToBestTarget(
@@ -256,16 +266,16 @@ export const NewSessionDraftsSectionView = React.memo(function NewSessionDraftsS
             listFocusFallbackRef,
         );
         setPendingFocusRestore(null);
-    }, [listFocusFallbackRef, pendingFocusRestore, props.drafts]);
-    if (props.drafts.length === 0) return null;
+    }, [drafts, listFocusFallbackRef, pendingFocusRestore]);
+    if (drafts.length === 0) return null;
     return (
         <View testID="session-drafts-section" style={stylesheet.section}>
             <ItemGroup
                 title={t('sessionDrafts.sectionTitle')}
                 containerStyle={stylesheet.group}
-                selectableItemCountOverride={props.drafts.length}
+                selectableItemCountOverride={drafts.length}
             >
-                {props.drafts.map((draft) => (
+                {drafts.map((draft) => (
                     <NewSessionDraftRow
                         key={draft.draftId}
                         draft={draft}
@@ -298,6 +308,7 @@ export function useNewSessionDraftProjections(): readonly NewSessionDraftProject
 
 export const NewSessionDraftsSection = React.memo(function NewSessionDraftsSection(props: Readonly<{
     density?: SessionRowDensity;
+    searchQuery?: string;
 }>) {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -374,6 +385,7 @@ export const NewSessionDraftsSection = React.memo(function NewSessionDraftsSecti
             onDelete={handleDelete}
             launchStateByDraftId={launchStateByDraftId}
             density={props.density}
+            searchQuery={props.searchQuery}
         />
     );
 });

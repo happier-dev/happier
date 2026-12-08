@@ -262,7 +262,7 @@ describe('filterSessionListItemsForHeaderControls', () => {
         ]);
     });
 
-    it('filters across groups while preserving the first primary header as the controls anchor', () => {
+    it('filters across groups without keeping an empty primary header when a matching one carries the controls', () => {
         const result = filterSessionListItemsForHeaderControls([
             activeHeader,
             sessionItem('alpha', {
@@ -292,48 +292,28 @@ describe('filterSessionListItemsForHeaderControls', () => {
         });
 
         expect(result.map((item) => item.type === 'session' ? item.session.id : item.title)).toEqual([
-            'Active',
             'Inactive',
             'beta',
         ]);
     });
 
-    it('preserves the active controls anchor header instead of the first primary header', () => {
-        const pinnedHeader: Extract<SessionListViewItem, { type: 'header' }> = {
-            type: 'header',
-            title: 'Pinned',
-            headerKind: 'pinned',
-            groupKey: 'pinned',
-            serverId: 'server-a',
-        };
+    it('keeps the first primary header when nothing matches so the list controls stay reachable', () => {
         const result = filterSessionListItemsForHeaderControls([
-            pinnedHeader,
-            sessionItem('alpha', {
-                name: 'Pinned task',
-                summaryText: null,
-                path: '/repo/pinned',
-                host: 'pinned-host',
-            }, {
-                groupKey: 'pinned',
-                groupKind: 'pinned',
-            }),
             activeHeader,
-            sessionItem('beta', {
-                name: 'Active task',
+            sessionItem('alpha', {
+                name: 'Deploy fix',
                 summaryText: null,
-                path: '/repo/active',
-                host: 'active-host',
+                path: '/repo/api',
+                host: 'api-host',
             }),
+            inactiveHeader,
         ], {
             searchQuery: 'nothing matches',
             selectedTags: [],
             sessionTags: {},
             searchableTextBySessionKey: {},
-            controlsAnchorKey: 'active',
         });
 
-        expect(result.map((item) => item.type === 'session' ? item.session.id : item.title)).toEqual([
-            'Active',
-        ]);
+        expect(result).toEqual([activeHeader]);
     });
 });

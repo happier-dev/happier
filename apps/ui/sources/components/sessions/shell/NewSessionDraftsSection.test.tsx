@@ -332,6 +332,32 @@ describe('NewSessionDraftsSection', () => {
         await compact.unmount();
     });
 
+    it('narrows drafts to the session-list search query and hides the section when none match', async () => {
+        const login = draft();
+        const billing = draft({
+            draftId: '00000000-0000-4000-8000-000000000002',
+            document: {
+                ...login.document,
+                composer: { ...login.document.composer, text: { mutationId: 'm-text-2', value: 'Refactor billing' } },
+            },
+        });
+        const render = (searchQuery: string) => (
+            <NewSessionDraftsSectionView
+                drafts={[login, billing]}
+                searchQuery={searchQuery}
+                onContinue={vi.fn()}
+                onDelete={vi.fn(async () => false)}
+            />
+        );
+        const screen = await renderScreen(render('login TESTS'));
+        expect(screen.root.findAllByProps({ testID: `session-draft-row:new-session:${login.draftId}` }).length).toBeGreaterThan(0);
+        expect(screen.root.findAllByProps({ testID: `session-draft-row:new-session:${billing.draftId}` })).toHaveLength(0);
+
+        await screen.update(render('nothing matches'));
+        expect(screen.root.findAllByProps({ testID: 'session-drafts-section' })).toHaveLength(0);
+        await screen.unmount();
+    });
+
     it('renders nothing when the repository has no new-session drafts', async () => {
         const screen = await renderScreen(
             <NewSessionDraftsSectionView

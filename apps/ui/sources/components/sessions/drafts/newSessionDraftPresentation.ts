@@ -94,6 +94,16 @@ function resolveStatus(
     return null;
 }
 
+/** The draft text the session-list search matches: the prompt, automation, folder and draft id. */
+export function buildNewSessionDraftSearchText(draft: NewSessionDraftProjection): string {
+    return [
+        draft.document.composer.text.value,
+        readAutomationName(draft),
+        readNonblankString(readAuthoringValue(draft, 'directory')),
+        draft.draftId,
+    ].filter((part): part is string => typeof part === 'string' && part.trim().length > 0).join('\n');
+}
+
 export function buildNewSessionDraftRowPresentation(
     draft: NewSessionDraftProjection,
     names: NewSessionDraftSummaryNames,
