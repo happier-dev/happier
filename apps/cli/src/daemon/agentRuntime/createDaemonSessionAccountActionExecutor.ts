@@ -476,8 +476,9 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         }
       }
       // A Stop runs on the Machine that owns the target Session's runner. Home
-      // mints that Machine's root with this Session as its source, so this host
-      // forwards it like any routed root. Stop decides no Machine reach.
+      // mints that Machine's root with this Session as its source; this host's
+      // Stop owner records the hold and sends that Machine its native Stop.
+      // Stop decides no Machine reach.
       const stopSessionId = readRecord(operation.input).sessionId;
       if (credentials && targetMachineId === undefined && operation.actionId === 'session.stop'
         && typeof stopSessionId === 'string' && stopSessionId !== authority.sessionId) {

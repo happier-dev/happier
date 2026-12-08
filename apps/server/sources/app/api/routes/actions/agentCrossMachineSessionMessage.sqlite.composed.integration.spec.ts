@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import type { Socket } from 'socket.io';
+import { Server, type Socket } from 'socket.io';
+import { io as connectSocket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import {
@@ -10,6 +12,9 @@ import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { MachineReachV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readSessionInputRequestV1, settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
@@ -32,6 +37,9 @@ import {
   getSocketHandler,
 } from '@/app/api/testkit/socketHarness';
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
+import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { registerAccountSettingsRoutes } from '../account/registerAccountSettingsRoutes';
@@ -40,7 +48,12 @@ import { registerAutomationActionIndexRoutes } from '../automations/registerAuto
 import { featuresRoutes } from '../features/featuresRoutes';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import { sessionRoutes } from '../session/sessionRoutes';
+import { sessionPendingRoutes } from '../session/pendingRoutes';
 import { ApiMachineClient } from '../../../../../../cli/src/api/apiMachine';
+import { RpcHandlerManager } from '../../../../../../cli/src/api/rpc/RpcHandlerManager';
+import { registerMachineSessionRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.sessions';
+import type { RpcRequest } from '../../../../../../cli/src/api/rpc/types';
+import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { prepareExternalActionRequesterAccountAuthorization } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createActionToolExecutorBridge } from '../../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -202,13 +215,20 @@ describe('Agent Session message to a Session on another Machine', () => {
     registerAccountProfileRoute(app);
     machinesRoutes(app);
     sessionRoutes(app);
+    sessionPendingRoutes(app);
     featuresRoutes(app);
     const requests: {
       method: string;
       path: string;
       status: number;
       signed: boolean;
+      refusal?: string;
     }[] = [];
+    const refusals = new WeakMap<object, string>();
+    app.addHook('onSend', async (request, reply, payload) => {
+      if (reply.statusCode >= 400 && typeof payload === 'string') refusals.set(request, payload.slice(0, 300));
+      return payload;
+    });
     app.addHook('onResponse', async (request, reply) => {
       requests.push({
         method: request.method,
@@ -218,6 +238,7 @@ describe('Agent Session message to a Session on another Machine', () => {
           typeof request.headers[
             EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER
           ] === 'string',
+        ...(refusals.has(request) ? { refusal: refusals.get(request) } : {}),
       });
     });
     const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
@@ -262,21 +283,24 @@ describe('Agent Session message to a Session on another Machine', () => {
         },
       }),
     });
+    // Each daemon reads its own installation identity file; m2's receiver runs in m2's.
+    const identityOf = (machine: Awaited<ReturnType<typeof createMachine>>) => ({
+      version: 1 as const,
+      installationId: machine.installationId,
+      createdAt: 1,
+      publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
+      privateKey: Buffer.from(machine.keys.secretKey).toString('base64url'),
+    });
+    const installedIdentity = new AsyncLocalStorage<ReturnType<typeof identityOf>>();
     vi.spyOn(
       installationStore,
       'readInstallationIdentityIfExistsSync',
-    ).mockReturnValue({
-      version: 1,
-      installationId: m1.installationId,
-      createdAt: 1,
-      publicKey: Buffer.from(m1.keys.publicKey).toString('base64url'),
-      privateKey: Buffer.from(m1.keys.secretKey).toString('base64url'),
-    });
+    ).mockImplementation(() => installedIdentity.getStore() ?? identityOf(m1));
 
     const serverId = 'cross-machine-profile';
-    const target = { kind: 'machine' as const, machineId: m1.id };
     let machineReach: MachineReachV1 = { kind: 'any' };
     const mints: string[] = [];
+    const mintedMachines: string[] = [];
     let lastAdmission:
       | Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>
       | undefined;
@@ -286,16 +310,20 @@ describe('Agent Session message to a Session on another Machine', () => {
       token,
       credentials,
       machineId: m1.id,
-      // Session-placed Actions are minted for the caller's own Machine; the executor resolves the receiver.
+      // As the daemon preparer does: a root is minted for the Machine the executor
+      // routed it to, else for the caller's own Machine, always with m1 as its source.
       prepareExternalActionAuthorization: async (admission) => {
         mints.push(admission.operation.actionId);
+        const machineId = admission.targetMachineId ?? m1.id;
+        mintedMachines.push(machineId);
+        const target = { kind: 'machine' as const, machineId };
         const authorization =
           await prepareExternalActionRequesterAccountAuthorization({
             actionId: admission.operation.actionId,
             input: admission.operation.input,
             requestId: admission.operation.requestId,
             target,
-            machineId: m1.id,
+            machineId,
             sourceMachineId: m1.id,
             accountId: account.id,
             accountEncryptionMode: 'plain',
@@ -324,9 +352,21 @@ describe('Agent Session message to a Session on another Machine', () => {
           actionsSettingsProvider: createActionSettingsProvider({
             accountSettings: AccountSettingsSchema.parse({
               sessionAgentSpawnPolicyV1: { machineReach },
+              // Stop is opt-in for Agents; this person turned it on, as in the #1060 replay.
+              actionsSettingsV1: { v: 1, actions: { 'session.stop': {
+                enabledPlacements: [], disabledSurfaces: [], disabledPlacements: [],
+                approvalRequiredSurfaces: [], toolExposureModes: {},
+              } } },
             }),
           }),
           pluginActionExecutionOwner: 'current_process',
+          // As the installed daemon: its in-process transport reaches only m1.
+          machineActionDirectTargetTransport: {
+            machineId: m1.id,
+            invoke: async (method) => {
+              throw new Error(`m1 runs no local Machine RPC in this journey: ${method}`);
+            },
+          },
           machineAdmissionTransport: (request, options) => {
             lastAdmission = [request, options];
             return machineClient.enqueueSessionPendingByMachine(
@@ -405,6 +445,134 @@ describe('Agent Session message to a Session on another Machine', () => {
       requests,
       admissions,
       mints,
+      mintedMachines,
+      createSession: async (machine: Awaited<ReturnType<typeof createMachine>>) => {
+        const session = await createSession(account.id, machine);
+        hosts.set(session.id, machine.id);
+        return session;
+      },
+      /**
+       * Home's Socket.IO RPC router, with m2's daemon as a registered receiver. Token
+       * authentication and the physical runner exit are the substituted boundaries;
+       * the m1 client, Home's relay admission and m2's Machine RPC owner are real.
+       */
+      connectHomeMachineRpc: async () => {
+        const presence = createSessionPublisherPresence();
+        const io = new Server(app.server, { path: '/v1/updates/', serveClient: false });
+        io.use(async (socket, next) => {
+          const handshake = socket.handshake.auth as Record<string, unknown>;
+          const verified = typeof handshake.token === 'string' ? await auth.verifyTokenForRoute(handshake.token) : null;
+          if (!verified) return next(new Error('invalid-token'));
+          const clientType = handshake.clientType === 'machine-scoped' ? 'machine-scoped' : 'user-scoped';
+          Object.assign(socket.data, {
+            userId: verified.userId, clientType, authTokenKind: verified.authTokenKind,
+            authAuthority: verified.authority, authTokenAuthenticationEvidence: verified.authenticationEvidence,
+            signedCredential: { accountId: verified.userId, tokenEpoch: verified.tokenEpoch, signInId: verified.signIn?.id,
+              legacySignIn: verified.legacySignIn, ...(verified.terminalCredential ? { terminal: { extras: verified.extras } } : {}) },
+            signIn: verified.signIn,
+            // m2's installation proof is verified at its handshake (not under test here).
+            ...(clientType === 'machine-scoped' ? { machineId: handshake.machineId, verifiedMachineInstallationId: m2.installationId } : {}),
+          });
+          qualifyCurrentAccountStoredContentSocket(socket);
+          registerSocketRpcHandlers({ userId: verified.userId, socket, io, sessionPublisherPresence: presence });
+          next();
+        });
+        const physicalStops: string[] = [];
+        const launches: unknown[] = [];
+        const received: RpcRequest[] = [];
+        const responses: unknown[] = [];
+        const m2Identity = identityOf(m2);
+        // m2 is configured for this Home, as an installed daemon is.
+        const m2Daemon = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => installedIdentity.run(m2Identity, () => {
+          const client = new ApiMachineClient(token, {
+            id: m2.id, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+          }, undefined, { resolveCurrentServerIdentityId: () => homeId });
+          const registration = client.setRPCHandlers({
+            // The runner process launch is the physical boundary below m2's spawn owner.
+            spawnSession: async (options: { existingSessionId?: string }) => {
+              launches.push(options);
+              return { type: 'success' as const, sessionId: options.existingSessionId ?? 'launched' };
+            },
+            // The runner process exit is the physical boundary below m2's Stop owner.
+            stopSession: async (sessionId: string) => { physicalStops.push(sessionId); return { status: 'stopped' as const }; },
+            requestShutdown() {},
+          });
+          return { client, registration };
+        }));
+        const manager: unknown = Reflect.get(m2Daemon.client, 'rpcHandlerManager');
+        if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing m2 Machine RPC manager');
+        // The installed daemon provides its Sessions role family (spawn and resume) the same way.
+        installedIdentity.run(m2Identity, () => registerMachineSessionRpcHandlers({
+          rpcHandlerManager: manager, ...m2Daemon.registration.sessionsRoleFamily }));
+        const receiver = connectSocket(serverHttpBaseUrl, { path: '/v1/updates/', transports: ['websocket'],
+          autoConnect: false, reconnection: false, auth: {
+            ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            token, clientType: 'machine-scoped', machineId: m2.id } });
+        // Registration traffic, reported if m2's methods never register.
+        const registrationEvents: string[] = [];
+        receiver.onAny((event: string, payload: unknown) => {
+          if (event !== SOCKET_RPC_EVENTS.REQUEST) registrationEvents.push(`in:${event}:${JSON.stringify(payload)?.slice(0, 200)}`);
+        });
+        receiver.onAnyOutgoing((event: string, payload: unknown) => {
+          registrationEvents.push(`out:${event}:${JSON.stringify(payload)?.slice(0, 200)}`);
+        });
+        receiver.on(SOCKET_RPC_EVENTS.REQUEST, (request: RpcRequest, acknowledge: (result: unknown) => void) => {
+          received.push(request);
+          void installedIdentity.run(m2Identity, () => manager.handleRequest(request, undefined, 'authenticated_home_socket'))
+            .then((result) => { responses.push({ method: request.method, result }); acknowledge(result); });
+        });
+        await new Promise<void>((resolve, reject) => {
+          receiver.once('connect', () => resolve());
+          receiver.once('connect_error', reject);
+          receiver.connect();
+        });
+        installedIdentity.run(m2Identity, () => manager.onSocketConnect(receiver));
+        // The manager prefixes m2's id itself.
+        const registered = await manager.waitForRegisteredHandlers(
+          [RPC_METHODS.STOP_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION], { timeoutMs: 5_000 });
+        if (registered.status !== 'ready') {
+          throw new Error(`m2 Stop did not register: ${JSON.stringify({ registered, registrationEvents: registrationEvents.slice(0, 40) })}`);
+        }
+        // Each Machine publishes the runner of each of its Sessions on a live Session
+        // socket: Home admits the calling Session's runner as the Action source and
+        // retires m2's runner on a proven Stop.
+        const runnerConnections = new Map<string, (socket: Socket) => void>();
+        io.on('connection', (socket) => {
+          const runnerSessionId = (socket.handshake.auth as Record<string, unknown>).runnerSessionId;
+          if (typeof runnerSessionId === 'string') runnerConnections.get(runnerSessionId)?.(socket);
+        });
+        const runners: ReturnType<typeof connectSocket>[] = [];
+        const publish = async (sessionId: string, machineId = m2.id) => {
+          const connected = new Promise<Socket>((resolve) => runnerConnections.set(sessionId, resolve));
+          const runner = connectSocket(serverHttpBaseUrl, { path: '/v1/updates/', transports: ['websocket'],
+            autoConnect: false, reconnection: false, auth: {
+              ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+              token, runnerSessionId: sessionId } });
+          runners.push(runner);
+          runner.connect();
+          const socket = await connected;
+          await socket.join(getAccountSessionSocketRoom(account.id, sessionId));
+          const published = await presence.registerPublisher({ socket,
+            binding: { accountId: account.id, machineId, sessionId },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } });
+          if (published.status !== 'registered') throw new Error('The runner publisher did not register');
+        };
+        return {
+          physicalStops,
+          launches,
+          received,
+          responses,
+          publish,
+          close: async () => {
+            manager.onSocketDisconnect();
+            receiver.disconnect();
+            for (const runner of runners) runner.disconnect();
+            await m2Daemon.client.shutdown();
+            io.disconnectSockets(true);
+            io.engine.close();
+          },
+        };
+      },
       setMachineReach: (next: MachineReachV1) => {
         machineReach = next;
       },
@@ -558,5 +726,55 @@ describe('Agent Session message to a Session on another Machine', () => {
     } finally {
       await f.close();
     }
+  }, 300_000);
+  it('stops a same-Account Session on another Machine through Home and that Machine, and never another Account\'s Session', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'agent-cross-machine-stop-' }, async () => {
+      const f = await journey();
+      const rpc = await f.connectHomeMachineRpc();
+      try {
+        // S1's Agent spawned S2, so S1 leads it: Stop acts only inside that led subtree.
+        await db.sessionFollowEdge.create({ data: {
+          sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: f.s2.id }),
+          sourceSessionId: f.s2.id, destinationSessionId: f.s1.id, relation: 'manager', managerSourceSessionId: f.s2.id,
+          policyJson: JSON.stringify({ preset: 'important' }),
+        } });
+        await rpc.publish(f.s1.id, f.m1.id);
+        await rpc.publish(f.s2.id);
+        const stopped = await f.call('session.stop', { sessionId: f.s2.id });
+        const diagnostics = () => JSON.stringify({
+          stopped,
+          minted: f.mintedMachines,
+          received: rpc.received.map((request) => request.method),
+          responses: rpc.responses,
+          refused: f.requests.filter((request) => request.status >= 400),
+        });
+        expect(stopped, diagnostics()).toMatchObject({
+          ok: true,
+          result: { sessionId: f.s2.id, stopped: true },
+        });
+        // Home minted m2's root with m1's Session as source. m1's Stop owner recorded the
+        // hold and sent m2 its native Stop, which Home and m2's Stop owner admitted.
+        expect(f.mintedMachines.at(-1)).toBe(f.m2.id);
+        expect(rpc.received.map((request) => request.method)).toEqual([
+          `${f.m2.id}:${RPC_METHODS.STOP_SESSION}`,
+        ]);
+        expect(rpc.physicalStops).toEqual([f.s2.id]);
+        expect(
+          (await db.session.findUniqueOrThrow({ where: { id: f.s2.id } })).active,
+        ).toBe(false);
+
+        // Another Account's Session reaches no Machine.
+        const delivered = rpc.received.length;
+        const foreign = await f
+          .call('session.stop', { sessionId: f.foreign.id })
+          .catch((error: unknown) => error);
+        expect(foreign, JSON.stringify(foreign)).not.toMatchObject({ ok: true });
+        expect(rpc.received).toHaveLength(delivered);
+        expect(rpc.physicalStops).toEqual([f.s2.id]);
+      } finally {
+        await rpc.close();
+        await f.close();
+      }
+    });
   }, 300_000);
 });

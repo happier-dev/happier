@@ -2177,8 +2177,13 @@ export function createExternalActionAuthorizedRequestHeaders(input: Readonly<{
   deploymentNativeIncumbentSource?: import('@happier-dev/protocol/actions/externalActionExecutionAuthorization').DeploymentChildExecutionProofV1['nativeIncumbentSource'];
   privateKey: ExternalActionMachineRequestSigningKey;
 }>): RequesterAccountAuthorizationHeaders {
+  const binding = input.authorization.binding;
   const mode = input.authorization.requesterAccountProjection?.accountEncryptionMode
-    ?? input.authorization.binding.accountEncryptionMode;
+    ?? binding.accountEncryptionMode;
+  // The Session source spends a root bound to another Machine with its own key.
+  // As in its Machine RPC, the signed bytes name the bound installation.
+  const installationId = 'authentication' in binding && binding.sessionActionOrigin
+    && binding.sessionActionSource?.installationId === input.installationId ? binding.installationId : input.installationId;
   return {
     ...(mode === undefined ? {} : { [requesterAccountEncryptionMode]: mode }),
     ...(input.idempotencyKey === undefined ? {} : { 'Idempotency-Key': input.idempotencyKey }),
@@ -2192,8 +2197,8 @@ export function createExternalActionAuthorizedRequestHeaders(input: Readonly<{
       authorizationToken: input.authorization.token,
       effectActionId: input.effectActionId,
       target: input.target,
-      installationId: input.installationId,
-      requestId: input.authorization.binding.requestId,
+      installationId,
+      requestId: binding.requestId,
       method: input.method,
       path: input.path,
       ...(input.body === undefined ? {} : { body: input.body }),

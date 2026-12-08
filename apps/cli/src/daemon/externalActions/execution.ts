@@ -1,5 +1,6 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -378,8 +379,11 @@ resolveServerFeaturesSnapshot?: () =>
           // Cancellation and verified Session operation reads use the incumbent
           // Action adapter to project the qualified Address to the raw operation
           // operand, after the same source admission above.
+          // Session Stop's own owner records the hold and sends the receiving
+          // Machine the native Stop operand that Home admits with a Session proof.
           if (actionId !== 'action.operations.cancel'
-            && !readSessionOperationGetRpcMethodV1(actionId, binding.sessionActionOrigin)) {
+            && !readSessionOperationGetRpcMethodV1(actionId, binding.sessionActionOrigin)
+            && getActionSpec(actionId).bindings?.rpcMethod !== RPC_METHODS.STOP_SESSION) {
             const spec = getActionSpec(actionId);
             const rpcMethod = spec.surfaces.rpc ? spec.bindings?.rpcMethod : undefined;
             const serverUrl = requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
