@@ -991,6 +991,7 @@ export default {
             'Open the Automations tab on any Machine, Environment, Database, Health check, or Backup',
             'Wire failed deploys, down services, or backup failures straight into deduplicated investigations',
             'Scope triggers to one specific resource or any matching resource you can see',
+            'Send a notification when a Data View metric moves outside its recent normal range',
           ],
           marks: [{ mark: 'postgres', label: 'Postgres' }, { mark: 'github', label: 'GitHub' }, { mark: 'sentry', label: 'Sentry' }],
           pic: { ...ENV, crop: ENV_AUTOMATIONS, alt: 'The Production environment’s Automations section: Pre-deploy checks before each deploy, Tell #releases after each deploy, Diagnose a failed deploy, Nightly smoke tests, Free space when a backup fails, and Release freeze under Also runs here, allowed by you.' },

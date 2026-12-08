@@ -338,6 +338,13 @@ earlier Agent step's whole text result; other authored conditions are kept. It
 cannot be turned on for a literal message, a JSON result, or a result that is not
 reachable from that Action.
 
+To alert on a metric, add a Data View period-series step and then a **Notify me**
+step. In the notification's **Step options → Only run when**, choose
+**Outside its recent normal range**. Select the earlier period series and enter
+an anomaly score. You can also set minimum absolute and percentage changes,
+compare periods by weekday or hour, and set a cooldown. Deleting or expiring
+Run history resets the cooldown. Overlapping Runs can send duplicate notices.
+
 The same Workflow can own no automatic triggers, one trigger, or several.
 Every enabled trigger is independent: if any one of them fires, the recipe
 runs. There is no ordering or requirement that several triggers fire together.

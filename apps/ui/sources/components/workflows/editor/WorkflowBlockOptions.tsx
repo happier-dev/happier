@@ -7,6 +7,7 @@ import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resol
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -296,6 +297,7 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
                             draft={draft}
                             consumerBlockId={block.id}
                             required={block.kind === 'if'}
+                            allowAnomaly={block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID}
                             onChange={(condition) => {
                                 if (block.kind === 'if') {
                                     if (condition !== undefined) {

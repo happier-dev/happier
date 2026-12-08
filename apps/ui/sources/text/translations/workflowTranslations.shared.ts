@@ -46,6 +46,23 @@ const preExecutionProblemCopy = {
     engineUnavailable: 'The agent selected for this role is unavailable.',
 };
 
+const anomalyConditionCopy = {
+    anomalyScore: 'Anomaly score',
+    anomalyAdd: 'Outside its recent normal range',
+    anomalySeries: 'Period series',
+    anomalyApply: 'Add anomaly condition',
+    anomalyMinAbsolute: 'Minimum absolute change',
+    anomalyMinPercent: 'Minimum percentage change',
+    anomalyCooldownMinutes: 'Cooldown in minutes',
+    anomalySeasonality: 'Compare periods by',
+    anomalyNoSeasonality: 'Recent periods',
+    anomalyWeekday: 'Same weekday',
+    anomalyHour: 'Same hour',
+    anomalyWeekdayHour: 'Same weekday and hour',
+    anomalyCooldownNote: 'Deleting or expiring run history resets cooldown. Overlapping runs can send duplicate notices.',
+    anomalySentence: ({ source, score }: { source: string; score: number }) => `${source} is outside its recent normal range (score ≥ ${score})`,
+};
+
 const biCopy = {
     digestSchedule: 'Schedule digest',
     digestName: ({ board }: { board: string }) => `${board} digest`,
@@ -54,8 +71,9 @@ const biCopy = {
 
 type DigestCopyKey = 'digestSchedule' | 'digestName' | 'digestDisclosure';
 
-export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'input' | 'problem'> & Readonly<{
+export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'condition' | 'input' | 'problem'> & Readonly<{
     bi: Pick<typeof biCopy, DigestCopyKey> & Partial<Omit<typeof biCopy, DigestCopyKey>>;
+    condition: Omit<typeof en.condition, keyof typeof anomalyConditionCopy> & Partial<typeof anomalyConditionCopy>;
     problem: Omit<typeof en.problem, 'preExecution'> & {
         preExecution?: Readonly<Partial<Record<keyof typeof preExecutionProblemCopy, string>>>;
     };
@@ -72,6 +90,7 @@ export function translated(
     return {
         ...value,
         bi: { ...biCopy, ...value.bi },
+        condition: { ...anomalyConditionCopy, ...value.condition },
         input: { ...workflowReferenceScopeTranslations, ...valueReferences, ...value.input },
         problem: { ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
     };
@@ -680,6 +699,7 @@ export const en = {
         chooseValue: 'Choose a value',
         chooseValueHint: 'Pick something an earlier step returned, or a value you ask for when the workflow runs.',
         unsetSentence: '… choose a value',
+        ...anomalyConditionCopy,
         listOr: ({ list, last }: { list: string; last: string }) => `${list} or ${last}`,
         listAnd: ({ list, last }: { list: string; last: string }) => `${list} and ${last}`,
         listSeparator: ", ",

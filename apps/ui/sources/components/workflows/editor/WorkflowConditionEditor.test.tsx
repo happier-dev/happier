@@ -48,6 +48,38 @@ async function render(condition: WorkflowCondition | undefined, props: Readonly<
 }
 
 describe('building a condition as one sentence', () => {
+    it('adds an anomaly condition only after choosing the series and entering a score', async () => {
+        const changed = vi.fn();
+        const screen = await renderScreen(<WorkflowConditionEditor label="Only run when" condition={undefined} draft={draft}
+            consumerBlockId="gate" allowAnomaly onChange={changed} testIDPrefix="cond" />);
+        await screen.pressByTestIdAsync('cond-add-anomaly');
+        const series = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] };
+        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'cond-anomaly-series');
+        await act(async () => menu!.props.onSelect(JSON.stringify(series)));
+        expect(changed).not.toHaveBeenCalled();
+        await act(async () => screen.changeTextByTestId('cond-anomaly-score', '4.5'));
+        await screen.pressByTestIdAsync('cond-apply-anomaly');
+        expect(changed.mock.lastCall?.[0]).toEqual({
+            kind: 'anomaly', series, robustScoreThreshold: 4.5,
+            minAbsoluteChange: 0, minPercentChange: 0, seasonality: 'none', cooldownMs: 0,
+        });
+    });
+
+    it('edits a saved anomaly threshold without replacing its source or other policy', async () => {
+        const anomaly: WorkflowCondition = {
+            kind: 'anomaly',
+            series: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+            robustScoreThreshold: 3,
+            minAbsoluteChange: 10,
+            minPercentChange: 5,
+            seasonality: 'weekday',
+            cooldownMs: 3_600_000,
+        };
+        const { screen, changed } = await render(anomaly);
+        await act(async () => screen.changeTextByTestId('cond-anomaly-score', '4.5'));
+        expect(changed.mock.lastCall?.[0]).toEqual({ ...anomaly, robustScoreThreshold: 4.5 });
+    });
+
     it.each(['number', 'choice', 'boolean'] as const)('keeps a chosen Event %s comparison typed after rendering the selected value', async (kind) => {
         const event = { pluginId: 'example.events', localId: 'check' };
         const path = kind === 'number' ? 'attempt' : kind === 'choice' ? 'verdict' : 'passed';

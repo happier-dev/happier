@@ -55,6 +55,61 @@ type RuleContext = Readonly<{
     continuation: boolean;
 }>;
 
+type Anomaly = Extract<WorkflowCondition, { kind: 'anomaly' }>;
+const seasonality = {
+    none: 'workflows.condition.anomalyNoSeasonality',
+    weekday: 'workflows.condition.anomalyWeekday',
+    hour: 'workflows.condition.anomalyHour',
+    weekday_hour: 'workflows.condition.anomalyWeekdayHour',
+} as const satisfies Record<Anomaly['seasonality'], string>;
+const MINUTE_MS = 60_000;
+
+function AnomalyNumber(props: Readonly<{ label: string; value: number | null; testID: string; onChange(value: number | null): void }>) {
+    return <View style={workflowEditorStyles.conditionRule}>
+        <Text style={workflowEditorStyles.conditionLead}>{props.label}</Text>
+        <TextInput testID={props.testID}
+            style={[workflowEditorStyles.inlineValue, workflowEditorStyles.conditionLiteral]}
+            accessibilityLabel={props.label} keyboardType="decimal-pad"
+            defaultValue={props.value === null ? '' : String(props.value)}
+            onChangeText={(text) => {
+                const value = Number(text);
+                props.onChange(text.trim() && Number.isFinite(value) && value >= 0 ? value : null);
+            }} />
+    </View>;
+}
+
+function AnomalySeries(props: RuleContext & Readonly<{
+    series: Anomaly['series'] | null;
+    testID: string;
+    onChange(series: Anomaly['series']): void;
+}>) {
+    return <WorkflowValuePicker draft={props.draft} consumerBlockId={props.consumerBlockId}
+        continuation={props.continuation} reference={props.series} resultOnly
+        label={t('workflows.condition.anomalySeries')} onChange={(series) => {
+            if (series.kind === 'result') props.onChange(series);
+        }} testID={props.testID} pathTestID={`${props.testID}-path`} />;
+}
+
+function NewAnomalyCondition(props: RuleContext & Readonly<{
+    testIDPrefix: string; onChange(condition: Anomaly): void; onCancel(): void;
+}>) {
+    const [series, setSeries] = React.useState<Anomaly['series'] | null>(null);
+    const [score, setScore] = React.useState<number | null>(null);
+    return <View style={workflowEditorStyles.conditionGroup}>
+        <AnomalySeries {...props} series={series} onChange={setSeries} testID={`${props.testIDPrefix}-anomaly-series`} />
+        <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={null} onChange={setScore}
+            testID={`${props.testIDPrefix}-anomaly-score`} />
+        <View style={workflowEditorStyles.conditionRule}>
+            {series !== null && score !== null ? (
+                <WorkflowQuietAction label={t('workflows.condition.anomalyApply')} testID={`${props.testIDPrefix}-apply-anomaly`}
+                    onPress={() => props.onChange({ kind: 'anomaly', series, robustScoreThreshold: score,
+                        minAbsoluteChange: 0, minPercentChange: 0, seasonality: 'none', cooldownMs: 0 })} />
+            ) : null}
+            <WorkflowQuietAction label={t('common.cancel')} onPress={props.onCancel} />
+        </View>
+    </View>;
+}
+
 function literalText(value: unknown): string {
     return typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value);
 }
@@ -143,6 +198,40 @@ function ConditionRule(props: RuleContext & Readonly<{
         <IconButton testID={`${props.testIDPrefix}-remove`} variant="plain" iconName="x"
             accessibilityLabel={t('workflows.condition.removeCondition')} tooltip={t('workflows.condition.removeCondition')} onPress={props.onRemove} />
     );
+    if (props.condition.kind === 'anomaly') {
+        const condition = props.condition;
+        return <View testID={props.testIDPrefix} style={workflowEditorStyles.conditionGroup}>
+            <View style={workflowEditorStyles.conditionRule}>
+                <Text style={workflowEditorStyles.conditionLead}>{t('workflows.condition.anomalyAdd')}</Text>
+                <AnomalySeries {...props} series={condition.series} testID={`${props.testIDPrefix}-anomaly-series`}
+                    onChange={(series) => props.onChange({ ...condition, series })} />
+                {remove === null ? null : <View style={workflowEditorStyles.conditionRemove}>{remove}</View>}
+            </View>
+            <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={condition.robustScoreThreshold}
+                testID={`${props.testIDPrefix}-anomaly-score`}
+                onChange={(robustScoreThreshold) => { if (robustScoreThreshold !== null) props.onChange({ ...condition, robustScoreThreshold }); }} />
+            <AnomalyNumber label={t('workflows.condition.anomalyMinAbsolute')} value={condition.minAbsoluteChange}
+                testID={`${props.testIDPrefix}-anomaly-min-absolute`}
+                onChange={(minAbsoluteChange) => { if (minAbsoluteChange !== null) props.onChange({ ...condition, minAbsoluteChange }); }} />
+            <AnomalyNumber label={t('workflows.condition.anomalyMinPercent')} value={condition.minPercentChange}
+                testID={`${props.testIDPrefix}-anomaly-min-percent`}
+                onChange={(minPercentChange) => { if (minPercentChange !== null) props.onChange({ ...condition, minPercentChange }); }} />
+            <WorkflowFieldSelect testID={`${props.testIDPrefix}-anomaly-seasonality`}
+                label={t('workflows.condition.anomalySeasonality')}
+                items={Object.entries(seasonality).map(([id, key]) => ({ id, title: t(key) }))}
+                selectedId={condition.seasonality}
+                onSelect={(id) => {
+                    if (Object.hasOwn(seasonality, id)) props.onChange({ ...condition, seasonality: id as Anomaly['seasonality'] });
+                }} />
+            <AnomalyNumber label={t('workflows.condition.anomalyCooldownMinutes')} value={condition.cooldownMs / MINUTE_MS}
+                testID={`${props.testIDPrefix}-anomaly-cooldown`} onChange={(minutes) => {
+                    if (minutes === null) return;
+                    const cooldownMs = Math.round(minutes * MINUTE_MS);
+                    if (Number.isSafeInteger(cooldownMs)) props.onChange({ ...condition, cooldownMs });
+                }} />
+            <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyCooldownNote')}</Text>
+        </View>;
+    }
     if (rule === null) return <ConditionNested {...props} />;
     return (
         <View testID={props.testIDPrefix}>
@@ -210,7 +299,7 @@ function ConditionGroup(props: RuleContext & Readonly<{
         return <View style={workflowEditorStyles.conditionGroup}>
             <ConditionRule {...props} lead={props.label} condition={props.condition}
                 {...(props.onRemoveAll === undefined ? {} : { onRemove: props.onRemoveAll })} />
-            {isWorkflowConditionUnset(props.condition) ? null : add}
+            {isWorkflowConditionUnset(props.condition) || props.condition.kind === 'anomaly' ? null : add}
         </View>;
     }
     const modes: readonly WorkflowConditionGroupMode[] = mode === 'not_all' ? ['all', 'any', 'none', 'not_all'] : ['all', 'any', 'none'];
@@ -260,9 +349,11 @@ export function WorkflowConditionEditor(props: Readonly<{
     continuation?: boolean;
     required?: boolean;
     editable?: boolean;
+    allowAnomaly?: boolean;
     onChange: (condition: WorkflowCondition | undefined) => void;
     testIDPrefix: string;
 }>): React.ReactElement {
+    const [addingAnomaly, setAddingAnomaly] = React.useState(false);
     if (props.editable === false) return <View testID={props.testIDPrefix}>
         <Text style={workflowEditorStyles.metaText}>{props.label}</Text>
         <Text style={workflowEditorStyles.metaText}>{props.condition === undefined ? t('workflows.condition.always')
@@ -270,6 +361,9 @@ export function WorkflowConditionEditor(props: Readonly<{
                 references={collectWorkflowConditionValueReferences(props.condition)} />}</Text>
     </View>;
     if (props.condition === undefined) {
+        if (props.allowAnomaly && addingAnomaly) return <NewAnomalyCondition {...props}
+            continuation={props.continuation === true} onCancel={() => setAddingAnomaly(false)}
+            onChange={(next) => { setAddingAnomaly(false); props.onChange(next); }} />;
         return (
             <View testID={props.testIDPrefix} style={workflowEditorStyles.metaRow}>
                 <Text style={workflowEditorStyles.metaText}>{`${props.label} · ${t('workflows.condition.always')}`}</Text>
@@ -278,6 +372,8 @@ export function WorkflowConditionEditor(props: Readonly<{
                     onPress={() => props.onChange(WORKFLOW_CONDITION_UNSET)}
                     testID={`${props.testIDPrefix}-add-condition`}
                 />
+                {props.allowAnomaly ? <WorkflowQuietAction label={t('workflows.condition.anomalyAdd')}
+                    testID={`${props.testIDPrefix}-add-anomaly`} onPress={() => setAddingAnomaly(true)} /> : null}
             </View>
         );
     }

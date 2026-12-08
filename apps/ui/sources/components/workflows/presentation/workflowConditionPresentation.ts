@@ -24,6 +24,11 @@ export const WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS = {
 export function formatWorkflowConditionSentence(draft: WorkflowValuePresentationContext, authored: WorkflowCondition): string {
     const condition = foldWorkflowConditionGuards(authored);
     switch (condition.kind) {
+        case 'anomaly':
+            return t('workflows.condition.anomalySentence', {
+                source: formatConditionValue(draft, condition.series),
+                score: condition.robustScoreThreshold,
+            });
         case 'exists':
             return `${formatConditionValue(draft, condition.value)} ${t('workflows.condition.exists')}`;
         case 'compare': {
