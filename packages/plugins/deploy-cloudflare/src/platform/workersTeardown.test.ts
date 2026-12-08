@@ -195,3 +195,52 @@ it('does not remove a destination named for another Link or proceed to Worker de
     expect(requests.map(({ method, url }) => [method, url])).toEqual([['GET', list]]);
   } finally { await kit.dispose(); }
 });
+
+it.each([
+  { label: 'deletes the owned Workers Builds trigger before removing the Worker while preserving repo connections', triggerStatus: 200, triggerBody: { success: true, result: null, errors: [], messages: [] } },
+  { label: 'treats an already-removed Workers Builds trigger (404) as idempotent during Worker removal', triggerStatus: 404, triggerBody: { success: false, errors: [{ code: 10007 }] } },
+])('$label', async ({ triggerStatus, triggerBody }) => {
+  const triggerUuid = '4fd63c17-2319-48a0-a48f-725e8e10e13d';
+  const triggerUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/builds/triggers/${triggerUuid}`;
+  const { kit, requests } = await fixture(async request => {
+    if (request.url === triggerUrl && request.method === 'DELETE') return response(triggerStatus, triggerBody);
+    if (request.url === root && request.method === 'DELETE') return response(200, { success: true, errors: [], messages: [] });
+    if (request.url === root && request.method === 'GET') return response(404);
+    throw new Error(`Unexpected provider request: ${request.method} ${request.url}`);
+  });
+  try {
+    const base = input();
+    await expect(kit.invokeAction('workers-teardown', {
+      ...base,
+      preparedNative: { ...base.preparedNative, triggerUuid },
+    })).resolves.toMatchObject({ state: 'succeeded', providerResourceAbsent: true });
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([
+      ['DELETE', triggerUrl],
+      ['DELETE', root],
+      ['GET', root],
+    ]);
+    expect(requests.some(request => request.url.includes('/builds/repos/connections'))).toBe(false);
+  } finally { await kit.dispose(); }
+});
+
+it('surfaces a typed refusal when deleting the owned Workers Builds trigger is denied and does not delete the Worker', async () => {
+  const triggerUuid = '4fd63c17-2319-48a0-a48f-725e8e10e13d';
+  const triggerUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/builds/triggers/${triggerUuid}`;
+  const { kit, requests } = await fixture(async request => {
+    if (request.url === triggerUrl && request.method === 'DELETE') {
+      return response(403, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] });
+    }
+    throw new Error(`Unexpected provider request: ${request.method} ${request.url}`);
+  });
+  try {
+    const base = input();
+    await expect(kit.invokeAction('workers-teardown', {
+      ...base,
+      preparedNative: { ...base.preparedNative, triggerUuid },
+    })).rejects.toMatchObject({
+      code: 'deployment_access_denied',
+      data: { failureCause: { httpStatus: 403, nativeErrorCode: '10000' } },
+    });
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([['DELETE', triggerUrl]]);
+  } finally { await kit.dispose(); }
+});

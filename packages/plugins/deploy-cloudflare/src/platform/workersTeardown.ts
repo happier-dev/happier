@@ -21,16 +21,25 @@ function resourcePath(input: Selection): string {
   return `${root}/previews/${encodeURIComponent(previewId)}`;
 }
 
-/** Observation is read-only recovery; no retry or DELETE replay. The provider's
- * associated-resource deletion owns cleanup; no Account inventory is swept.
+/** Observation is read-only recovery; no retry or DELETE replay. Deleting a
+ * Worker does not remove its Workers Builds trigger, so an owned trigger is
+ * deleted explicitly (treating 404 as idempotent) while preserving the shared
+ * repo connection. No Account inventory is swept.
  */
 export async function teardownWorker(input: Selection, context: DeploymentContext, observeOnly = false): Promise<DeploymentTargetRoleResultV1> {
   const path = resourcePath(input);
   const accountId = input.providerIdentity.providerAccountId;
+  const triggerUuid = input.providerEnvironment.selection.kind === 'script'
+    ? input.preparedNative?.triggerUuid?.trim() || undefined
+    : undefined;
   return settleDeploymentTargetResourceRemovalV1({
     ...(observeOnly ? {} : { remove: async () => {
       const { failures: [failure] } = await removeWorkerTelemetryDestinations(context, accountId, input.targetLinkId, input.ownedTelemetryDestinations ?? []);
       if (failure) throw new PluginError({ code: failure.code, retryable: false });
+      if (triggerUuid) {
+        // https://developers.cloudflare.com/api/resources/workers_builds/subresources/triggers/methods/delete/
+        await requestTeardownResource(context, accountId, `/builds/triggers/${encodeURIComponent(triggerUuid)}`, ['write', 'DELETE']);
+      }
       return (await requestTeardownResource(context, accountId, path, ['write', 'DELETE'])).kind === 'absent';
     } }),
     observeAbsent: async () => (await requestTeardownResource(context, accountId, path, ['read', 'GET'])).kind === 'absent',
