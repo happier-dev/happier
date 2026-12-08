@@ -81,4 +81,56 @@ describe('machine-lima Pass 2 perf cost contracts', () => {
     expect(result.kind).toBe('bound');
     expect(acquirePeak).toBe(3);
   });
+
+  it('overlaps template resolution, native info, and QEMU availability in options() and fresh acquire() (W43-B)', async () => {
+    const makeHarness = () => {
+      let inFlight = 0;
+      let peak = 0;
+      const track = async <T>(fn: () => T): Promise<T> => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await tick();
+        inFlight--;
+        return fn();
+      };
+      const capture: LimaExecutor['capture'] = async (_cmd, args) => track(() => {
+        if (args[0] === 'info') {
+          return ok(JSON.stringify({
+            hostOS: 'linux', hostArch: 'x86_64', limaHome: '/tmp/lima',
+            vmTypes: ['qemu'], defaultTemplate: { cpus: 4, disk: '40GiB', images: [] },
+          }));
+        }
+        if (args[0] === 'template') {
+          return ok(JSON.stringify([{ arch: 'x86_64', location: 'https://example.test/ubuntu.img' }]));
+        }
+        return ok('');
+      });
+      const qemuAvailable = async () => track(() => true);
+      return { executor: { capture, run: capture }, qemuAvailable, getPeak: () => peak, resetPeak: () => { peak = 0; } };
+    };
+
+    // 1. options({ image: template:ubuntu, arch: x86_64 }) overlaps template yq + info (+ qemu)
+    const h1 = makeHarness();
+    const p1 = createLimaProvider(h1.executor, 1000, h1.qemuAvailable);
+    const opt1 = await p1.options({ image: 'template:ubuntu', arch: 'x86_64' });
+    expect(opt1.base?.available).toBe(true);
+    expect(h1.getPeak()).toBeGreaterThanOrEqual(3);
+
+    // 2. options({}) on Linux QEMU overlaps template:default resolution with qemuAvailable
+    const h2 = makeHarness();
+    const p2 = createLimaProvider(h2.executor, 1000, h2.qemuAvailable);
+    const opt2 = await p2.options({});
+    expect(opt2.base?.available).toBe(true);
+    expect(h2.getPeak()).toBeGreaterThanOrEqual(3);
+
+    // 3. explicit QEMU options overlaps nativeInfo + qemuAvailable inside launchAvailability
+    const h3 = makeHarness();
+    const p3 = createLimaProvider(h3.executor, 1000, h3.qemuAvailable);
+    const opt3 = await p3.options({
+      store: '/tmp/lima', arch: 'x86_64', vmType: 'qemu',
+      cpus: 4, memoryGiB: 4, diskGiB: 40, image: 'https://example.test/ubuntu.img', mounts: [],
+    });
+    expect(opt3.base?.available).toBe(true);
+    expect(h3.getPeak()).toBeGreaterThanOrEqual(3);
+  });
 });

@@ -188,7 +188,24 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       id: { pluginId: LIMA_PLUGIN_ID, localId: dependencyId } }, status: readiness[index] ? 'available' as const : 'unavailable' as const })),
       ...(available ? {} : { code: 'qemu_unavailable' }) };
   }
-  async function launchAvailability(launch: Pick<LimaLaunch, 'arch' | 'vmType'>, observedInfo?: Awaited<ReturnType<typeof nativeInfo>>) {
+  async function launchAvailability(
+    launch: Pick<LimaLaunch, 'arch' | 'vmType'>,
+    observedInfo?: Awaited<ReturnType<typeof nativeInfo>>,
+    observedQemu?: Promise<Awaited<ReturnType<typeof requireQemu>>>,
+  ) {
+    if (observedInfo === undefined && launch.vmType === 'qemu') {
+      const [infoResult, qemuResult] = await Promise.allSettled([
+        nativeInfo(),
+        observedQemu ?? requireQemu(launch.arch),
+      ]);
+      if (infoResult.status === 'rejected') throw infoResult.reason;
+      const info = infoResult.value;
+      if (!info.vmTypes.includes(launch.vmType)) {
+        return { available: false, code: 'lima_driver_unavailable' };
+      }
+      if (qemuResult.status === 'rejected') throw qemuResult.reason;
+      return qemuResult.value;
+    }
     const info = observedInfo ?? await nativeInfo();
     // Native VZ cannot emulate the other architecture. QEMU qualification is
     // per selected guest architecture, not inferred from the controller's CPU.
@@ -196,7 +213,7 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       || (launch.vmType === 'vz' && (info.hostOS !== 'darwin' || launch.arch !== info.hostArch))) {
       return { available: false, code: 'lima_driver_unavailable' };
     }
-    return launch.vmType === 'qemu' ? requireQemu(launch.arch) : { available: true };
+    return launch.vmType === 'qemu' ? await (observedQemu ?? requireQemu(launch.arch)) : { available: true };
   }
   function requireGuestResource(rawResource: LimaResource) {
     const resource = LimaResourceSchema.parse(rawResource);
@@ -231,15 +248,44 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
     async options(rawQuery: unknown): Promise<MachineProvisionerOptionsResultV1> {
       let query = LimaOptionsInputSchema.parse(rawQuery);
       let templateInfo: Awaited<ReturnType<typeof nativeInfo>> | undefined;
+      let prefetchedQemu: Promise<Awaited<ReturnType<typeof requireQemu>>> | undefined;
+      let prefetchedQemuArch: 'aarch64' | 'x86_64' | undefined;
       // A template selector is not a disk-image location. Resolve it at review
       // using Lima's existing inherited-image projection, before saving/spending.
       if (query.image?.startsWith('template:')) {
-        if (query.arch === undefined) templateInfo = await nativeInfo();
-        let image: string | undefined;
-        try { image = await resolveTemplateImage(query.image, query.arch ?? templateInfo?.hostArch); }
-        catch (error) { return projectMachineProvisionerActionFailure(error, () => { throw new PluginError({ code: 'lima_image_unavailable' }); }); }
-        if (!image) throw new PluginError({ code: 'lima_image_unavailable' });
-        query = { ...query, image };
+        if (query.arch === undefined) {
+          templateInfo = await nativeInfo();
+          const targetArch = templateInfo.hostArch as 'aarch64' | 'x86_64';
+          const effectiveVmType = query.vmType ?? templateInfo.defaultTemplate?.vmType ?? (templateInfo.hostOS === 'darwin' ? 'vz' : 'qemu');
+          if (effectiveVmType === 'qemu' && templateInfo.vmTypes.includes('qemu')) {
+            prefetchedQemuArch = targetArch;
+            prefetchedQemu = requireQemu(targetArch);
+            prefetchedQemu.catch(() => undefined);
+          }
+          let image: string | undefined;
+          try { image = await resolveTemplateImage(query.image, targetArch); }
+          catch (error) { return projectMachineProvisionerActionFailure(error, () => { throw new PluginError({ code: 'lima_image_unavailable' }); }); }
+          if (!image) throw new PluginError({ code: 'lima_image_unavailable' });
+          query = { ...query, image };
+        } else {
+          const infoPromise = nativeInfo();
+          if (query.vmType !== 'vz') {
+            prefetchedQemuArch = query.arch;
+            prefetchedQemu = requireQemu(query.arch);
+            prefetchedQemu.catch(() => undefined);
+          }
+          const [imageResult, infoResult] = await Promise.allSettled([
+            resolveTemplateImage(query.image, query.arch),
+            infoPromise,
+          ]);
+          if (imageResult.status === 'rejected') {
+            return projectMachineProvisionerActionFailure(imageResult.reason, () => { throw new PluginError({ code: 'lima_image_unavailable' }); });
+          }
+          if (!imageResult.value) throw new PluginError({ code: 'lima_image_unavailable' });
+          if (infoResult.status === 'rejected') throw infoResult.reason;
+          templateInfo = infoResult.value;
+          query = { ...query, image: imageResult.value };
+        }
       }
       // Project files use the guest filesystem; host mounts are not placement inputs.
       const explicit = LimaLaunchSchema.safeParse({ ...query, mounts: query.mounts ?? [] });
@@ -248,10 +294,16 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       const info = templateInfo ?? (explicit.success ? undefined : await nativeInfo());
       const template = info?.defaultTemplate;
       const arch = query.arch ?? info?.hostArch;
+      const effectiveVmType = query.vmType ?? (template?.vmType ?? (info?.hostOS === 'darwin' ? 'vz' : 'qemu'));
       let defaultImage = query.image ?? templateImage(template?.images, arch);
       // Lima 2.2.1 info leaves base templates unresolved: an inherited image
       // can be absent while the other native defaults are already known.
       if (defaultImage === undefined && info) {
+        if (!prefetchedQemu && effectiveVmType === 'qemu' && (arch === 'aarch64' || arch === 'x86_64') && info.vmTypes.includes('qemu')) {
+          prefetchedQemuArch = arch;
+          prefetchedQemu = requireQemu(arch);
+          prefetchedQemu.catch(() => undefined);
+        }
         try {
           // Lima 2.1+ template yq embeds base templates before querying. Its
           // built-in JSON projection avoids a second process or YAML parser.
@@ -269,7 +321,11 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       const launch = parsed.data;
       if (launch.store !== undefined) validateLimaStore(launch.store);
       const availability = launch.arch !== undefined && launch.vmType !== undefined
-        ? await launchAvailability({ arch: launch.arch, vmType: launch.vmType }, info) : { available: false };
+        ? await launchAvailability(
+            { arch: launch.arch, vmType: launch.vmType },
+            info,
+            launch.vmType === 'qemu' && prefetchedQemuArch === launch.arch ? prefetchedQemu : undefined,
+          ) : { available: false };
       const size = launch.cpus !== undefined && launch.memoryGiB !== undefined && launch.diskGiB !== undefined
         ? { id: `${launch.cpus}/${launch.memoryGiB}/${launch.diskGiB}`,
         title: machinePresentationLabel('customSize'),
