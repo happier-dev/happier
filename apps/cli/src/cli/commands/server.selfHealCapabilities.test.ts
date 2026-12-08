@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { reloadConfiguration } from '@/configuration';
+// Load the settings lock's process inspection dependency during test collection.
+import '@/daemon/doctor';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { handleServerCommand } from './server';
 
