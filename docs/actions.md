@@ -9151,7 +9151,8 @@ reached through the current plugin runtime owner and activate only when selected
 for delivery. A Workflow caller without an explicit `open` link defaults to its
 own run; explicit links are checked for visibility by the Account host. The Activity
 owner's existing request-id replay suppression applies to Notify me delivery.
-The optional attachment contract carries `{cid?, filename, mime, bytes}`. Email
+The Notify me Action input carries `{cid?, filename, mime, bytesBase64}`. Its
+host decodes those bytes for the channel attachment contract. Email
 uses CID images; Slack, Telegram and Discord use their channel file transports.
 A selected channel without attachment support returns its typed refusal instead
 of silently dropping the report image. Email delivery uses the configured
