@@ -4908,14 +4908,16 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.binding.actionId === SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1
         && proof.method.toUpperCase() === 'GET' && proof.body === undefined) {
         if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
-        // Rail admission opens only a named authorized Session. The existing
+        // Rail admission opens only a Session in the signed Session set. The existing
         // detail route retains access/projection policy; no list or Account
         // content read is granted by the pin's installed-Machine signature.
         const detail = /^\/v2\/sessions\/([^/?#]+)(\?accessProjectionVersion=1)?$/u.exec(proof.path);
         if (detail) {
             try {
-                const parsed = SessionOrganizationPinSetInputSchema.safeParse({ sessionId: decodeURIComponent(detail[1]), pinned: true });
-                return parsed.success && proof.path === `/v2/sessions/${encodeURIComponent(parsed.data.sessionId)}${detail[2] ?? ''}`;
+                const sessionId = decodeURIComponent(detail[1]);
+                const parsed = SessionOrganizationPinSetInputSchema.safeParse({ sessionIds: [sessionId], pinned: true });
+                return parsed.success && verified.binding.sessionIds?.includes(sessionId) === true
+                    && proof.path === `/v2/sessions/${encodeURIComponent(sessionId)}${detail[2] ?? ''}`;
             } catch { return false; }
         }
         return false;
