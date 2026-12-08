@@ -433,10 +433,13 @@ describe('current runtime membership replacement', () => {
             expect(wrongScope.statusCode).toBe(404);
             const deniedTeam = await list({ serverId, scope: { kind: 'team', teamId: team.id } }, outsider.id);
             expect(deniedTeam.statusCode).toBe(404);
-            await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
+            // A changed Artifact head invalidates only the link that still names the previous revision.
+            await db.artifact.update({ where: { id: a.link.contentArtifactId }, data: { headerVersion: { increment: 1 } } });
             const incomplete = await list({ serverId, scope: accountScope });
             expect(incomplete.statusCode, incomplete.body).toBe(200);
-            expect(incomplete.json()).toMatchObject({ items: [], nextCursor: null, coverage: 'partial' });
+            expect(incomplete.json()).toMatchObject({
+                items: [{ targetLink: { id: b.link.id } }], nextCursor: null, coverage: 'partial',
+            });
             expect(incomplete.body).not.toContain(a.link.id);
         });
     });
