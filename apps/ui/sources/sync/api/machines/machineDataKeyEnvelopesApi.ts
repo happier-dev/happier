@@ -13,6 +13,16 @@ import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestrat
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
+import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
+
+/** A shipped phone without its required native worker names that cause, not an unavailable Machine. */
+async function carryNativeWorkerFailure<T>(open: () => Promise<T>): Promise<T> {
+    try {
+        return await open();
+    } catch (error) {
+        throw error instanceof NativeCryptoWorkerUnavailableError ? new MachineDataKeyPreparationErrorV1(error.code) : error;
+    }
+}
 
 /** One captured Home/Account authority owns the entire physical continuation. */
 export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
@@ -20,6 +30,8 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
     machineId: string;
     /** First observation from this scope's authenticated list; never a warm display row. */
     initialMachineRow?: MachinePublishedRowV1;
+    /** Automatic wakes settle on an empty first census without a second confirmation GET. */
+    settleOnEmptyFirstPage?: boolean;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
     /** Trusted lifecycle dependency, never a public grant/Action parameter. */
@@ -79,6 +91,7 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
             return prepareCurrentMachineDataKeyEnvelopes({
                 serverId: authority.scope.serverId, machineId: params.machineId,
                 isHostScopeCurrent: isCurrent,
+                ...(params.settleOnEmptyFirstPage !== undefined ? { settleOnEmptyFirstPage: params.settleOnEmptyFirstPage } : {}),
                 ...(contentKeyPreparation ? {
                     ownerPreparation: {
                         accountId: authority.scope.accountId,
@@ -112,7 +125,7 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                         },
                     },
                 } : {}),
-                resolveTransferableMachineDataKey: async page => {
+                resolveTransferableMachineDataKey: page => carryNativeWorkerFailure(async () => {
                     if (params.resolveTransferableMachineDataKey) return params.resolveTransferableMachineDataKey(page);
                     // The authenticated Manage worklist owns permission and currentness. Foreign
                     // tuples only exist after conditional recipient delivery. The custodian's
@@ -131,7 +144,7 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                         ...authority.scope, dataKeyPurpose: 'machine', workClass: 'interactive',
                         signal: guard.signal, shouldContinue: isCurrent,
                     });
-                },
+                }),
                 transport: {
                     fetchPage: async cursor => {
                         const query = new URLSearchParams({ state: 'action_required' });
@@ -237,6 +250,7 @@ export async function prepareMachineDataKeyEnvelopesForMachines(params: Readonly
             : undefined;
         const result: Promise<void> = prepareMachineDataKeyEnvelopesDetachedForScope({ scope: params.scope, machineId: machine.id,
             ...(initialMachineRow ? { initialMachineRow } : {}),
+            settleOnEmptyFirstPage: true,
             isCurrent: params.isCurrent }).then(prepared => {
             if (prepared.kind !== 'prepared') entry.unprepared = true;
             if (entry.invalidated || !params.isCurrent()) {

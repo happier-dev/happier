@@ -1828,13 +1828,10 @@ export class ApiMachineClient {
             const credential = await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null);
             const accountId = readAccountIdFromToken(this.token);
             if (!credential || credential.token !== this.token || !accountId || signal.aborted || this.projectionSchedulingClosed) return null;
-            const isCurrent = async () => !signal.aborted && !this.projectionSchedulingClosed
-                && this.isActiveTransportGeneration(transportGeneration)
-                && configuration.activeServerId === machineRuntimeServerId
-                && isDeepStrictEqual(await readStoredCredentialsForServerId(machineRuntimeServerId).catch(() => null), credential);
-            const stillCurrent = !signal.aborted && !this.projectionSchedulingClosed
+            const isCurrent = () => !signal.aborted && !this.projectionSchedulingClosed
                 && this.isActiveTransportGeneration(transportGeneration)
                 && configuration.activeServerId === machineRuntimeServerId;
+            const stillCurrent = isCurrent();
             return stillCurrent ? { credential, accountId, isCurrent, transportGeneration } : null;
         };
         this.wakeMachineContentRootUpgrades = (wake, signal) => {
@@ -1883,20 +1880,29 @@ export class ApiMachineClient {
                 import('./machineAccessGrantEnvelopeHost'),
                 import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass'),
             ]);
-            for (const result of results) {
-                if (result.status !== 'found') continue;
-                const { machineId, machine } = result;
+            const eligibleMachines = results.filter(result => {
+                if (result.status !== 'found') return false;
+                const { machine } = result;
                 const access = machine.access;
                 // The Home owns recipient-work projection and inherited Manage access.
                 // Keep custodian recovery eligible when the normal projection has no work fact.
-                if (machine.recipientWorkPending === false || access?.role !== 'manage'
-                    || (access.custodian.accountId !== accountId && (access.accessState !== 'ready' || access.resourceMode !== 'e2ee'))) continue;
-                if (!await isCurrent()) return;
-                await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'machine-data-key-envelopes', machineId]),
-                    () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
-                        serverHttpBaseUrl, machineId, signal, initialMachineRow: machine,
-                        isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }));
-            }
+                return !(machine.recipientWorkPending === false || access?.role !== 'manage'
+                    || (access.custodian.accountId !== accountId && (access.accessState !== 'ready' || access.resourceMode !== 'e2ee')));
+            });
+            const machineConcurrency = Math.min(4, eligibleMachines.length);
+            let nextMachineIndex = 0;
+            await Promise.all(Array.from({ length: machineConcurrency }, async () => {
+                while (nextMachineIndex < eligibleMachines.length) {
+                    if (!isCurrent()) return;
+                    const result = eligibleMachines[nextMachineIndex++]!;
+                    if (result.status !== 'found') continue;
+                    const { machineId, machine } = result;
+                    await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'machine-data-key-envelopes', machineId]),
+                        () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
+                            serverHttpBaseUrl, machineId, signal, initialMachineRow: machine,
+                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }));
+                }
+            }));
         };
         this.prepareSessionRecipientEnvelopes = async (sessionIds, signal) => {
             if (sessionIds.length === 0) return;
@@ -1908,22 +1914,28 @@ export class ApiMachineClient {
                 import('./sessionAccessGrantEnvelopeHost'),
                 import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass'),
             ]);
-            for (const sessionId of new Set(sessionIds)) {
-                if (!await isCurrent()) return;
-                try {
-                    await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'session-data-key-envelopes', sessionId]),
-                        () => prepareSessionRecipientEnvelopes({ credentials: credential, sessionId, signal,
-                            serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
-                            isScopeCurrent: () => !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration) }));
-                } catch (error) {
-                    signal.throwIfAborted();
-                    // Delivery never holds the Account cursor: a queued `share` can outlive this
-                    // holder's Manage access, and an undelivered key stays visibly pending.
-                    logger.warn('[API MACHINE] Session recipient key delivery stopped', {
-                        sessionId, code: error instanceof Error && 'code' in error ? error.code : 'unknown',
-                    });
+            const uniqueSessionIds = [...new Set(sessionIds)];
+            const sessionConcurrency = Math.min(4, uniqueSessionIds.length);
+            let nextSessionIndex = 0;
+            await Promise.all(Array.from({ length: sessionConcurrency }, async () => {
+                while (nextSessionIndex < uniqueSessionIds.length) {
+                    if (!isCurrent()) return;
+                    const sessionId = uniqueSessionIds[nextSessionIndex++]!;
+                    try {
+                        await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'session-data-key-envelopes', sessionId]),
+                            () => prepareSessionRecipientEnvelopes({ credentials: credential, sessionId, signal,
+                                serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
+                                isScopeCurrent: () => !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration) }));
+                    } catch (error) {
+                        signal.throwIfAborted();
+                        // Delivery never holds the Account cursor: a queued `share` can outlive this
+                        // holder's Manage access, and an undelivered key stays visibly pending.
+                        logger.warn('[API MACHINE] Session recipient key delivery stopped', {
+                            sessionId, code: error instanceof Error && 'code' in error ? error.code : 'unknown',
+                        });
+                    }
                 }
-            }
+            }));
         };
         this.machineContentContext = { codec: createMachineContentCodec(this.machine), ready: true };
         this.sessionSyncPendingInputServerContractController =
@@ -3494,7 +3506,8 @@ export class ApiMachineClient {
                     custodianAccountId, machineId: this.machine.id, installationId,
                     role: 'manage' as const, encryptionMode: this.machineContentCodec.mode });
                 const request = { method: `${this.machine.id}:${method}`, params, machineAdmission, signal,
-                    callerAuthority: options.verifiedPeerAuthority ?? 'account_automation' as const };
+                    callerAuthority: options.verifiedPeerAuthority ?? 'account_automation' as const,
+                    verifiedCustodianDirectPeer: true as const };
                 // The admission owner turns boundary failures into a typed refusal; anything it
                 // throws is a defect the direct route reports as a handler failure (flow.errored).
                 const admissionResult = await authorizeMachineRpcRequest(request, this.machineRpcAdmissionBoundary);

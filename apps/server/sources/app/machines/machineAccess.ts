@@ -1126,8 +1126,17 @@ async function managerAccessInTx(tx: Tx, input: MachineActor, options: Readonly<
         && classifyMachineAvailabilityState(row) === 'available'
         ? { row, callerDataEncryptionKey: callerDataEncryptionKeyFromFacts(row, access, material) } : null;
 }
-async function mutationImpactInTx(tx: Tx, machineId: string, accountIds: readonly string[]) {
-    return captureMachineAccessImpactsInTx(tx, { machineIds: [machineId], accountIds });
+async function mutationImpactInTx(
+    tx: Tx,
+    machineId: string,
+    accountIds: readonly string[],
+    expandedMachineIds?: readonly string[],
+) {
+    return captureMachineAccessImpactsInTx(tx, {
+        machineIds: [machineId],
+        accountIds,
+        ...(expandedMachineIds ? { expandedMachineIds } : {}),
+    });
 }
 async function publishMutationInTx(tx: Tx, impacts: Awaited<ReturnType<typeof mutationImpactInTx>>) {
     return applyMachineAccessImpactsWithPostStateInTx(tx, { impacts: impacts.values(), grantRosterChanged: true });
@@ -1141,34 +1150,42 @@ export async function lockMachinePublicationInTx(tx: Tx, machineId: string): Pro
     }
 }
 
+export type MachineAccessPublicationLockSnapshot = Readonly<{
+    expandedMachineIds: readonly string[];
+    audienceByMachine: ReadonlyMap<string, readonly string[]>;
+}>;
+
 /** Fence existing and prospective recipients before authority, key or grant reads. */
-export async function acquireMachineAccessPublicationLocksInTx(tx: Tx, machineId: string, principal?: PrincipalRefV1): Promise<void> {
+export async function acquireMachineAccessPublicationLocksInTx(
+    tx: Tx,
+    machineId: string,
+    principal?: PrincipalRefV1,
+): Promise<MachineAccessPublicationLockSnapshot | undefined> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
-    if (provider === 'sqlite') return;
-    const readAudience = async () => {
-        const machineIds = await expandMachineIdsWithManagedGuestsInTx(tx, [machineId]);
-        const accountIds = [...new Set([...(await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds)).values()].flat())];
-        if (principal?.kind === 'account') accountIds.push(principal.accountId);
-        else if (principal?.kind === 'team') {
-            const team = await tx.team.findUnique({ where: { id: principal.teamId },
-                select: { memberships: { select: { accountId: true } } } });
-            accountIds.push(...team?.memberships.map(member => member.accountId) ?? []);
-        } else if (principal?.kind === 'group') {
-            const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId },
-                select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } });
-            accountIds.push(...group?.memberships.map(member => member.teamMembership.accountId) ?? []);
-        }
-        return accountIds;
-    };
-    const captured = new Set(await readAudience());
+    if (provider === 'sqlite') return undefined;
+    const expandedMachineIds = await expandMachineIdsWithManagedGuestsInTx(tx, [machineId]);
+    const audienceByMachine = await readMachineAudienceAccountIdsForMachinesInTx(tx, expandedMachineIds);
+    const accountIds = [...new Set([...audienceByMachine.values()].flat())];
+    if (principal?.kind === 'account') accountIds.push(principal.accountId);
+    else if (principal?.kind === 'team') {
+        const team = await tx.team.findUnique({ where: { id: principal.teamId },
+            select: { memberships: { select: { accountId: true } } } });
+        accountIds.push(...team?.memberships.map(member => member.accountId) ?? []);
+    } else if (principal?.kind === 'group') {
+        const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId },
+            select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } });
+        accountIds.push(...group?.memberships.map(member => member.teamMembership.accountId) ?? []);
+    }
+    const captured = new Set(accountIds);
     await acquireAccountChangePublicationLocksInTx(tx, [...captured], { includeSingleAccount: true });
     await lockMachinePublicationInTx(tx, machineId);
+    return { expandedMachineIds, audienceByMachine };
     // Materialization consumes the admitted audience; terminal publication
     // retains its locked CAS checks without repeating recipient discovery.
 }
 /** Idempotent per-principal grants; Manage can delegate Manage without replacing custody. */
 export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Readonly<{ principal: PrincipalRefV1; level: 'view' | 'admin' }>): Promise<MachineAccessMutationResultV1> {
-    await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
+    const locked = await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
     const row = await managerInTx(tx, input);
     if (!row) return refusal('access_denied');
     if (row.kind !== 'persistent') return refusal('unsupported_operation');
@@ -1206,7 +1223,7 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
     const changed = previous?.accessLevel !== input.level;
     const published = changed
         ? await (async () => {
-            const impacts = await mutationImpactInTx(tx, row.id, [...new Set([row.accountId, ...targetAccountIds])]);
+            const impacts = await mutationImpactInTx(tx, row.id, [...new Set([row.accountId, ...targetAccountIds])], locked?.expandedMachineIds);
             await upsert();
             return publishMutationInTx(tx, impacts);
         })()
@@ -1238,9 +1255,9 @@ export async function removeMachineAccessGrantInTx(tx: Tx, input: MachineActor &
         const group = await tx.teamGroup.findUnique({ where: { id: principal.groupId }, select: { teamId: true } });
         if (!group || group.teamId !== principal.teamId) return refusal('principal_not_found');
     }
-    const before = await resolveCurrentMachineRecipientAccountIdsInTx(tx, row.id);
+    const before = locked?.audienceByMachine.get(row.id) ?? await resolveCurrentMachineRecipientAccountIdsInTx(tx, row.id);
     const roleSubjectId = principal.kind === 'account' ? principal.accountId : input.actorAccountId;
-    const impacts = await mutationImpactInTx(tx, row.id, [...new Set([...before, roleSubjectId])]);
+    const impacts = await mutationImpactInTx(tx, row.id, [...new Set([...before, roleSubjectId])], locked?.expandedMachineIds);
     const deleted = principal.kind === 'account' ? await tx.machineGrant.deleteMany({ where: { principalKind: 'account', machineId: row.id, accountId: principal.accountId } })
         : principal.kind === 'team' ? await tx.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: row.id, teamId: principal.teamId } })
             : await tx.machineGrant.deleteMany({ where: { principalKind: 'group', machineId: row.id, teamGroupId: principal.groupId } });

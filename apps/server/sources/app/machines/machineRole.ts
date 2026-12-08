@@ -16,7 +16,7 @@ type MachineAdmissionFacts = MachineAdmissionStorageFacts & ReturnType<typeof pr
 
 // Bulk role maps need current permission facts, not Machine content or key material.
 export const MACHINE_PERMISSION_FACTS_SELECT = {
-    id: true, kind: true, accountId: true,
+    id: true, kind: true, accountId: true, installationId: true,
     managedResource: { select: { custodianAccountId: true, controllerMachineId: true } },
     account: { select: { status: true } },
     ...machineGrantRelationsSelect(),

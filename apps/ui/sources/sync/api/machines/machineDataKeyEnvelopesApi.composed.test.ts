@@ -57,7 +57,32 @@ describe('captured Machine recipient preparation transport', () => {
             await prepareMachineDataKeyEnvelopesForMachines({ scope: { serverId: home.homes.resource!.id, accountId: 'alice' },
                 machines: [row], publishedRows: [row], recipientChangeCursors: new Map(), isCurrent: () => true });
             expect(home.requests.filter(request => request.path.endsWith('/data-key-envelopes')).map(request => request.method))
-                .toEqual(['GET', 'GET']);
+                .toEqual(['GET']);
+        } finally { await home.dispose(); }
+    });
+
+    it('reports an unavailable shipped phone worker instead of an unavailable Machine', async () => {
+        const secret = new Uint8Array(32).fill(63);
+        const author = await Encryption.create(secret);
+        author.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        const envelope = encodeBase64(await author.encryptEncryptionKey(new Uint8Array(32).fill(12), { suite: 'legacy', purpose: 'machine' }));
+        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://native-worker-unavailable.test',
+            accountId: 'alice', accountMode: 'e2ee',
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } }],
+            route: request => request.path.endsWith('/data-key-envelopes') ? Response.json({
+                machineId: 'shared-machine', custodianAccountId: 'carol', encryptionMode: 'e2ee',
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(envelope)),
+                callerDataEncryptionKey: envelope, nextCursor: null,
+                content: { metadata: '', metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [],
+            }) : undefined });
+        const { NativeCryptoWorkerUnavailableError, NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON } = await import('@/sync/encryption/nativeCryptoWorker/types');
+        try {
+            await expect(prepareMachineDataKeyEnvelopesForScope({ scope: { serverId: home.homes.resource!.id, accountId: 'alice' },
+                machineId: 'shared-machine', isCurrent: () => true,
+                resolveTransferableMachineDataKey: async () => {
+                    throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+                } })).resolves.toEqual({ kind: 'unavailable', code: 'native_crypto_worker_unavailable' });
         } finally { await home.dispose(); }
     });
 
@@ -114,14 +139,14 @@ describe('captured Machine recipient preparation transport', () => {
             const pendingIds = new Set([ids[3]!, ids[17]!, changedId]);
             machines = machines.map(machine => ({ ...machine, recipientWorkPending: pendingIds.has(machine.id) }));
             await refresh();
-            expect(reads()).toHaveLength(pendingIds.size * 2);
+            expect(reads()).toHaveLength(pendingIds.size);
             const beforeNavigation = reads().length;
             await refresh();
             expect(reads()).toHaveLength(beforeNavigation);
             const beforeRecipientChange = reads().length;
             recipientChangeCursors.set(changedId, 1);
             await refresh();
-            expect(reads().slice(beforeRecipientChange).map(request => request.path.split('/')[3])).toEqual([changedId, changedId]);
+            expect(reads().slice(beforeRecipientChange).map(request => request.path.split('/')[3])).toEqual([changedId]);
         } finally { await home.dispose(); }
     });
 
@@ -457,7 +482,7 @@ describe('captured Machine recipient preparation transport', () => {
                 const changedWhileRunning = refresh(10);
                 release.resolve();
                 await Promise.all([oldPass, changedWhileRunning]);
-                expect(censusReads() - before).toBe(6);
+                expect(censusReads() - before).toBe(4);
                 const revokedEntered = createDeferred<void>();
                 const revokedRelease = createDeferred<void>();
                 censusGate = revokedRelease.promise;
@@ -473,16 +498,16 @@ describe('captured Machine recipient preparation transport', () => {
                 await Promise.all([beforeAccessChange, afterAccessChange]);
                 // The completed pass delivered the key. Re-admitting Manage
                 // with a settled work fact and the same cursor needs no pass.
-                expect(censusReads() - before).toBe(8);
+                expect(censusReads() - before).toBe(5);
                 censusGate = undefined;
                 revision++;
                 machine.keyBasis = row().keyBasis;
                 await refresh(13); // Content revisions on the same owner envelope are not recipient demand.
-                expect(censusReads() - before).toBe(8);
+                expect(censusReads() - before).toBe(5);
                 machine.metadataVersion = revision;
                 machine.daemonStateVersion = revision;
                 await refresh(14);
-                expect(censusReads() - before).toBe(8); // Hydrating that same published basis is not another input change.
+                expect(censusReads() - before).toBe(5); // Hydrating that same published basis is not another input change.
                 recipientChangeCursors.set(machine.id, 5);
                 delivered = null;
                 recipientBindingAvailable = false;

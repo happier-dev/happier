@@ -3,7 +3,7 @@ import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
+import { hasRetainedMachineServiceResource, useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
 import type { MachineServicesListState } from './useMachineServices';
 import { machineServicesListProjection } from './machineServicesListProjection';
 
@@ -27,18 +27,31 @@ export function useAdmittedMachineServicesList(input: ListQuery | null, lifetime
     MachineServicesListState & Readonly<{ firstInventoryCount: number | null; coverage: 'managed_services' | null; refresh(): Promise<void> }> {
     const { serverId, machineId, environmentId, composeService, preflight } = input ?? {};
     const active = input?.active ?? false;
-    const reference = React.useMemo<ListReference | null>(() => serverId === undefined || machineId === undefined ? null : ({
-        hostRead: 'machines.services.list', input: { serverId, machineId,
-            ...(environmentId ? { environmentId } : {}),
-            ...(composeService ? { composeService } : {}),
-            ...(preflight ? { preflight } : {}) },
-    }), [serverId, machineId, environmentId, composeService, preflight]);
+    const unfilteredReference = React.useMemo<ListReference | null>(() => serverId === undefined || machineId === undefined ? null : ({
+        hostRead: 'machines.services.list', input: { serverId, machineId },
+    }), [serverId, machineId]);
+    const reuseUnfiltered = Boolean(environmentId && !composeService && !preflight
+        && hasRetainedMachineServiceResource(lifetime, unfilteredReference));
+    const reference = React.useMemo<ListReference | null>(() => serverId === undefined || machineId === undefined ? null : (
+        reuseUnfiltered ? unfilteredReference : {
+            hostRead: 'machines.services.list', input: { serverId, machineId,
+                ...(environmentId ? { environmentId } : {}),
+                ...(composeService ? { composeService } : {}),
+                ...(preflight ? { preflight } : {}) },
+        }
+    ), [serverId, machineId, environmentId, composeService, preflight, reuseUnfiltered, unfilteredReference]);
     const resource = useMachineServiceResource({ accountLifetime: lifetime, reference,
         resolving, active, follow: true, projection: machineServicesListProjection });
     const value = resource?.value;
+    const rows = React.useMemo(() => {
+        if (value?.kind !== 'snapshot') return null;
+        return reuseUnfiltered && environmentId
+            ? value.services.filter(row => row.environmentId === environmentId)
+            : value.services;
+    }, [value, reuseUnfiltered, environmentId]);
     const readAt = React.useMemo(() => value ? Date.now() : null, [value]);
     return {
-        rows: value?.kind === 'snapshot' ? value.services : null,
+        rows,
         firstInventoryCount: value?.firstInventoryCount ?? null,
         coverage: value?.kind === 'snapshot' ? value.coverage ?? null : null,
         unavailable: value?.kind === 'unavailable' ? value.reason

@@ -616,7 +616,7 @@ describe('memberCliRuntime mutagen agent publishing and resolution', () => {
       expect(fdReadCalls).toBe(0);
       expect(hashedBytes).toBeLessThan(16 * 1024);
 
-      // Launch-time resolveAgentIsolationMemberNativeAgent MUST still hash directly from the open FD.
+      // Launch-time resolveAgentIsolationMemberNativeAgent reuses the verified inode+mtime+ctime+size cache.
       fdReadCalls = 0;
       hashedBytes = 0;
       expect(await resolveAgentIsolationMemberNativeAgent({
@@ -624,8 +624,8 @@ describe('memberCliRuntime mutagen agent publishing and resolution', () => {
         memberCliExecutablePath: runtime.executable,
         boundary,
       })).toEqual({ executablePath: publishedAgentPath });
-      expect(fdReadCalls).toBeGreaterThan(0);
-      expect(hashedBytes).toBeGreaterThanOrEqual(agentBytes.byteLength);
+      expect(fdReadCalls).toBe(0);
+      expect(hashedBytes).toBe(0);
 
       // Replacing the published binary immediately invalidates the cache and fails closed.
       await chmod(mutagenDir, 0o755);

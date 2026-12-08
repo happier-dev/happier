@@ -1,4 +1,3 @@
-import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
@@ -461,7 +460,6 @@ export function registerTerminalAuthRequestRoutes(
             return { status: "success", receipt } as const;
         };
         const outcome = await inTx(async (tx) => {
-            if (!await admitPairingApproverInTx(tx, request)) return { status: "not_found" } as const;
             const authRequest = await tx.terminalAuthRequest.findUnique({
                 where: { publicKey: publicKeyHex },
             });

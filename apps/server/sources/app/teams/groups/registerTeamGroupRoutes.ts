@@ -12,6 +12,9 @@ import {
     TeamGroupRefInputV1Schema,
     TeamGroupUpdateInputV1Schema,
     TeamGroupV1Schema,
+    TEAM_GROUPS_LIST_BATCH_PATH_V1,
+    TeamGroupsListBatchInputV1Schema,
+    TeamGroupsListBatchResultV1Schema,
     TeamGroupsListInputV1Schema,
     TeamGroupsPageV1Schema,
     TeamLabelEnvelopeRepairsV1Schema,
@@ -40,6 +43,7 @@ import {
     createTeamGroupForActorInTx,
     getTeamGroupForActorInTx,
     listTeamGroupMembersForActorInTx,
+    listTeamGroupsBatchForActorInTx,
     listTeamGroupsForActorInTx,
     removeTeamGroupMemberForActorInTx,
     restoreTeamGroupForActorInTx,
@@ -141,6 +145,27 @@ export function registerTeamGroupRoutes(app: Fastify) {
         }));
         if (!result.ok) return fail(reply, result.error);
         return reply.send(result.value);
+    });
+
+    teamsApp.post(TEAM_GROUPS_LIST_BATCH_PATH_V1, {
+        preHandler: app.authenticate,
+        attachValidation: true,
+        schema: {
+            body: TeamGroupsListBatchInputV1Schema,
+            response: { 200: TeamGroupsListBatchResultV1Schema, ...TEAM_ERROR_RESPONSES },
+        },
+    }, async (request, reply) => {
+        if (request.validationError) return fail(reply, "invalid_team_input");
+        if (request.authTokenKind !== "account" || request.authAuthority !== "present_user") {
+            return fail(reply, "team_forbidden");
+        }
+        const results = await inReadSnapshot(tx => listTeamGroupsBatchForActorInTx(tx, {
+            actorAccountId: request.userId,
+            archived: request.body.archived,
+            items: request.body.items,
+            authentication: readTeamOperationAuthenticationFromRequest(request),
+        }));
+        return reply.send({ v: 1, results });
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.groups.get", "POST"), {

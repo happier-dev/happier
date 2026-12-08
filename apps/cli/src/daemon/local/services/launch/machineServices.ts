@@ -255,33 +255,54 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if ('row' in candidate) failedRows.push(candidate.row);
                 else handles.push(candidate);
             }
-            const readRow = async (handle: ServiceHandle) => {
-                // Explicit list demand samples accounting; Resource snapshots project retained facts.
-                if (!selection.preflight && request.actionId === 'machines.services.list' && !request.context?.machineServicesListResource && handle.readAccounting) {
-                    await accounting(handle, request.signal);
-                }
+            const sampleAccountingForHandles = async (handlesToSample: readonly ServiceHandle[]) => {
+                if (selection.preflight || request.actionId !== 'machines.services.list' || request.context?.machineServicesListResource) return;
+                const readable = handlesToSample.filter(handle => handle.readAccounting);
+                if (readable.length === 0) return;
+                const prepared = await Promise.allSettled(readable.map(handle => 'captureAccounting' in handle
+                    ? handle.captureAccounting?.(request.signal) : undefined));
+                const captures = prepared.flatMap(entry => entry.status === 'fulfilled' && entry.value ? [entry.value] : []);
+                const batches = captures.length
+                    ? (await import('./nativeComposeLifecycle')).readNativeComposeAccountingBatches(captures, request.signal)
+                    : undefined;
+                await Promise.all(readable.map(async (handle, index) => {
+                    const entry = prepared[index]!;
+                    const batch = entry.status === 'fulfilled' && entry.value ? batches?.get(entry.value) : undefined;
+                    await accounting(handle, request.signal, batch);
+                }));
+            };
+            const projectRow = (handle: ServiceHandle) => {
                 const row = owner.machineServiceRows.read(handle);
                 return selection.preflight
                     ? projectMachineServicePreflightRow(row, selection.preflight, readContainerNames(handle))
                     : row;
             };
-            const projectedRows = [...await Promise.all(handles.map(readRow)), ...failedRows];
-            if (environmentId) return { rows: projectedRows, handles };
+            if (environmentId) {
+                await sampleAccountingForHandles(handles);
+                return { rows: [...handles.map(projectRow), ...failedRows], handles };
+            }
             const current = readIntent();
             if (!current) throw machineServiceAdmissionFailure('service.metadata.read');
             const demanded = serviceId ? current.byId.get(serviceId) : undefined;
             const retainedPreflightHandles = selection.preflight ? new Map(owner.listMachineServices()
                 .filter(exact).map(handle => [handle.watch.watchId, handle])) : null;
+            const watchEntries: Array<Readonly<{ watch: MachineServiceWatchV1; handle?: ServiceHandle; preflightRow: MachineServiceRowV1 | null }>> = [];
             for (const watch of serviceId ? demanded ? [demanded] : [] : current.watches.watches) {
                 const candidate = retainedPreflightHandles ? retainedPreflightHandles.get(watch.watchId)
                     : registry === lease.registry ? adoptedHandles.get(watch.watchId) : undefined;
                 const handle = candidate && sameWatch(candidate.watch, watch) && candidate.isCurrent()
                     && !candidate.retirementSignal.aborted ? candidate : undefined;
-                const preflightRow = selection.preflight ? handle ? await readRow(handle) : rows.unknown(watch, target.machineId) : null;
+                const preflightRow = selection.preflight ? (handle ? projectRow(handle) : rows.unknown(watch, target.machineId)) : null;
                 if (selection.preflight && !matchesPreflight(preflightRow)) continue;
                 const incumbent = owner.resolveNativeService(watch, target);
                 if (incumbent && incumbent.authority !== 'machine' && incumbent.handle !== null) continue;
-                projectedRows.push(preflightRow ?? (handle ? await readRow(handle) : rows.unknown(watch, target.machineId)));
+                watchEntries.push({ watch, handle, preflightRow });
+            }
+            const watchHandles = watchEntries.flatMap(entry => entry.handle ? [entry.handle] : []);
+            await sampleAccountingForHandles([...handles, ...watchHandles]);
+            const projectedRows = [...handles.map(projectRow), ...failedRows];
+            for (const { watch, handle, preflightRow } of watchEntries) {
+                projectedRows.push(preflightRow ?? (handle ? projectRow(handle) : rows.unknown(watch, target.machineId)));
                 if (handle) handles.push(handle);
             }
             return { rows: projectedRows, handles };

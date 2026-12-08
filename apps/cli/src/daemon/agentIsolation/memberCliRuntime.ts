@@ -230,6 +230,7 @@ export async function resolveAgentIsolationMemberNativeAgent(input: Readonly<{
   const published = expectedSha256 && generationPattern.test(expectedSha256)
     ? await resolveAgentIsolationMemberMutagenAgent(runtimeRoot, {
       expectedSha256,
+      useVerifiedDigestCache: true,
       ...(input.boundary ? { boundary: input.boundary } : {}),
     })
     : null;

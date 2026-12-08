@@ -5,6 +5,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { teamGroupFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getStorage } from '@/sync/domains/state/storage';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { t } from '@/text';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useSessionAccessDirectory } from './useSessionAccessDirectory';
@@ -212,5 +214,62 @@ describe('shared directory viewer presentation', () => {
             expect(home.requests.filter(request => request.path === '/v1/user/search').every(request => request.home === 'captured')).toBe(true);
             await hook.unmount();
         } finally { await home.dispose(); }
+    });
+    it('batches 10 concurrent Team Group directory reads into one /v1/teams/groups/list-batch request when advertised', async () => {
+        const releaseLoader = await installRealActionExecutorModuleLoader();
+        const teams = Array.from({ length: 10 }, (_, index) =>
+            teamSummaryFixture({ id: `team-batch-${index + 1}`, name: `Batch Team ${index + 1}` }));
+        const features = createRootLayoutFeaturesResponse();
+        features.features.teams.enabled = true;
+        features.capabilities.teams = {
+            summariesReadBatchVersion: 1,
+            groupsListBatchVersion: 1,
+            credentialResources: { externalApi: { available: false, reason: 'feature_disabled' } },
+        } as typeof features.capabilities.teams;
+        const home = await serveAccountHomes({
+            homes: [{ key: 'batch', serverUrl: 'https://batch-groups.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+                if (request.path === '/v1/teams/list') return Response.json({ items: teams, nextCursor: null });
+                if (request.path === '/v1/teams/groups/list-batch') {
+                    const body = request.body as { items: readonly { teamId: string }[] };
+                    return Response.json({
+                        v: 1,
+                        results: body.items.map(item => ({
+                            teamId: item.teamId,
+                            ok: true,
+                            items: [teamGroupFixture({ id: `group-${item.teamId}`, teamId: item.teamId, name: `Group ${item.teamId}` })],
+                            nextCursor: null,
+                        })),
+                    });
+                }
+                if (request.path === '/v1/teams/groups/list') {
+                    const body = request.body as { teamId: string };
+                    return Response.json({
+                        items: [teamGroupFixture({ id: `group-${body.teamId}`, teamId: body.teamId, name: `Group ${body.teamId}` })],
+                        nextCursor: null,
+                    });
+                }
+                return undefined;
+            },
+        });
+        try {
+            const serverId = home.homes.batch!.id;
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+            const scope = { serverId, accountId: 'owner' };
+            const hook = await renderHook(() => useSessionAccessDirectory({
+                scope, enabled: true, availability: 'available', operations: {}, revision: 0, contextTeams: [],
+            }));
+            await vi.waitFor(() => expect(hook.getCurrent().activeTeamContexts).toHaveLength(10));
+            let groups: readonly SessionAccessCandidateRowModel[] = [];
+            await act(async () => {
+                groups = await hook.getCurrent().sections.find(section => section.kind === 'group')!
+                    .resolveCandidates!('', new AbortController().signal);
+            });
+            expect(groups).toHaveLength(10);
+            expect(home.requests.filter(request => request.path === '/v1/teams/groups/list-batch')).toHaveLength(1);
+            expect(home.requests.filter(request => request.path === '/v1/teams/groups/list')).toHaveLength(0);
+            await hook.unmount();
+        } finally { await home.dispose(); releaseLoader(); }
     });
 });

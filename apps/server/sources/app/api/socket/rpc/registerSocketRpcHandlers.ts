@@ -97,7 +97,6 @@ import { db } from "@/storage/db";
 import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx } from "@/app/machines/machineAccess";
 import { isMachineOperationSupportedForRequester, isRetainedMachineOperationRequest, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { readMachineDevcontainerWorkspaceSyncRouteInTx } from "@/app/machines/managed/managedRows";
-import { recoverMachineAccessLossCustody } from '@/app/machines/machineAccessCustody';
 import { log, warn } from "@/utils/logging/log";
 import type {
     CaptureExplicitMachineStopResult,
@@ -1085,16 +1084,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
                 if (installationId) await publishManagedGuestActivityAvailable({ accountId: params.userId,
                     machineId: machineScopedSocketMachineId, installationId });
-            }
-            if (method === `${machineScopedSocketMachineId}:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`) {
-                const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
-                if (machineScopedSocketMachineId && installationId) {
-                    await recoverMachineAccessLossCustody({ machineId: machineScopedSocketMachineId,
-                        expectedCustodianAccountId: params.userId, expectedInstallationId: installationId }).catch((error: unknown) => {
-                        log({ module: 'machine-access', level: 'warn', machineId: machineScopedSocketMachineId, error },
-                            'Reconnect requester work cleanup remains incomplete');
-                    });
-                }
             }
             if (machineScopedSocketMachineId === null && becameAvailable) {
                 // Registration advertises an Account/Machine-scoped address, not

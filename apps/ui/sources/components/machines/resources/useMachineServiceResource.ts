@@ -34,6 +34,17 @@ function resourceKey(reference: MachineReference, targetMachineId: string | unde
     const machineKey = targetMachineId ? `${targetMachineId}\u0000${key}` : key;
     return admissionKey === undefined ? machineKey : `${machineKey}\u0000${admissionKey}`;
 }
+
+export function hasRetainedMachineServiceResource(
+    accountLifetime: ServerAccountScopeLifetime | null,
+    reference: MachineReference | null,
+    targetMachineId?: string,
+    admissionKey?: string,
+): boolean {
+    if (!accountLifetime || !reference) return false;
+    const lifetime = readServerAccountScopeOwnerLifetime(accountLifetime);
+    return resources.get(lifetime)?.has(resourceKey(reference, targetMachineId, admissionKey)) === true;
+}
 const emptySnapshot = Object.freeze({ freshness: 'unknown' as const, pending: 'initial' as const,
     subscription: 'unsupported' as const });
 

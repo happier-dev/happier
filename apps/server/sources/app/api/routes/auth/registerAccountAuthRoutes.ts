@@ -1,4 +1,3 @@
-import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod/mini";
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -383,7 +382,6 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return { status: "inconsistent" } as const;
         });
         const outcome = await inTx(async (tx) => {
-            if (!await admitPairingApproverInTx(tx, request)) return { status: "wrong_binding" } as const;
             const now = new Date();
             const pairing = await tx.authPairingSession.findFirst({
                 where: {

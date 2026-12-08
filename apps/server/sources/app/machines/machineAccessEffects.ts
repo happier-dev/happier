@@ -6,8 +6,6 @@ import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/c
 import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { afterTx, type Tx } from "@/storage/inTx";
-import { log } from "@/utils/logging/log";
-import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
 import { contributions, expandMachineIdsWithManagedGuestsInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx } from './machineRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from './machineRecipientWork';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -77,11 +75,17 @@ export async function readMachineAccessImpactPublicationAudienceInTx(
 
 export async function captureMachineAccessImpactsInTx(
     tx: Tx,
-    input: Readonly<{ machineIds: readonly string[]; accountIds: readonly string[] }>,
+    input: Readonly<{
+        machineIds: readonly string[];
+        accountIds: readonly string[];
+        expandedMachineIds?: readonly string[];
+    }>,
 ): Promise<ReadonlyMap<string, MachineAccessImpact>> {
     const accountIds = [...new Set(input.accountIds)];
     await acquireAccountChangePublicationLocksInTx(tx, accountIds, { includeSingleAccount: true });
-    const machineIds = await expandMachineIdsWithManagedGuestsInTx(tx, input.machineIds);
+    const machineIds = input.expandedMachineIds
+        ? [...input.expandedMachineIds]
+        : await expandMachineIdsWithManagedGuestsInTx(tx, input.machineIds);
     const access = accountIds.length === 0 || machineIds.length === 0
         ? new Map<string, Map<string, MachineAccessProjection>>()
         : await readMachineAccessProjectionsInTx(tx, machineIds, accountIds);
@@ -175,39 +179,16 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     }
 
     await acquireAccountChangePublicationLocksInTx(tx, publications.flatMap(publication => publication.recipients));
-    const lostAccessMachineIds = publications.filter(({ revoked, manageLost }) => revoked.size > 0 || manageLost.size > 0)
-        .map(({ machineId }) => machineId);
-    const custodyByMachineId = new Map<string, { accountId: string; installationId: string | null }>();
-    for (const ids of portableQueryChunks({ values: lostAccessMachineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const machines = await tx.machine.findMany({ where: { id: { in: [...ids] } },
-            select: { id: true, accountId: true, installationId: true } });
-        for (const machine of machines) custodyByMachineId.set(machine.id, machine);
-    }
     await markAccountProjectionChanges(tx, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
         new Map(publications.map(({ machineId, recipients }) => [machineId, recipients])));
     for (const { machineId, revoked, manageLost } of publications) {
-        const machine = custodyByMachineId.get(machineId);
+        const machine = graph.get(machineId);
         if (!machine) continue;
-        for (const accountId of new Set([...revoked, ...manageLost])) {
+        for (const accountId of revoked) {
             afterTx(tx, () => {
-                // Retire open Machine access, but retain the admitted Session
-                // publisher until its work ends. New Send/reconnect admits anew.
-                if (revoked.has(accountId)) eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: [] });
-                if (!machine.installationId) {
-                    log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId,
-                        reason: "installation_unavailable" }, "Requester Session access-loss cleanup remains incomplete: installation unavailable");
-                    return;
-                }
-                void dispatchMachineAccessLossCustody({ machineId, subjectAccountId: accountId,
-                    expectedCustodianAccountId: machine.accountId, expectedInstallationId: machine.installationId,
-                }).then(outcome => {
-                    log({ module: "machine-access", level: outcome.kind === "settled" ? "info" : "warn", machineId,
-                        subjectAccountId: accountId, ...(outcome.kind === "incomplete" ? { reason: outcome.reason } : {}) },
-                        `Requester Session access-loss cleanup ${outcome.kind}`);
-                }).catch(() => {
-                    log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId,
-                        reason: "custody_unavailable" }, "Requester Session access-loss cleanup remains incomplete");
-                });
+                // Retire open Machine access (live terminals/streams), and let
+                // new requests/reconnects re-admit at the natural boundary.
+                eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: [] });
             });
         }
     }

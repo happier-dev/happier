@@ -41,7 +41,8 @@ import { deriveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
@@ -54,6 +55,7 @@ import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPr
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
@@ -206,6 +208,27 @@ type TelemetryCollectorKeyPinFlight = {
 };
 const inFlightTelemetryCollectorKeyPins = new WeakMap<ServerAccountScopeLifetime, Map<string, TelemetryCollectorKeyPinFlight>>();
 
+function resolveTelemetryCollectorKeyPinOwnerLifetime(account: LazyActionAccountContext): Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    shared: boolean;
+}> {
+    // A restricted invocation (embed, api_token, or custom requestAuthorization) owns its exact request proof
+    // and lifetime; keep it partitioned on its own accountLifetime.
+    if (!account.readTransport || account.readTransport.scope) {
+        return { lifetime: readServerAccountScopeOwnerLifetime(account.accountLifetime), shared: false };
+    }
+    // Neutral Account reads belong to the admitted credential, so concurrent Action invocations for the
+    // same Account share one in-flight Environment collector pin read without creating a TTL cache.
+    return {
+        lifetime: captureServerCredentialAccountScopeLifetime({
+            kind: 'bound',
+            scope: account.accountLifetime.scope,
+            credentialKey: resolveAuthCredentialsScopeKey(account.credentials),
+        }),
+        shared: true,
+    };
+}
+
 /** Join concurrent identical collector key-pin reads for the same Account lifetime; no TTL cache. */
 export async function readAccountTelemetryCollectorKeyPins(
     account: LazyActionAccountContext,
@@ -214,9 +237,9 @@ export async function readAccountTelemetryCollectorKeyPins(
     admitted?: ReturnType<typeof readTelemetryEnvironmentContentV1>,
 ): Promise<TelemetryCollectorKeyPinV1[]> {
     signal?.throwIfAborted();
-    const ownerLifetime = readServerAccountScopeOwnerLifetime(account.accountLifetime);
+    const { lifetime: ownerLifetime, shared } = resolveTelemetryCollectorKeyPinOwnerLifetime(account);
     const canonicalIds = [...new Set(environmentIds)].sort();
-    const key = JSON.stringify([canonicalIds, admitted?.environmentContent]);
+    const key = JSON.stringify([account.serverIdentityId ?? null, canonicalIds, admitted?.environmentContent]);
     let flights = inFlightTelemetryCollectorKeyPins.get(ownerLifetime);
     if (!flights) {
         flights = new Map();
@@ -229,10 +252,33 @@ export async function readAccountTelemetryCollectorKeyPins(
     }
     if (!flight) {
         const controller = new AbortController();
-        const sharedPromise = readTelemetryCollectorKeyPinsV1(
-            canonicalIds,
-            createTelemetryCollectorKeyPinPorts(account, controller.signal),
-        ).finally(() => {
+        const retirement = ownerLifetime.onRetire(() => controller.abort());
+        const runFlight = async () => {
+            if (shared && account.invocationSignal) {
+                const flightAccount = await captureLazyActionAccountContext(
+                    account.serverId,
+                    controller.signal,
+                    undefined,
+                    account.accountLifetime.scope,
+                );
+                try {
+                    return await readTelemetryCollectorKeyPinsV1(
+                        canonicalIds,
+                        createTelemetryCollectorKeyPinPorts(flightAccount, controller.signal),
+                        admitted,
+                    );
+                } finally {
+                    flightAccount.dispose();
+                }
+            }
+            return await readTelemetryCollectorKeyPinsV1(
+                canonicalIds,
+                createTelemetryCollectorKeyPinPorts(account, controller.signal),
+                admitted,
+            );
+        };
+        const sharedPromise = runFlight().finally(() => {
+            retirement.dispose();
             if (flights?.get(key)?.promise === sharedPromise) {
                 flights.delete(key);
                 if (flights.size === 0) inFlightTelemetryCollectorKeyPins.delete(ownerLifetime);
@@ -868,9 +914,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const ownTargetIncumbent = params.foreignTargetOnly === true
         && isMachineTerminalStreamActionIdV1(params.actionId);
     const reviewedInvocation = params.invocation !== undefined && !ownTargetIncumbent;
-    const settledOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite && !runtimeDemand && !retainedResource
+    const settledOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite && !runtimeDemand
         ? readCurrentOwnActionMachine(account, params.machineId) : null;
-    const currentOwnRow = settledOwnRow && (!reviewedInvocation || (
+    const currentOwnRow = settledOwnRow && (!(reviewedInvocation || retainedResource) || (
         settledOwnRow.kind === 'persistent'
         && settledOwnRow.revokedAt === null
         && settledOwnRow.replacedByMachineId === null
@@ -924,8 +970,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
-        ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
+        ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
         // Open owns checkout effects; an untrusted post-dispatch response cannot
         // authorize a fresh materialization. Read Actions keep their output errors.
         ...(params.actionId === 'projects.open' ? { invalidResponseCode: 'outcome_unknown' } : {}),

@@ -9,7 +9,8 @@ import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { searchSessionAccessAccountPage } from '@/sync/api/session/sessionAccessApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
-import { listTeamGroups } from '@/sync/ops/teams/teamGroupOperations';
+import { listTeamGroups, listTeamGroupsBatch } from '@/sync/ops/teams/teamGroupOperations';
+import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { loadMoreTeamsDirectory, observeTeamsDirectory, refreshTeamsDirectory } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { getTeamsDirectorySnapshot, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
 import { t } from '@/text';
@@ -457,18 +458,10 @@ export function useSessionAccessDirectory(input: Readonly<{
         }
     }, [activeTeamScope, getActiveTeams]);
 
-    const loadGroupSource = React.useCallback(async (
+    const projectGroupSourceOutcome = React.useCallback((
         source: GroupTeamPage,
-    ): Promise<GroupTeamPage> => {
-        if (!scope) return { ...source, failed: true };
-        const cursor = source.initialized ? source.nextCursor : null;
-        const outcome = await listTeamGroups({
-            scope,
-            signal: directoryLifetime.controller.signal,
-            address: { serverId: scope.serverId, teamId: source.team.teamId },
-            archived: 'active',
-            ...(cursor ? { cursor } : {}),
-        }).catch(() => null);
+        outcome: Awaited<ReturnType<typeof listTeamGroups>> | null,
+    ): GroupTeamPage => {
         if (!outcome) return { ...source, failed: true, failure: undefined };
         if (outcome.kind !== 'succeeded') return { ...source, failed: true, failure: outcome.failure };
         const nextRows = outcome.value.items.map((group) => {
@@ -492,7 +485,45 @@ export function useSessionAccessDirectory(input: Readonly<{
             initialized: true,
             failed: false,
         };
-    }, [scope, directoryLifetime, openedGroupDisplayNames, viewer]);
+    }, [openedGroupDisplayNames, viewer]);
+
+    const loadGroupSource = React.useCallback(async (
+        source: GroupTeamPage,
+    ): Promise<GroupTeamPage> => {
+        if (!scope) return { ...source, failed: true };
+        const cursor = source.initialized ? source.nextCursor : null;
+        const outcome = await listTeamGroups({
+            scope,
+            signal: directoryLifetime.controller.signal,
+            address: { serverId: scope.serverId, teamId: source.team.teamId },
+            archived: 'active',
+            ...(cursor ? { cursor } : {}),
+        }).catch(() => null);
+        return projectGroupSourceOutcome(source, outcome);
+    }, [scope, directoryLifetime, projectGroupSourceOutcome]);
+
+    const loadGroupSources = React.useCallback(async (
+        sources: readonly GroupTeamPage[],
+    ): Promise<GroupTeamPage[]> => {
+        if (sources.length > 1 && scope) {
+            const features = readKnownServerFeaturesSnapshot({ serverId: scope.serverId });
+            if (features?.status === 'ready' && features.features.capabilities.teams?.groupsListBatchVersion === 1) {
+                const batch = await listTeamGroupsBatch({
+                    scope,
+                    archived: 'active',
+                    signal: directoryLifetime.controller.signal,
+                    items: sources.map(source => {
+                        const cursor = source.initialized ? source.nextCursor : null;
+                        return { teamId: source.team.teamId, ...(cursor ? { cursor } : {}) };
+                    }),
+                }).catch(() => null);
+                if (batch) {
+                    return sources.map(source => projectGroupSourceOutcome(source, batch.get(source.team.teamId) ?? null));
+                }
+            }
+        }
+        return Promise.all(sources.map(loadGroupSource));
+    }, [directoryLifetime, loadGroupSource, projectGroupSourceOutcome, scope]);
 
     const advanceGroups = React.useCallback(function advanceGroups(
         mode: 'initial' | 'more' | 'retry',
@@ -555,7 +586,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             }
 
             if (sources.length > 0) {
-                const loaded = await Promise.all(sources.map(loadGroupSource));
+                const loaded = await loadGroupSources(sources);
                 for (const source of loaded) byTeam[source.team.teamId] = source;
             }
             return {
@@ -579,7 +610,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             if (groupRequest.current?.promise === request) groupRequest.current = null;
         });
         return request;
-    }, [continueTeams, directoryLifetime, loadGroupSource, readTeamPage, scopeKey]);
+    }, [continueTeams, directoryLifetime, loadGroupSources, readTeamPage, scopeKey]);
 
     const resolveAccount = React.useCallback(async (
         query: string,

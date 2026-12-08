@@ -42,13 +42,14 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
         staleError: () => new MachineAccessApiError('machine_access_stale_scope'),
     }, async ({ check, signal, isCurrent }) => {
         check();
-        const prepare = async () => {
+        const prepare = async (automatic = false) => {
             const owner = await import('./machineDataKeyEnvelopesApi');
             check();
-            return owner.prepareMachineDataKeyEnvelopesForScope({ scope: params.scope,
-                machineId: target.machineId, isCurrent, signal });
+            return owner.prepareMachineDataKeyEnvelopesDetachedForScope({ scope: params.scope,
+                machineId: target.machineId, isCurrent, signal,
+                ...(automatic ? { settleOnEmptyFirstPage: true } : {}) });
         };
-        if (actionId === 'machines.access.prepareKeys') return prepare();
+        if (actionId === 'machines.access.prepareKeys') return prepare(false);
         const bound = bindMachineAccessActionHttpRequestV1(actionId, input);
         const value = await runWithServerRequestAuthorityForServerAccountScope({
             scope: params.scope,
@@ -90,7 +91,7 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
         // successful grant into a retryable permission failure, nor fabricate readiness.
         if (actionId === 'machines.access.grant.set' && value && typeof value === 'object'
             && 'kind' in value && value.kind === 'saved' && 'canPrepareKeys' in value && value.canPrepareKeys === true) {
-            await prepare().catch(() => undefined);
+            await prepare(true).catch(() => undefined);
         }
         return value;
     }).catch((error: unknown) => { throw readFailure(error); });

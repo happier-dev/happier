@@ -9,6 +9,8 @@ import type {
     TeamGroupMemberV1,
     TeamGroupMembersPageV1,
     TeamGroupV1,
+    TeamGroupsListBatchItemInputV1,
+    TeamGroupsListBatchResultV1,
     TeamGroupsPageV1,
 } from "@happier-dev/protocol/teams";
 import {
@@ -32,7 +34,9 @@ import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from "@/stor
 import {
     acquireTeamMutationLockInTx,
     qualifyTeamOperationAuthenticationInTx,
+    qualifyTeamOperationAuthenticationsInTx,
     resolveTeamActorContextInTx,
+    resolveTeamActorContextsInTx,
     type TeamActorContext,
     type TeamOperationAuthenticationContext,
 } from "../actorContext";
@@ -277,6 +281,131 @@ export async function listTeamGroupsForActorInTx(
                 : null,
         },
     };
+}
+
+export async function listTeamGroupsBatchForActorInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        archived: "active" | "archived";
+        items: readonly TeamGroupsListBatchItemInputV1[];
+        authentication?: TeamOperationAuthenticationContext;
+    }>,
+): Promise<TeamGroupsListBatchResultV1["results"]> {
+    if (input.items.length === 0) return [];
+    const contexts = await resolveTeamActorContextsInTx(tx, {
+        teamIds: input.items.map((item) => item.teamId),
+        actorAccountId: input.actorAccountId,
+    });
+    const toQualify: TeamActorContext[] = [];
+    for (const context of contexts.values()) {
+        if (!context.readsTeamForRecovery) continue;
+        if (context.ownerRequired && context.homeAuthority.manageAllTeams) continue;
+        toQualify.push(context);
+    }
+    const qualifications = toQualify.length > 0
+        ? await qualifyTeamOperationAuthenticationsInTx(tx, {
+            contexts: toQualify,
+            ...input.authentication,
+        })
+        : new Map<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: "team_authentication_required" | "team_authentication_unavailable" }>>();
+
+    type ReadyItem = Readonly<{
+        index: number;
+        teamId: string;
+        context: TeamActorContext;
+        queryKey: string;
+        limit: number;
+        after: Readonly<{ id: string }> | null;
+    }>;
+    const results = new Array<TeamGroupsListBatchResultV1["results"][number]>(input.items.length);
+    const ready: ReadyItem[] = [];
+    for (const [index, item] of input.items.entries()) {
+        const context = contexts.get(item.teamId);
+        if (!context || !context.readsTeamForRecovery) {
+            results[index] = { teamId: item.teamId, ok: false, error: "team_not_found" };
+            continue;
+        }
+        if (!(context.ownerRequired && context.homeAuthority.manageAllTeams)) {
+            const qualified = qualifications.get(item.teamId);
+            if (!qualified || !qualified.ok) {
+                results[index] = { teamId: item.teamId, ok: false, error: qualified?.error ?? "team_authentication_unavailable" };
+                continue;
+            }
+        }
+        const queryKey = teamGroupsQueryKeyV1({
+            v: 1,
+            teamId: item.teamId,
+            archived: input.archived,
+        });
+        let after: Readonly<{ id: string }> | null = null;
+        if (item.cursor) {
+            const decoded = decodeTeamGroupsCursorV1(item.cursor, queryKey);
+            if (decoded.status !== "ok") {
+                results[index] = { teamId: item.teamId, ok: false, error: "invalid_team_cursor" };
+                continue;
+            }
+            after = decoded.cursor;
+        }
+        ready.push({
+            index,
+            teamId: item.teamId,
+            context,
+            queryKey,
+            limit: item.limit ?? TEAM_GROUPS_PAGE_LIMIT_DEFAULT_V1,
+            after,
+        });
+    }
+    if (ready.length === 0) return results;
+
+    const fetched = await Promise.all(ready.map(async (entry) => {
+        const rows = await tx.teamGroup.findMany({
+            where: {
+                teamId: entry.teamId,
+                archivedAt: input.archived === "archived" ? { not: null } : null,
+                ...(entry.after ? { id: { gt: entry.after.id } } : {}),
+            },
+            orderBy: { id: "asc" },
+            take: entry.limit + 1,
+            select: TEAM_GROUP_ROW_SELECT,
+        });
+        const page = rows.slice(0, entry.limit);
+        const last = rows.length > entry.limit ? page[page.length - 1] : undefined;
+        return { entry, page, nextCursor: last ? encodeTeamGroupsCursorV1({ queryKey: entry.queryKey, id: last.id }) : null };
+    }));
+
+    const allGroupIds = [...new Set(fetched.flatMap((entry) => entry.page.map((row) => row.id)))];
+    const [counts, bindingsByGroup] = allGroupIds.length > 0
+        ? await Promise.all([
+            tx.teamGroupMembership.groupBy({
+                by: ["teamGroupId"],
+                where: {
+                    teamGroupId: { in: allGroupIds },
+                    ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+                },
+                _count: { _all: true },
+            }),
+            readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: allGroupIds }),
+        ])
+        : [[], new Map<string, readonly never[]>()];
+    const countByGroup = new Map(counts.map((count) => [count.teamGroupId, count._count._all]));
+
+    for (const { entry, page, nextCursor } of fetched) {
+        results[entry.index] = {
+            teamId: entry.teamId,
+            ok: true,
+            items: page.map((row) => projectTeamGroupV1({
+                row,
+                recipientAccountId: entry.context.actorAccountId,
+                memberCount: countByGroup.get(row.id) ?? 0,
+                manageGroups: entry.context.teamCapabilities.manageGroups,
+                teamArchivedAt: entry.context.team.archivedAt,
+                bindings: bindingsByGroup.get(row.id) ?? [],
+            })),
+            nextCursor,
+        };
+    }
+    return results;
 }
 
 /**

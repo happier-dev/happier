@@ -188,6 +188,41 @@ export const TeamGroupsPageV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type TeamGroupsPageV1 = z.infer<typeof TeamGroupsPageV1Schema>;
 
+export const TEAM_GROUPS_LIST_BATCH_PATH_V1 = '/v1/teams/groups/list-batch';
+export const TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1 = 100;
+
+export const TeamGroupsListBatchItemInputV1Schema = lazyZodSchema(() => z.strictObject({
+  teamId: TeamIdSchema,
+  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(TEAM_GROUPS_PAGE_LIMIT_MAX_V1))),
+  cursor: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+}));
+export type TeamGroupsListBatchItemInputV1 = z.infer<typeof TeamGroupsListBatchItemInputV1Schema>;
+
+export const TeamGroupsListBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  archived: z.enum(['active', 'archived']),
+  items: z.array(TeamGroupsListBatchItemInputV1Schema).check(z.minLength(1), z.maxLength(TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1)),
+}));
+export type TeamGroupsListBatchInputV1 = z.infer<typeof TeamGroupsListBatchInputV1Schema>;
+
+export const TeamGroupsListBatchResultV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  results: z.array(z.union([
+    z.strictObject({
+      teamId: TeamIdSchema,
+      ok: z.literal(true),
+      items: z.array(TeamGroupV1Schema),
+      nextCursor: z.nullable(z.string()),
+    }),
+    z.strictObject({
+      teamId: TeamIdSchema,
+      ok: z.literal(false),
+      error: z.enum(['team_not_found', 'team_authentication_required', 'team_authentication_unavailable', 'invalid_team_cursor']),
+    }),
+  ])),
+}));
+export type TeamGroupsListBatchResultV1 = z.infer<typeof TeamGroupsListBatchResultV1Schema>;
+
 /** `teams.groups.get`, `archive`, `restore`. */
 export const TeamGroupRefInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

@@ -1,4 +1,3 @@
-import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { inTx } from "@/storage/inTx";
 import { z } from "zod/mini";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
@@ -102,20 +101,16 @@ export function registerPairingAuthRoutes(app: Fastify): void {
                 const secretHash = request.body.secretHash;
                 const expiresAt = new Date(expiresAtMs);
                 try {
-                    const row = await inTx(async tx => {
-                        if (!await admitPairingApproverInTx(tx, request)) return null;
-                        return await tx.authPairingSession.create({
-                            data: {
-                                id: pairId,
-                                accountId: request.userId,
-                                secretHash,
-                                expiresAt,
-                                flow: "direct_qr",
-                            },
-                            select: { id: true, expiresAt: true },
-                        });
+                    const row = await db.authPairingSession.create({
+                        data: {
+                            id: pairId,
+                            accountId: request.userId,
+                            secretHash,
+                            expiresAt,
+                            flow: "direct_qr",
+                        },
+                        select: { id: true, expiresAt: true },
                     });
-                    if (!row) return reply.code(401).send({ error: "invalid_token" });
                     return reply.send({ pairId: row.id, expiresAt: row.expiresAt.toISOString() });
                 } catch (error) {
                     if (!isPrismaUniqueConstraintError(error)) throw error;
@@ -137,19 +132,15 @@ export function registerPairingAuthRoutes(app: Fastify): void {
             }
 
             const expiresAt = new Date(now.getTime() + policy.ttlMs);
-            const row = await inTx(async tx => {
-                if (!await admitPairingApproverInTx(tx, request)) return null;
-                return await tx.authPairingSession.create({
-                    data: {
-                        accountId: request.userId,
-                        secretHash: String(request.body.secretHash),
-                        expiresAt,
-                        flow: "direct_qr",
-                    },
-                    select: { id: true, expiresAt: true },
-                });
+            const row = await db.authPairingSession.create({
+                data: {
+                    accountId: request.userId,
+                    secretHash: String(request.body.secretHash),
+                    expiresAt,
+                    flow: "direct_qr",
+                },
+                select: { id: true, expiresAt: true },
             });
-            if (!row) return reply.code(401).send({ error: "invalid_token" });
             return reply.send({ pairId: row.id, expiresAt: row.expiresAt.toISOString() });
         },
     );

@@ -1448,6 +1448,8 @@ export async function authorizeMachineRpcRequest(
     machineAdmission?: SocketRpcMachineAdmissionContextV1;
     /** Host-private admitted Session wake lifetime; never read from RPC input. */
     verifyMachineAdmissionCurrent?: () => Promise<boolean>;
+    /** Host-private custodian direct peer mediation RPC already authenticated by a signed Direct Route Grant. */
+    verifiedCustodianDirectPeer?: true;
     /** Consumed only from the authenticated Home socket, never a peer's wire claim. */
     receivingMachineAdmission?: SocketRpcMachineAdmissionContextV1;
     workspaceSyncSourceRouting?: WorkspaceSyncSourceRoutingV1;
@@ -2020,7 +2022,15 @@ export async function authorizeMachineRpcRequest(
         && privateSpawn.data.type === 'resume-session' && !!privateSpawn.data.sessionId;
       // Retain the result of this one admission; peer ingress must not borrow
       // a receiving role from an unverified field on its incoming request.
-      const verifiedAdmission = source === 'authenticated_home_socket' ? null
+      const custodianDirectPeerSkip =
+        request.verifiedCustodianDirectPeer === true &&
+        context.actorAccountId === context.custodianAccountId &&
+        !sourceRouting &&
+        !targetRouting &&
+        !writerTargetRouting &&
+        !seedRouting &&
+        !custodyRequest?.success;
+      const verifiedAdmission = source === 'authenticated_home_socket' || custodianDirectPeerSkip ? null
         : nativeSessionResume && request.verifyMachineAdmissionCurrent
         ? await request.verifyMachineAdmissionCurrent()
         : await machine.verifyMachineAdmission({
@@ -2061,7 +2071,7 @@ export async function authorizeMachineRpcRequest(
             : {}),
           ...(request.signal ? { signal: request.signal } : {}),
         });
-      if (source !== 'authenticated_home_socket' && !verifiedAdmission)
+      if (source !== 'authenticated_home_socket' && !custodianDirectPeerSkip && !verifiedAdmission)
         return forbidden('machine_currentness');
       const privateRecovery = rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER
         && context.actorAccountId !== context.custodianAccountId

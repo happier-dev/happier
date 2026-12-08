@@ -66,8 +66,9 @@ function failure(code: string, machine: string, person = t('shareSheet.person'),
         message: t('machines.sharing.incompatible', { machine, person }), retryable: false };
     if (isAuthorityLoss(code) || code === 'custodian_protected') return { code,
         message: code === 'custodian_protected' ? t('machines.sharing.custodianProtected') : t('machines.sharing.denied', { machine }), retryable: false };
-    // An issued mutation without acknowledgement cannot safely be replayed by a row Retry.
-    const retryable = !['outcome_unknown', 'machine_access_stale_scope', 'unsupported_action'].includes(code);
+    // An issued mutation without acknowledgement cannot safely be replayed by a row Retry, and a
+    // phone build without its required native crypto worker cannot open the key until it is updated.
+    const retryable = !['outcome_unknown', 'machine_access_stale_scope', 'unsupported_action', 'native_crypto_worker_unavailable'].includes(code);
     return { code, retryable, message: change && retryable
         ? t('machines.sharing.saveFailed', { person, draft: levelLabel(change.draft), current: levelLabel(change.current) })
         : t('machines.sharing.unavailable', { machine }) };
@@ -118,6 +119,10 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const intents = React.useRef(new Map<string, Mutation>());
     const names = React.useRef(new Map<string, string>());
     const responseIdentity = React.useRef<string | null>(null);
+    const activeMutationTokenRef = React.useRef<number | null>(null);
+    const nextMutationTokenRef = React.useRef(0);
+    const postMutationLoadRef = React.useRef<Readonly<{ token: number; promise: Promise<boolean> }> | null>(null);
+    const inFlightLoadRef = React.useRef<Promise<boolean> | null>(null);
     const response = identity !== null && responseIdentity.current === identity ? state.response : null;
     const groupLabelInputs = React.useMemo(() => response ? [
         ...response.grants.flatMap(row => row.principal.kind === 'group' && row.display.groupName !== undefined
@@ -172,10 +177,10 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         setState({ response: null, phase: 'error', issue, operations: {} });
         setRevision(value => value + 1);
     }, []);
-    const load = React.useCallback(async () => {
+    const load = React.useCallback(async (): Promise<boolean> => {
         pending.current?.abort();
         const lifetime = lifetimeRef.current;
-        if (!scope || !target || !lifetime || lifetime.signal.aborted) return;
+        if (!scope || !target || !lifetime || lifetime.signal.aborted) return false;
         const unknownIntents = Object.entries(stateRef.current.operations).flatMap(([key, operation]) => {
             const intent = intents.current.get(key);
             return operation.kind === 'error' && operation.error.code === 'outcome_unknown' && intent
@@ -183,38 +188,46 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         });
         const request = new AbortController();
         pending.current = request;
-        const result = await execute('machines.access.grants.list', target, { ...context, signal: request.signal }).catch(() => null);
-        if (request.signal.aborted || lifetime.signal.aborted) return;
-        const parsed = result?.ok ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
-        if (parsed?.success && parsed.data.machineId === machineId) {
-            responseIdentity.current = identity;
-            // Only the requested outcome in the authoritative census resolves an
-            // unacknowledged write. A different or partial result keeps the intent.
-            const confirmedOperations = unknownIntents.filter(({ key, intent }) => {
-                if (intents.current.get(key) !== intent) return false;
-                const grant = parsed.data.grants.find(row => sessionAccessSubjectKey(row.principal) === key);
-                return intent.actionId === 'machines.access.grant.set' ? grant?.level === intent.level
-                    : intent.actionId === 'machines.access.grant.remove' ? grant === undefined
-                        : intent.actionId === 'machines.access.leave' ? !parsed.data.ownDirectGrant : false;
-            });
-            for (const { key } of confirmedOperations) intents.current.delete(key);
-            setState(previous => {
-                const operations = { ...previous.operations };
-                for (const { key, operation } of confirmedOperations) {
-                    if (operations[key] === operation) delete operations[key];
-                }
-                return retainDeep<State>(previous, { ...previous, response: parsed.data, phase: 'ready', issue: undefined, operations });
-            });
-        } else {
-            const refusal = result?.ok ? MachineAccessRefusalV1Schema.safeParse(result.result) : null;
-            const code = result?.ok ? refusal?.success ? refusal.data.code : 'machine_access_invalid_response' : errorCode(result);
-            const issue = failure(code, machineName);
-            // Only transport unavailability permits retaining the old privileged census.
-            if (code === 'machine_unavailable' || code === 'machine_access_request_failed') {
-                setState(previous => ({ ...previous, phase: 'error', issue: { ...issue,
-                    message: t('machines.sharing.readError', { machine: machineName }) } }));
-            } else clearProjection(issue);
-        }
+        const promise = (async (): Promise<boolean> => {
+            const result = await execute('machines.access.grants.list', target, { ...context, signal: request.signal }).catch(() => null);
+            if (request.signal.aborted || lifetime.signal.aborted) return false;
+            const parsed = result?.ok ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
+            if (parsed?.success && parsed.data.machineId === machineId) {
+                responseIdentity.current = identity;
+                // Only the requested outcome in the authoritative census resolves an
+                // unacknowledged write. A different or partial result keeps the intent.
+                const confirmedOperations = unknownIntents.filter(({ key, intent }) => {
+                    if (intents.current.get(key) !== intent) return false;
+                    const grant = parsed.data.grants.find(row => sessionAccessSubjectKey(row.principal) === key);
+                    return intent.actionId === 'machines.access.grant.set' ? grant?.level === intent.level
+                        : intent.actionId === 'machines.access.grant.remove' ? grant === undefined
+                            : intent.actionId === 'machines.access.leave' ? !parsed.data.ownDirectGrant : false;
+                });
+                for (const { key } of confirmedOperations) intents.current.delete(key);
+                setState(previous => {
+                    const operations = { ...previous.operations };
+                    for (const { key, operation } of confirmedOperations) {
+                        if (operations[key] === operation) delete operations[key];
+                    }
+                    return retainDeep<State>(previous, { ...previous, response: parsed.data, phase: 'ready', issue: undefined, operations });
+                });
+                return true;
+            } else {
+                const refusal = result?.ok ? MachineAccessRefusalV1Schema.safeParse(result.result) : null;
+                const code = result?.ok ? refusal?.success ? refusal.data.code : 'machine_access_invalid_response' : errorCode(result);
+                const issue = failure(code, machineName);
+                // Only transport unavailability permits retaining the old privileged census.
+                if (code === 'machine_unavailable' || code === 'machine_access_request_failed') {
+                    setState(previous => ({ ...previous, phase: 'error', issue: { ...issue,
+                        message: t('machines.sharing.readError', { machine: machineName }) } }));
+                } else clearProjection(issue);
+                return false;
+            }
+        })().finally(() => {
+            if (inFlightLoadRef.current === promise) inFlightLoadRef.current = null;
+        });
+        inFlightLoadRef.current = promise;
+        return promise;
     }, [execute, target, context, machineId, machineName, clearProjection, scope?.serverId, scope?.accountId, identity]);
     React.useEffect(() => {
         if (!scope) return;
@@ -223,17 +236,29 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         lifetimeRef.current = lifetime;
         // A retained sheet keeps its draft, but only the presented sheet needs a refreshed census.
         let refreshOnReveal = false;
-        const refreshCensus = () => {
+        const refreshCensus = (): Promise<boolean> | null => {
             refreshOnReveal = !presentation.get();
-            if (!refreshOnReveal) void load();
+            return refreshOnReveal ? null : load();
         };
         const stopPresentation = presentation.subscribe(() => {
-            if (refreshOnReveal && presentation.get()) refreshCensus();
+            if (refreshOnReveal && presentation.get()) void refreshCensus();
         });
         // Observe the existing catch-up wake, including roster-only edits whose Machine DTO is unchanged.
         const unsubscribe = subscribeHomeAccountChange(event => {
-            if (!lifetime.signal.aborted && areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)
-                && (event.entityIds === undefined || event.entityIds.includes(machineId))) refreshCensus();
+            if (lifetime.signal.aborted || !areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)) return;
+            if (event.entityIds === undefined) {
+                void refreshCensus();
+                return;
+            }
+            if (!event.entityIds.includes(machineId)) return;
+            const activeToken = activeMutationTokenRef.current;
+            if (activeToken !== null) {
+                const promise = refreshCensus();
+                if (promise) postMutationLoadRef.current = { token: activeToken, promise };
+                return;
+            }
+            if (inFlightLoadRef.current) return;
+            void refreshCensus();
         }, { reconnect: 'refresh' });
         const stopCredentials = subscribeHomeCredentialChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)) return;
@@ -251,8 +276,13 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                 refreshCensus();
             }
         });
-        refreshCensus();
-        return () => { unsubscribe(); stopCredentials(); stopPresentation(); lifetime.abort(); pending.current?.abort(); };
+        void refreshCensus();
+        return () => {
+            unsubscribe(); stopCredentials(); stopPresentation(); lifetime.abort(); pending.current?.abort();
+            activeMutationTokenRef.current = null;
+            postMutationLoadRef.current = null;
+            inFlightLoadRef.current = null;
+        };
     }, [load, presentation, scope?.serverId, scope?.accountId, machineId, machineName, clearProjection]);
     // A read that failed while the Home was still being reached (right after a restart) has not settled into a
     // failure: it reads as loading, and is read again once the Home answers.
@@ -306,7 +336,16 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             setState(previous => ({ ...previous, operations: { ...previous.operations,
                 [key]: { kind: 'error', error: issue } } }));
         };
+        const mutationToken = ++nextMutationTokenRef.current;
+        if (mutation.actionId !== 'machines.access.prepareKeys') {
+            activeMutationTokenRef.current = mutationToken;
+            postMutationLoadRef.current = null;
+        }
+        const clearActiveMutation = () => {
+            if (activeMutationTokenRef.current === mutationToken) activeMutationTokenRef.current = null;
+        };
         const settle = async (value: unknown) => {
+            clearActiveMutation();
             if (lifetime.signal.aborted) return;
             const parsed = mutation.actionId === 'machines.access.prepareKeys'
                 ? MachineKeyPreparationResultV1Schema.safeParse(value) : MachineAccessMutationResultV1Schema.safeParse(value);
@@ -316,7 +355,14 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             if (parsed.data.kind === 'recipient_incompatible') { fail('recipient_incompatible'); return; }
             // Keep the acknowledged intent visible until its authoritative projection is loaded;
             // clearing it first briefly displays the old level while the read is in flight.
-            if (parsed.data.kind !== 'left' || parsed.data.effectiveAccess !== 'none') await load();
+            if (parsed.data.kind !== 'left' || parsed.data.effectiveAccess !== 'none') {
+                const inFlight = postMutationLoadRef.current?.token === mutationToken ? postMutationLoadRef.current : null;
+                postMutationLoadRef.current = null;
+                const alreadyLoaded = inFlight ? await inFlight.promise : false;
+                if (!alreadyLoaded && !lifetime.signal.aborted) {
+                    await load();
+                }
+            }
             if (lifetime.signal.aborted) return;
             intents.current.delete(key);
             setState(previous => {
@@ -332,10 +378,11 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         };
         const actionRequestId = randomUUID();
         const result = await execute(mutation.actionId, payload, { ...context, actionRequestId, signal: lifetime.signal }).catch(() => null);
-        if (lifetime.signal.aborted) return;
-        if (!result?.ok) { fail(errorCode(result)); return; }
+        if (lifetime.signal.aborted) { clearActiveMutation(); return; }
+        if (!result?.ok) { clearActiveMutation(); fail(errorCode(result)); return; }
         const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
         if (pending.success) {
+            clearActiveMutation();
             approval.requestApproval(createActionApprovalContinuation<unknown, Mutation['actionId']>({
                 artifactId: pending.data.artifactId, actionId: mutation.actionId, scope,
                 expectedInput: payload, expectedRequestId: actionRequestId, signal: lifetime.signal, onSucceeded: settle, onFailed: fail,
