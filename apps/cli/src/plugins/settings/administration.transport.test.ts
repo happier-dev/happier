@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { createActionExecutor, type ActionExecutorDeps, type ApprovalRequest } from '@happier-dev/protocol';
+import { createActionExecutor, type ActionExecutorDeps, type ActionId, type ApprovalRequest } from '@happier-dev/protocol';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import type { TokenOnlyCredentials } from '@/persistence';
 import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -49,6 +51,32 @@ const {
   axiosPost: vi.fn(),
   sockets: [] as ApiSessionSocketStub[],
 }));
+
+function settingsApprovalDeps(actionId: ActionId): Partial<ActionExecutorDeps> {
+  let request: ApprovalRequest | null = null;
+  return {
+    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { approvalRequiredSurfaces: ['cli'] },
+    } }),
+    approvalsCreate: async args => { request = args.request; return { artifactId: 'stale-settings' }; },
+    approvalsGet: async () => request,
+    approvalsUpdate: async args => { request = args.request; return { ok: true }; },
+    isApprovalExecutionOriginCurrent: async () => true,
+  };
+}
+
+async function observeStaleSettingsApproval(executor: ReturnType<typeof createActionExecutor>,
+  context: NonNullable<Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]>) {
+  await executor.execute('approval.request.decide', { artifactId: 'stale-settings', decision: 'approve' },
+    { ...context, surface: 'ui' });
+  const observed = await executor.execute('approval.request.get', { artifactId: 'stale-settings' }, context);
+  if (!observed.ok) throw new Error(`Could not read the Settings approval: ${observed.errorCode}`);
+  const { request } = ApprovalRequestGetResultV1Schema.parse(observed.result);
+  expect(request.status).toBe('failed');
+  const outcome = buildActionExecuteResultFromRecordedApprovalExecution(request);
+  if (!outcome) throw new Error('Missing terminal Settings approval outcome');
+  return outcome;
+}
 
 // Exercise the real Machine RPC codec, acknowledgement lifetime and cancellation
 // owner. Only the HTTP and Socket.IO network adapters are replaced.
@@ -328,7 +356,7 @@ describe('Plugin Settings administration daemon transport', () => {
       .resolves.toMatchObject({ ok: true, data: { revision: 'default-revision' } });
   });
 
-  it('settles a stale daemon secret delete with the selected origin and owning revision', async () => {
+  it.each([false, true])('settles a stale daemon secret delete with the selected origin and owning revision (approval=%s)', async approve => {
     const happyHomeDir = await installDeclaredDaemonSecret();
     const canonicalOrigin = 'https://selected.example';
     const receipt = { protocolVersion: 1, pluginId: 'acme.settings', secretId: 'daemon-token',
@@ -345,11 +373,16 @@ describe('Plugin Settings administration daemon transport', () => {
       approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
       readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
     });
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli });
+    const actionId = 'plugins.settings.secret.delete';
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli, ...settingsApprovalDeps(actionId) });
     const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: target.serverIdentityId,
-      actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+      actionCaller: { kind: 'host' as const }, bypassApprovals: !approve };
     const input = { pluginId: receipt.pluginId, localId: receipt.secretId, secretDaemonTarget: target, canonicalOrigin };
-    const rejected = await executor.execute('plugins.settings.secret.delete', { ...input, expectedRevision: 'stale-revision' }, context);
+    let rejected = await executor.execute(actionId, { ...input, expectedRevision: 'stale-revision' }, context);
+    if (approve) {
+      expect(rejected).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      rejected = await observeStaleSettingsApproval(executor, context);
+    }
     expect(rejected, JSON.stringify(rejected)).toMatchObject({ ok: false, errorCode: 'plugin_secret_revision_conflict', details });
     expect(daemonReply.mock.calls.map(([request]) => request.method)).toEqual([RPC_METHODS.DAEMON_PLUGIN_SECRET_DELETE]);
     await expect(executor.execute('plugins.settings.secret.status', input, context))
@@ -555,7 +588,10 @@ describe('Plugin Settings administration declaration defaults', () => {
     expect(daemonReply.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET)).toHaveLength(1);
   });
 
-  it.each(['plugins.settings.set', 'plugins.settings.reset'] as const)('settles a stale %s with the daemon revision and unchanged value', async actionId => {
+  it.each([
+    ['plugins.settings.set', false], ['plugins.settings.reset', false],
+    ['plugins.settings.set', true], ['plugins.settings.reset', true],
+  ] as const)('settles a stale %s with the daemon revision and unchanged value (approval=%s)', async (actionId, approve) => {
     const incumbent = { ...snapshot, revision: '8', values: { retries: 5, nullable: null } };
     daemonReply.mockImplementation(async ({ method, request }: { method: string; request: unknown }) => {
       switch (method) {
@@ -572,12 +608,16 @@ describe('Plugin Settings administration declaration defaults', () => {
       approvalsStore: null, notSupported: () => { throw new Error('Unsupported'); },
       readRecord: () => ({}), resolveCurrentSessionValue: async () => null,
     });
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...cli, ...settingsApprovalDeps(actionId) });
     const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: target.serverIdentityId,
-      actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+      actionCaller: { kind: 'host' as const }, bypassApprovals: !approve };
     const input = { ...listRequest.input, localId: 'retries' };
-    const rejected = await executor.execute(actionId, { ...input, expectedRevision: '7',
+    let rejected = await executor.execute(actionId, { ...input, expectedRevision: '7',
       ...(actionId === 'plugins.settings.set' ? { value: 9 } : {}) }, context);
+    if (approve) {
+      expect(rejected).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      rejected = await observeStaleSettingsApproval(executor, context);
+    }
     expect(rejected, JSON.stringify(rejected)).toMatchObject({ ok: false, errorCode: 'plugin_settings_revision_conflict',
       details: { kind: 'settings_snapshot', scope: { kind: 'daemon' }, target, revision: incumbent.revision, values: incumbent.values } });
     expect(daemonReply.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET)).toHaveLength(1);

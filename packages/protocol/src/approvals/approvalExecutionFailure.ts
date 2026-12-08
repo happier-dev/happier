@@ -28,6 +28,12 @@ import {
   projectAccountErasureDeploymentActionDetailsV1,
 } from '../home/governance/errors.js';
 import { TEAM_CREATE_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import {
+  PluginSettingsAdministrationActionIdV1Schema,
+  PluginSettingsAdministrationActionOutputV1Schema,
+  resolvePluginSettingsAdministrationTargetV1,
+} from '../plugins/settingsAdministration.js';
 import { readTeamCreationPolicyRefusalV1 } from '../teams/errors.js';
 import { TeamCreateInputV1Schema } from '../teams/team.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -112,6 +118,30 @@ function parseStrictApprovalFailure(input: Readonly<{
     const details = (storedRead ? createStoredReadSchema(ApprovalRequestConflictFailureDetailsV1Schema)
       : ApprovalRequestConflictFailureDetailsV1Schema).safeParse(input.failure.details);
     return details.success ? { ...input.failure, details: details.data } : null;
+  }
+  if (input.failure.errorCode === 'plugin_settings_revision_conflict'
+    || input.failure.errorCode === 'plugin_secret_revision_conflict') {
+    const actionId = PluginSettingsAdministrationActionIdV1Schema.safeParse(input.request.actionId);
+    if (!actionId.success || getActionSpec(actionId.data).sideEffectClass !== 'write') return null;
+    const parsed = PluginSettingsAdministrationActionOutputV1Schema.safeParse({
+      ok: false, kind: actionId.data, errorCode: input.failure.errorCode,
+      error: input.failure.error, details: input.failure.details,
+    });
+    if (!parsed.success || parsed.data.ok || !parsed.data.details) return null;
+    const details = parsed.data.details;
+    const secret = details.kind === 'secret_snapshot';
+    if (secret !== (input.failure.errorCode === 'plugin_secret_revision_conflict')) return null;
+    if (!admittedReceipt) {
+      const { actionArgs } = input.request;
+      try {
+        const target = resolvePluginSettingsAdministrationTargetV1(actionId.data, actionArgs);
+        if (!sameStrictJsonValue(details.target, target)) return null;
+      } catch { return null; }
+      const { localId, canonicalOrigin } = readRecord(actionArgs);
+      if (secret && (details.localId !== localId
+        || ('canonicalOrigin' in details ? details.canonicalOrigin : undefined) !== canonicalOrigin)) return null;
+    }
+    return { ...input.failure, details };
   }
   if (input.request.actionId === TEAM_CREATE_ACTION_ID_V1) {
     const refusal = readTeamCreationPolicyRefusalV1(input.failure.errorCode, input.failure.details);
