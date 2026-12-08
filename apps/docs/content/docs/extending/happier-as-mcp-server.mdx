@@ -84,7 +84,7 @@ Notes:
 - Ensure `happier` is on `PATH`, or use an absolute path to the binary — many hosts do not run in the same shell environment as your terminal. `which happier` gives you the path to paste.
 - **Match the lane you actually use.** A preview or dev install is a different command: `happier` (stable), `hprev` (preview), `hdev` (dev). Configuring the host with a lane you do not use is a common cause of confusing behaviour.
 - The MCP host must run on a machine that is already authenticated to Happier, or the server will fail with `not_authenticated`.
-- For security, `happier mcp serve` does **not** honor server-selection *environment variables* (like `HAPPIER_SERVER_URL`). To target a non-default server, pass the CLI server flags in `args` (see below) or switch the active server profile in the CLI home directory.
+- `happier mcp serve` uses the active server profile saved in the selected CLI state directory. See [Target a specific server](#target-a-specific-server) to set it before starting MCP.
 
 ### Use two accounts on the same relay
 
@@ -128,40 +128,26 @@ directory you used at sign-in. For example, on macOS:
 }
 ```
 
-The example targets Happier Cloud. For a self-hosted relay, use the same
-[relay selection flags](#target-a-specific-server) for sign-in and the MCP
-entry, or add and select the profile inside the alternate directory first.
+The example targets Happier Cloud. For a self-hosted relay, follow
+[Target a specific server](#target-a-specific-server) in the terminal with
+`HAPPIER_HOME_DIR` set to the alternate directory. Keep the same directory in
+the MCP entry.
 The directory keeps CLI credentials, settings, and daemon state separate.
 Both MCP processes still run with the operating-system permissions of the
 user who launches them.
 
 ### Target a specific server
 
-If your MCP host supports it, include the normal CLI server selection flags in the configured `args`:
+Before signing in, add and select a [server profile](/apps/cli#server-profiles)
+in the CLI state directory the MCP host will use. For example:
 
-```json
-{
-  "mcpServers": {
-    "happier": {
-      "command": "happier",
-      "args": ["--server", "company", "mcp", "serve"]
-    }
-  }
-}
+```bash
+happier server add --name company --server-url https://api.company.example --webapp-url https://app.company.example --use
+happier auth login
 ```
 
-Or use ad-hoc URLs:
-
-```json
-{
-  "mcpServers": {
-    "happier": {
-      "command": "happier",
-      "args": ["--server-url", "https://api.company.example", "--webapp-url", "https://app.company.example", "mcp", "serve"]
-    }
-  }
-}
-```
+If the profile already exists, run `happier server use company` before signing
+in. Start MCP with `args` set to `["mcp", "serve"]`.
 
 
 ## Quick smoke test

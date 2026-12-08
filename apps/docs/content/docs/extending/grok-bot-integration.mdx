@@ -58,7 +58,8 @@ On systems without systemd, the bot runs a keep-alive routine that restarts the 
 
 By default, the bot manages one Happier connection. If you want to manage sessions on a second relay (for example, a work account and a personal account), isolate the second relay's credentials with `HAPPIER_HOME_DIR`.
 
-Server selection for `happier mcp serve` uses CLI arguments or profiles (see [CLI → Server profiles](/apps/cli#server-profiles)), not `HAPPIER_SERVER_URL`: the MCP server runs locally and ignores that environment variable.
+`happier mcp serve` uses the active server profile in its CLI state directory.
+See [Target a specific server](/extending/happier-as-mcp-server#target-a-specific-server) to set that profile before starting the bot.
 
 The bot does not automatically configure multiple relays. Ask it to set up a second connection if you need one.
 
