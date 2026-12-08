@@ -11,8 +11,8 @@ import {
     resolveSiteLink,
 } from '../navigation';
 import { AGENT_ROSTER, CUSTOM_ACP_AGENT, NAMED_AGENTS, agentHref, type RosterAgent } from '../agentRoster';
-import { STORE_KINDS, storeKindHint, storeKindHref } from '../storeKinds';
-import { USE_CASES } from '../useCases';
+import type { StoreKind } from '../storeKinds';
+import type { UseCaseRecord } from '../useCases';
 import { R11AlphaDialog, takeDiscordReturn, type DiscordReturn } from './R11AlphaDialog';
 
 // GitHub's mark (simple-icons, CC0), in the text colour: the header shows it instead of the word to save width.
@@ -92,9 +92,11 @@ function paintMegaIcons(container: HTMLElement | null, theme: 'dark' | 'light') 
 export type R11NavProps = {
     activeSlug?: string;
     litePrice: string;
+    storeLinks: (Pick<StoreKind, 'id' | 'icon' | 'label' | 'hint'> & { href: string })[];
+    useCases: (Pick<UseCaseRecord, 'slug' | 'icon' | 'label' | 'hint'> & { featured: boolean })[];
 };
 
-export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
+export function R11Nav({ activeSlug = '', litePrice, storeLinks, useCases }: R11NavProps) {
     const { locale } = useI18n();
     const localeHref = useLocalePath();
     const { theme, toggle } = useTheme();
@@ -390,7 +392,7 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                     </div>
                 </div>
 
-                {/* Desktop Use cases dropdown: the featured use cases (useCases.ts), then the /use-cases index with all of them */}
+                {/* Desktop Use cases dropdown: the featured use cases, then the index with all of them */}
                 <div
                     id="r11-uc"
                     ref={ucRef}
@@ -401,7 +403,7 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                 >
                     <div className="mega__in mega__in--uc">
                         <ul className="mega__uc-grid" aria-label="Use cases">
-                            {USE_CASES.filter((uc) => uc.featured).map((uc) => {
+                            {useCases.filter((uc) => uc.featured).map((uc) => {
                                 const resolved = linkProps(`/use-cases/${uc.slug}`);
                                 return (
                                     <li key={uc.slug}>
@@ -422,7 +424,7 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                         </ul>
                         <div className="mega__ag-foot">
                             <a className="mega__ag-all" aria-current={activeSlug === 'use-cases' ? 'page' : undefined} {...linkProps('/use-cases')}>
-                                <span>All {USE_CASES.length} use cases on one page</span>
+                                <span>All {useCases.length} use cases on one page</span>
                                 {ARROW_SVG}
                             </a>
                         </div>
@@ -483,13 +485,13 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                 >
                     <div className="mega__in mega__in--uc">
                         <ul className="mega__uc-grid mega__store-grid" aria-label="Store kinds">
-                            {STORE_KINDS.map((kind) => (
+                            {storeLinks.map((kind) => (
                                 <li key={kind.id}>
-                                    <a className="mega__i mega__uc-item" {...linkProps(storeKindHref(kind.id))}>
+                                    <a className="mega__i mega__uc-item" {...linkProps(kind.href)}>
                                         <canvas data-mi={kind.icon} aria-hidden="true" />
                                         <span>
                                             <b>{kind.label}</b>
-                                            <small>{storeKindHint(kind)}</small>
+                                            <small>{kind.hint}</small>
                                         </span>
                                     </a>
                                 </li>
@@ -580,9 +582,9 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                             {
                                 id: 'uc',
                                 label: 'Use cases',
-                                count: USE_CASES.length,
-                                all: { href: '/use-cases', label: `All ${USE_CASES.length} use cases` },
-                                items: USE_CASES.map((uc) => ({
+                                count: useCases.length,
+                                all: { href: '/use-cases', label: `All ${useCases.length} use cases` },
+                                items: useCases.map((uc) => ({
                                     key: uc.slug,
                                     href: `/use-cases/${uc.slug}`,
                                     icon: <canvas data-mi={uc.icon} aria-hidden="true" />,
@@ -606,14 +608,14 @@ export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
                             {
                                 id: 'store',
                                 label: 'Store',
-                                count: STORE_KINDS.length,
+                                count: storeLinks.length,
                                 all: { href: '/store', label: 'All of the Store' },
-                                items: STORE_KINDS.map((kind) => ({
+                                items: storeLinks.map((kind) => ({
                                     key: kind.id,
-                                    href: storeKindHref(kind.id),
+                                    href: kind.href,
                                     icon: <canvas data-mi={kind.icon} aria-hidden="true" />,
                                     title: <b>{kind.label}</b>,
-                                    hint: storeKindHint(kind),
+                                    hint: kind.hint,
                                 })),
                             },
                         ].map((group) => {
