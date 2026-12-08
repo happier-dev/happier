@@ -600,7 +600,9 @@ export function projectRetiredSessionBoardActionFailure(input: Readonly<{
   recoveryDetails: SessionBoardOutcomeUnknownDetailsV1 | null;
 }>): SessionBoardActionFailureV1 {
   if (!input.mutationDispatched || !input.recoveryDetails) {
-    return projectSessionBoardAdapterFailureV1({ code: input.retirementStatus }, 'forbidden', input.actionId);
+    // The Session read also hides Sessions the caller cannot access. Board Actions report that admission failure as forbidden.
+    const code = input.retirementStatus === 'not_found' ? 'session_board_forbidden' : input.retirementStatus;
+    return projectSessionBoardAdapterFailureV1({ code }, 'forbidden', input.actionId);
   }
   return {
     ok: false,

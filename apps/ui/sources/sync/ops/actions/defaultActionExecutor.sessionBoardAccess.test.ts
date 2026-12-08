@@ -283,6 +283,33 @@ describe('Session Board Action access gate', () => {
         expect(boardWrites()).toHaveLength(0);
     });
 
+    it('reports the same Board refusal when the Session is absent or belongs to another Account', async () => {
+        const serverId = await addBoardHome({ uiApproval: [] });
+        const missingSession = { status: 404, body: { error: 'Session not found' } } as const;
+        harness.answer(serverId, `/v2/sessions/${SESSION_ID}?accessProjectionVersion=1`, missingSession);
+        harness.answer(serverId, `/v2/sessions/${SESSION_ID}`, missingSession);
+        harness.answer(serverId, 'POST /v2/sessions/read-batch', { body: SessionReadBatchResponseV1Schema.parse({
+            results: [{ sessionId: SESSION_ID, detail: missingSession }],
+        }) });
+        const { runWidgetDefinitionCommand } = await import('@/components/widgets/definitions/widgetDefinitionCommands');
+        const account = { serverId, accountId: ACCOUNT_ID };
+        const result = await runWidgetDefinitionCommand('widgets.snapshot.post', {
+            surface: { ...account, owner: { kind: 'sessionBoard', sessionId: SESSION_ID } },
+            itemId: 'refused-snapshot', title: 'Checks', placement: { tabId: 'overview' },
+            preview: { v: 1, document: { version: 1, root: { kind: 'text', text: 'Reviewed snapshot' } },
+                asOf: '2026-10-05T01:00:00.000Z', provenance: [{ label: 'Checks summary' }] },
+        }, account, undefined, undefined, { confirmed: true });
+        expect(result, observed(result)).toMatchObject({ kind: 'refused', errorCode: 'session_board_forbidden' });
+
+        const copy = await runWidgetDefinitionCommand('widgets.definition.saveFromSession', {
+            account, session: { serverId, sessionId: SESSION_ID }, itemId: 'refused-snapshot',
+            artifactId: 'fbb59087-d8ec-4cd7-8fa5-e60047f2e451',
+        }, account);
+        expect(copy, observed(copy)).toMatchObject({ kind: 'refused', errorCode: 'session_board_forbidden' });
+        expect(boardWrites()).toHaveLength(0);
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
+    });
+
     it('replays an approved Board mutation from the Inbox on a Home that publishes a portable identity', async () => {
         // The Board surface and the Inbox address the Home by its device-local profile
         // id; the captured Account scope names it by its published identity. Both name
