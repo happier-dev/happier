@@ -56,7 +56,7 @@ export function useWidgetGroupMenu(input: Readonly<{
         group, candidates: input.candidates, title: name, scope, context: input.context,
         childTitle, setInputs: input.setInputs, testID,
     });
-    const keep = useWidgetGroupKeepFlows({ group, name, scope, candidates: input.candidates, anchorRef: inputs.anchorRef, testID });
+    const keep = useWidgetGroupKeepFlows({ group, name, scope, candidates: input.candidates, context: input.context, anchorRef: inputs.anchorRef, testID });
     return {
         menuInput: {
             group, childTitle, operations: input.operations, showWidth: input.showWidth, geometry: input.geometry,

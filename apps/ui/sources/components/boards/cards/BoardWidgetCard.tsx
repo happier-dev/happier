@@ -91,7 +91,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const inputs = useWidgetInputsEditor({
         instance, candidate, scope, context: surfaceContext, audience: 'personal', setInputs, testID: props.testID,
     });
-    const definition = useWidgetDefinitionFlows({ instance, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs, testID: props.testID });
+    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
     const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
     const rename = useWidgetFrameRename({

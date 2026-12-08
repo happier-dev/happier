@@ -16,6 +16,12 @@ export function isUsageMainWidgetSurfaceV1(surface: WidgetSurfaceRefV1): boolean
     return owner.kind === 'corePage' && owner.pageId === 'usage' && owner.area === 'main';
 }
 
+/** Both Usage hosts supply declared follow inputs, including the Session period. */
+export function isUsageWidgetFollowSurfaceV1(surface: WidgetSurfaceRefV1): boolean {
+    const { owner } = surface;
+    return owner.kind === 'corePage' && owner.pageId === 'usage' && (owner.area === 'main' || owner.area === USAGE_SESSION_WIDGET_AREA);
+}
+
 /** A Usage page copy follows the fields declared by its widget, as its stock placement does. */
 export function readUsagePageWidgetFollowBindingsV1(descriptor: WidgetInputDescriptorV1): WidgetInputBindingsV1 {
     const fields = descriptor.inputs?.fields ?? [];

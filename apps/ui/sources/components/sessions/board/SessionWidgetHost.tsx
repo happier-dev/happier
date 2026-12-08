@@ -518,8 +518,16 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                 : null,
         };
     }, [props.canEdit, props.density, props.item.itemId, readyItem, title, widgetDescriptor, testID, itemMark]);
+    const nativeWidth = props.width ?? 'medium';
+    const nativeHeightSize = state.kind === 'ready' && !section && !reply
+        ? state.item.height.mode === 'auto' ? state.item.height.fallback : state.item.height.size : undefined;
+    const widgetPresentation = React.useMemo(() => nativeHeightSize ? {
+        size: resolveSessionBoardWidgetSizeV1(nativeWidth, { mode: 'fixed', size: nativeHeightSize }),
+        footprint: getSessionBoardWidgetFootprintV1(nativeWidth, { mode: 'fixed', size: nativeHeightSize }),
+    } : undefined, [nativeWidth, nativeHeightSize]);
     const definitionFlows = useWidgetDefinitionFlows({
         instance: widgetInstance,
+        size: widgetPresentation?.size,
         scope: boardSurface.scope,
         anchorRef: inputs.anchorRef,
         card,
@@ -528,14 +536,6 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         providedContext: boardSurface.scope ? readSessionWidgetProvidedContext({ serverId: boardSurface.scope.serverId, sessionId: props.sessionId, session: props.session }) : {},
         testID,
     });
-
-    const nativeWidth = props.width ?? 'medium';
-    const nativeHeightSize = state.kind === 'ready' && !section && !reply
-        ? state.item.height.mode === 'auto' ? state.item.height.fallback : state.item.height.size : undefined;
-    const widgetPresentation = React.useMemo(() => nativeHeightSize ? {
-        size: resolveSessionBoardWidgetSizeV1(nativeWidth, { mode: 'fixed', size: nativeHeightSize }),
-        footprint: getSessionBoardWidgetFootprintV1(nativeWidth, { mode: 'fixed', size: nativeHeightSize }),
-    } : undefined, [nativeWidth, nativeHeightSize]);
 
     // The menu is the card's published operation set, built the same way the
     // Companion builds its own: one entry per handler that genuinely exists.

@@ -1,6 +1,9 @@
-import { captureWidgetLayoutFragmentGroupV1, getWidgetSupportedSizesV1, instantiateWidgetLayoutFragmentGroupV1,
+import { captureWidgetLayoutFragmentGroupV1, getWidgetSupportedSizesV1, instantiateWidgetLayoutFragmentGroupV1, widgetCandidateDefinitionV1,
     type WidgetLayoutFragmentDraftV1, type WidgetLayoutFragmentGroupV1, type WidgetLayoutGroupV1,
     type WidgetSurfaceRefV1, type WidgetProjectAreaV1 } from '@happier-dev/protocol/widgets';
+import { composeWidgetGroupContextV1, type WidgetInputBindingsV1, type WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
+import { readWidgetDescriptor, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { buildWidgetCopySetup } from './WidgetCopyPanel';
 import { randomUUID } from '@/platform/randomUUID';
 import { isPublicProfileWidgetSurfaceV1, isSameWidgetDefinitionV1, translateWidgetPublicProfileCopyV1 } from '@happier-dev/protocol/widgets';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -70,9 +73,33 @@ export async function reviewAddWidgetLayoutFragmentCommandV1(group: WidgetLayout
 }
 
 export function runCopyWidgetGroupCommandV1(group: WidgetLayoutGroupV1, surface: WidgetSurfaceRefV1,
-    options: Readonly<{ toIndex?: number; area?: WidgetProjectAreaV1; signal?: AbortSignal }> = {}) {
+    options: Readonly<{ toIndex?: number; area?: WidgetProjectAreaV1; signal?: AbortSignal;
+        candidates?: readonly (WidgetCandidate | null)[]; providedContext?: WidgetBindingResolutionInputV1['context'] }> = {}) {
     return runWidgetDefinitionCommand('widgets.group.add', async () => {
-        const prepared = await prepareGroupPlacement(captureWidgetLayoutFragmentGroupV1(group), surface, options);
+        const context = composeWidgetGroupContextV1({ providedContext: options.providedContext ?? {}, groupBindings: group.context });
+        const intrinsic = composeWidgetGroupContextV1({ providedContext: {}, surfaceOwner: surface.owner });
+        const groupContext: WidgetInputBindingsV1 = Object.fromEntries(Object.entries(group.context ?? {}).flatMap(([slot, binding]): [string, WidgetInputBindingsV1[string]][] => {
+            if (intrinsic[slot] !== undefined) return [];
+            if (binding.kind !== 'context') return [[slot, binding]];
+            const values = context[slot];
+            return values?.length === 1 ? [[slot, { kind: 'value' as const, value: values[0]! }]] : [];
+        }));
+        const copied = { ...group, ...(group.context ? { context: groupContext } : {}), children: group.children.map(child => {
+            const candidate = options.candidates?.find(entry => entry && isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(entry), child.instance.definition))
+                ?? readWidgetDescriptor(null, child.instance.definition);
+            if (!candidate) {
+                if (!Object.values(child.instance.bindings).some(binding => binding.kind === 'context')) return child;
+                throw Object.assign(new Error('widget_type_unavailable'), { code: 'widget_type_unavailable' });
+            }
+            const setup = buildWidgetCopySetup({ candidate, instance: child.instance, current: surface,
+                destination: { key: 'copy', label: '', surface }, providedContext: context, promoted: { current: null }, testID: 'group-copy' });
+            const bindings = { ...setup.initial.bindings };
+            for (const [path, binding] of Object.entries(child.instance.bindings)) {
+                if (binding.kind === 'context' && Object.hasOwn(groupContext, binding.slot)) bindings[path] = binding;
+            }
+            return { ...child, instance: { ...child.instance, bindings } };
+        }) };
+        const prepared = await prepareGroupPlacement(captureWidgetLayoutFragmentGroupV1(copied), surface, options);
         if (!prepared.ok) throw Object.assign(new Error(presentationUnavailable.error), { code: presentationUnavailable.errorCode });
         return prepared.input;
     }, surface, options.signal);

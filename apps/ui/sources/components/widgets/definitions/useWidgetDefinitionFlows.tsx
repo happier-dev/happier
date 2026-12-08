@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { View } from 'react-native';
-import { isPublicProfileWidgetSurfaceV1, type WidgetDefinitionV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { isPublicProfileWidgetSurfaceV1, type WidgetSizeV1, type WidgetDefinitionV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { canPromoteSessionWidgetDefinitionSourceV1 } from '@happier-dev/protocol/widgets/widgetDefinitionPromotionV1';
@@ -89,6 +89,7 @@ function readDraftTarget(scope: WidgetSurfaceRefV1, definition: WidgetDefinition
  */
 export function useWidgetDefinitionFlows(input: Readonly<{
     instance: WidgetInstanceV1 | null;
+    size?: WidgetSizeV1;
     title?: string;
     scope: WidgetSurfaceRefV1 | null;
     /** The containing layout's admitted viewer is distinct from its stored owner. */
@@ -187,7 +188,7 @@ export function useWidgetDefinitionFlows(input: Readonly<{
             <WidgetFlowShell anchorRef={anchorRef} title={title} onRequestClose={dismiss} testID={`${testID}.${flow}`}
                 {...(flow === 'addTo' ? { width: WIDGET_FLOW_WIDTH_PX.setup } : {})}>
                 {flow === 'addTo' && placeInstance && copyTo !== null ? (
-                    <WidgetCopyPanel instance={placeInstance} current={scope} destinationKey={copyTo} providedContext={input.providedContext ?? {}}
+                    <WidgetCopyPanel size={input.size} instance={placeInstance} current={scope} destinationKey={copyTo} providedContext={input.providedContext ?? {}}
                         callerContext={copySelection?.callerContext}
                         {...(placing ? { saved: placing.saved, attempt: placing.attempts.get(copyTo), onDone: placeNext, onClose: dismiss } : { onBack: () => { void commands.invoke('back'); }, onClose: dismiss })}
                         testID={`${testID}.addTo`} />

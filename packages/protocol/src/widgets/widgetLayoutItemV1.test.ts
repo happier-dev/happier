@@ -62,8 +62,8 @@ describe('widget layout items', () => {
     const out = applyWidgetAreaLayoutIntentV1(moved, { kind: 'move', instanceId: 'a', groupId: null, toIndex: 1 });
     expect(out.items.find(item => item.kind === 'widget' && item.instance.id === 'a')).toMatchObject({ area: 'aside' });
   });
-  it('restores selected Usage page inputs to following without changing other pins', () => {
-    const usageSurface: WidgetSurfaceRefV1 = { ...surface, owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'named' } };
+  it.each(['main', 'session'])('restores selected Usage %s inputs to following without changing other pins', area => {
+    const usageSurface: WidgetSurfaceRefV1 = { ...surface, owner: { kind: 'corePage', pageId: 'usage', area, layoutId: 'named' } };
     const placement: WidgetLayoutWidgetV1 = { ...widget('cost'), instance: {
       v: 1, id: 'cost', definition: { kind: 'builtin', id: 'usage_cost_facts' }, bindings: {
         period: { kind: 'value', value: { relative: 'today' } },

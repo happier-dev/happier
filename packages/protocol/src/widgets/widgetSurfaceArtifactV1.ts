@@ -49,6 +49,7 @@ import {
   createUsageWidgetPresets,
   isUsageMainWidgetSurfaceV1,
   readUsagePageWidgetFollowBindingsV1,
+  isUsageWidgetFollowSurfaceV1,
   type UsageWidgetPresetId,
 } from './usageWidgetPresetsV1.js';
 import { createPublicProfileWidgetAreaPresetsV1 } from './publicProfileWidgetPresetsV1.js';
@@ -444,7 +445,7 @@ export function applyWidgetAreaLayoutIntentV1(
   if ('expectedInstance' in draft) delete draft.expectedInstance;
   if ('expectedPresentation' in draft) delete draft.expectedPresentation;
   let operation = WidgetLayoutItemIntentV1Schema.parse(draft);
-  if (operation.kind === 'inputs_reset' && isUsageMainWidgetSurfaceV1(layout.surface)) {
+  if (operation.kind === 'inputs_reset' && isUsageWidgetFollowSurfaceV1(layout.surface)) {
     const { instanceId, paths } = operation;
     const item = findWidgetLayoutItemV1(layout.items, instanceId);
     if (usageFollow && item && (item.kind !== 'widget' || !isSameWidgetDefinitionV1(usageFollow.definition, item.instance.definition))) {

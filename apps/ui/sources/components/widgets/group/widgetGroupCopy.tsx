@@ -1,3 +1,5 @@
+import type { WidgetCandidate } from '../widgetCatalog';
+import type { WidgetBindingResolutionInputV1 } from '@happier-dev/protocol/widgets';
 import * as React from 'react';
 import type { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -111,6 +113,8 @@ export function WidgetCopyDestinationMenu(props: Readonly<{
  */
 export function WidgetGroupCopyChooser(props: Readonly<{
     group: WidgetLayoutGroupV1;
+    candidates?: readonly (WidgetCandidate | null)[];
+    providedContext?: WidgetBindingResolutionInputV1['context'];
     name: string;
     current: WidgetSurfaceRefV1;
     anchorRef: React.RefObject<View | null>;
@@ -124,12 +128,12 @@ export function WidgetGroupCopyChooser(props: Readonly<{
     const { group, name, onClose } = props;
     const copy = React.useCallback((destination: WidgetGroupCopyDestination) => {
         onClose();
-        void runCopyWidgetGroupCommandV1(group, destination.surface, destination.area ? { area: destination.area } : {}).then(outcome => {
+        void runCopyWidgetGroupCommandV1(group, destination.surface, { ...(destination.area ? { area: destination.area } : {}), candidates: props.candidates, providedContext: props.providedContext }).then(outcome => {
             publishPresentationNotice({ key: `widget-group-copy:${group.id}`, severity: outcome.kind === 'refused' ? 'error' : 'info',
                 message: outcome.kind === 'refused' ? t('widgetFrame.groupCopyFailed')
                     : outcome.kind === 'approvalPending' ? t('widgetAdd.areaApprovalPending')
                     : t('widgetFrame.groupCopied', { name, place: destination.label }) });
         });
-    }, [group, name, onClose]);
+    }, [group, name, onClose, props.candidates, props.providedContext]);
     return <WidgetCopyDestinationMenu destinations={destinations} anchorRef={props.anchorRef} onChoose={copy} onClose={onClose} testID={props.testID} />;
 }

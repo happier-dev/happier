@@ -288,9 +288,9 @@ describe('configured widget Actions', () => {
       items: [{ kind: 'widget', instance: { id: 'a' }, frameStyle: 'plain' }, { kind: 'widget', instance: { id: 'b' }, frameStyle: 'plain' }],
     } });
   });
-  it('adds, validates, and restores declared plugin followers through headless Usage Actions', async () => {
+  it.each(['main', 'session'])('adds, validates, and restores declared plugin followers through headless Usage %s Actions', async areaName => {
     const boundary = createWorkBoardArtifactBoundary();
-    const baseArea = { ...surface, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } } as const;
+    const baseArea = { ...surface, owner: { kind: 'corePage', pageId: 'usage', area: areaName } } as const;
     const area = { ...baseArea, owner: { ...baseArea.owner, layoutId: 'plugin-usage' } } as const;
     const transport = { ...boundary.forAccount(surface.accountId), list: boundary.transport.list, delete: boundary.transport.delete };
     await createWidgetAreaLayoutArtifactPortV1(transport, { surface: baseArea, isCurrent: () => true })
@@ -307,7 +307,7 @@ describe('configured widget Actions', () => {
       widgetSurfaceActions: { corePage: createWidgetAreaActionPortV1(() => artifact) },
       widgetInputs: createWidgetActionInputResolverV1({
         readDescriptor: async ({ instance }) => instance.definition.kind === 'installed' ? descriptor : null,
-        readContext: async () => ({}), readViewerValues: async () => ({ values: {} }),
+        readContext: async () => ({ period: [{ relative: '7days' }], agents: [[]] }), readViewerValues: async () => ({ values: {} }),
         validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
       }),
     });

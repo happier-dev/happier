@@ -102,7 +102,31 @@ function waiveUiAction(actionId: 'session.manager.set' | 'widgets.item.remove') 
 }
 
 describe('widget semantic Actions through production UI composition', () => {
-    it('copies a Home Usage group into the content-height Project layout without changing its inputs', async () => {
+    it.each(['page', 'group-alias', 'project-pin'])('copies stock Usage %s followers as admitted destination inputs', async source => {
+        const { runCopyWidgetGroupCommandV1 } = await import('@/components/widgets/definitions/widgetLayoutFragmentCommands');
+        const { createUsageWidgetPresets, WidgetInstanceActionOutputSchemasV1 } = await import('@happier-dev/protocol/widgets');
+        setActionPolicy({ v: 1, approvalWaivedSurfaces: { 'widgets.group.add': ['ui'] } });
+        const stock = createUsageWidgetPresets().find(preset => preset.id === 'overview')!.items[0]!;
+        const group = source === 'group-alias' ? { ...stock, context: { period: { kind: 'context' as const, slot: 'period' } } } : source === 'project-pin' ? { ...stock, context: { projects: { kind: 'value' as const, value: ['source-project'] } } } : stock;
+        const destination = scope(source === 'project-pin' ? { kind: 'project', projectId: 'destination' } : { kind: 'home' });
+        if (group.kind !== 'group') throw new Error('Expected stock group');
+        const values = { period: [{ relative: 'today' }], agents: [[]], machines: [[]], projects: [[]], sources: [[]], session: [null], costBasis: ['auto'] };
+        expect(await runCopyWidgetGroupCommandV1(group, destination, { providedContext: values }))
+            .toMatchObject({ kind: 'applied' });
+        const read = await createDefaultActionExecutor().execute('widgets.item.list', { surface: destination }, context());
+        const { items } = WidgetInstanceActionOutputSchemasV1['widgets.item.list'].parse(read.ok ? read.result : null);
+        const copy = items?.find(item => item.kind === 'group');
+        if (copy?.kind !== 'group') throw new Error('Missing copied group');
+        expect(source === 'group-alias' ? copy.context?.period : copy.children[0]!.instance.bindings.period).toEqual({ kind: 'value', value: { relative: 'today' } });
+        expect(copy.children[0]!.size).toBe(source === 'project-pin' ? undefined : group.children[0]!.size);
+        if (source === 'project-pin') {
+            expect(copy.context?.projects).toBeUndefined();
+            expect(copy.children[0]!.instance.bindings.projects).toEqual({ kind: 'context', slot: 'projects' });
+        }
+        expect(group.children[0]!.instance.bindings.period).toEqual({ kind: 'context', slot: 'period' });
+    });
+
+    it('copies a Home Usage group into the content-height Project layout while preserving pins and following its Project', async () => {
         const home = scope({ kind: 'home' });
         const project = scope({ kind: 'project', projectId: 'project-usage' });
         const executor = createDefaultActionExecutor();
@@ -133,7 +157,10 @@ describe('widget semantic Actions through production UI composition', () => {
         expect(placement).toMatchObject({ kind: 'group', area: 'main' });
         if (placement?.kind !== 'group') throw new Error('Missing copied Usage group');
         expect(placement.id).not.toBe(group.id);
-        expect(placement.children.map(child => [child.size, child.instance.bindings])).toEqual([[undefined, bindings], [undefined, bindings]]);
+        for (const child of placement.children) {
+            expect(child.size).toBeUndefined();
+            expect(child.instance.bindings).toMatchObject({ ...bindings, projects: { kind: 'context', slot: 'projects' } });
+        }
         expect(placement.children.map(child => child.instance.id)).not.toEqual(group.children.map(child => child.instance.id));
 
         const homeRead = await executor.execute('widgets.item.list', { surface: home }, context());

@@ -855,7 +855,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const network = useWidgetInstanceNetworkEditor({ instance, candidate, scope: surface, admittedViewer: props.admittedViewer ?? undefined, anchorRef: edit.anchorRef, testID,
         ...(props.canEdit ? { setNetwork: (value: UiSurfaceNetworkRequestV1) => runAcknowledgedWidgetSetupCommand(
             () => write({ actionId: 'widgets.item.network.set', instanceId: instance.id, network: value }), t('sessionBoard.item.network.failed')) } : {}) });
-    const definition = useWidgetDefinitionFlows({ instance, scope: surface, title: resolveWidgetInstanceTitle(instance, candidate),
+    const definition = useWidgetDefinitionFlows({ instance, size: placement.size, scope: surface, title: resolveWidgetInstanceTitle(instance, candidate),
         admittedViewer: props.admittedViewer ?? undefined, isCurrent: props.isCurrent,
         providedContext: widgetProvidedContext(itemContext), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);

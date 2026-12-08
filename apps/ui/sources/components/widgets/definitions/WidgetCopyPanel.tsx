@@ -4,7 +4,7 @@ import type { View } from 'react-native';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { composeWidgetGroupContextV1, isWidgetTargetHostableV1, projectWidgetBindingInputV1, readWidgetDefinitionNetworkOverrideV1,
-    type WidgetDefinitionV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+    type WidgetSizeV1, type WidgetDefinitionV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import { useWorkBoardReadState, useWorkBoardSummaries } from '@/components/boards/model/useWorkBoards';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -97,6 +97,7 @@ export function WidgetCopyChooser(props: Readonly<{
  */
 export function WidgetCopyPanel(props: Readonly<{
     instance: WidgetInstanceV1;
+    size?: WidgetSizeV1;
     current: WidgetSurfaceRefV1;
     destinationKey: string;
     callerContext?: ActionExecutorContext;
@@ -145,7 +146,7 @@ function WidgetCopySetupPanel(props: React.ComponentProps<typeof WidgetCopyPanel
             else if (outcome?.kind !== 'unconfirmed') setUnconfirmed(null);
         }} />;
     const setup = buildWidgetCopySetup({ candidate, destination, instance, current: props.current,
-        providedContext: props.providedContext, promoted, attempt, onUnconfirmed: setUnconfirmed, testID: props.testID });
+        providedContext: props.providedContext, size: props.size, promoted, attempt, onUnconfirmed: setUnconfirmed, testID: props.testID });
     return <WidgetSetupStep setup={setup} callerContext={props.callerContext} phone={phone} {...(props.onBack ? { onBack: props.onBack } : {})}
         onCancel={props.onClose} onDone={done} serverId={props.current.serverId} testID={`${props.testID}.setup`} />;
 }
@@ -205,6 +206,7 @@ export function buildWidgetCopySetup(input: Readonly<{
     candidate: WidgetCandidate;
     destination: WidgetGroupCopyDestination;
     instance: WidgetInstanceV1;
+    size?: WidgetSizeV1;
     current: WidgetSurfaceRefV1;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
     /** The library copy this flow made (or Save as your widget made); filled by the first placement otherwise. */
@@ -224,7 +226,7 @@ export function buildWidgetCopySetup(input: Readonly<{
         context: input.providedContext, viewerValues: {} });
     const providedContext = widgetProvidedContext(context);
     return buildWidgetCandidateSetup({ candidate, context, audience: 'personal', scope: destination.surface,
-        mode: { kind: 'add', submitLabel: t('widgetAdd.areaAddTo', { surface: destination.label }), copiedInput },
+        mode: { kind: 'add', submitLabel: t('widgetAdd.areaAddTo', { surface: destination.label }), copiedInput, size: input.size },
         submit: async draft => {
             const placementAttempt = getWidgetItemAddAttempt({ surface: current, instanceId: instance.id }, destination.surface, attempt.placement);
             attempt.placement = placementAttempt;

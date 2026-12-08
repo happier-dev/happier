@@ -348,7 +348,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
     const network = useWidgetInstanceNetworkEditor({ instance, candidate: widget, scope, anchorRef: edit.anchorRef, testID,
         setNetwork: value => runWidgetSetupCommand(() => setNetwork(instance.id, value), t('sessionBoard.item.network.failed')) });
     // About this widget (lab dagent G2) for a copy of one of the Account's own widgets.
-    const definition = useWidgetDefinitionFlows({ instance, scope, providedContext: widgetProvidedContext(context), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
+    const definition = useWidgetDefinitionFlows({ instance, size: props.section.size, scope, providedContext: widgetProvidedContext(context), anchorRef: edit.anchorRef, editInputs: edit.editInputs, testID });
     // Rename stays optional (lab dbind N1): an empty name, or the widget's own, goes back to it.
     const renaming = useWidgetFrameRename({
         title: resolveWidgetInstanceTitle(instance, widget),

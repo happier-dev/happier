@@ -1,3 +1,4 @@
+import { widgetProvidedContext, type WidgetSurfaceContext } from '../surface/widgetSurfaceSetup';
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { View } from 'react-native';
@@ -33,6 +34,7 @@ export function useWidgetGroupKeepFlows(
     name: string;
     scope: WidgetSurfaceRefV1 | null;
     candidates: readonly (WidgetCandidate | null)[];
+    context?: WidgetSurfaceContext;
     anchorRef: React.RefObject<View | null>;
     testID: string;
   }>,
@@ -130,6 +132,8 @@ export function useWidgetGroupKeepFlows(
     </WidgetFlowShell>
   ) : open === 'addTo' ? (
     <WidgetGroupCopyChooser
+      candidates={input.candidates}
+      providedContext={widgetProvidedContext(input.context ?? {})}
       group={group}
       name={name}
       current={scope}

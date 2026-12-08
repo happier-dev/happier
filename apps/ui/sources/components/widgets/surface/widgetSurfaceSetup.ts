@@ -1,7 +1,7 @@
 import { VoiceTrackedSessionAddressV1Schema } from '@happier-dev/protocol/sessions/follow/voiceTrackedTargetsCompatibilityV1';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
-import { composeWidgetGroupContextV1, type WidgetInputBindingsV1, isWidgetTargetHostableV1, proposeWidgetInputDefaultBindingsV1, projectWidgetBindingInputV1, resolveConfiguredWidgetInputs, readWidgetInputTargetV1, widgetCandidateDefinitionV1, isSameWidgetDefinitionV1, countWidgetInstancesV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { composeWidgetGroupContextV1, type WidgetInputBindingsV1, isWidgetTargetHostableV1, proposeWidgetInputDefaultBindingsV1, projectWidgetBindingInputV1, resolveConfiguredWidgetInputs, readWidgetInputTargetV1, widgetCandidateDefinitionV1, isSameWidgetDefinitionV1, countWidgetInstancesV1, type WidgetSizeV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import type { SessionBoardCommandOutcome } from '@/components/sessions/board/useSessionBoardController';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
@@ -246,7 +246,7 @@ export function buildWidgetCandidateSetup(input: Readonly<{
     fieldCandidates?: readonly (WidgetCandidate | null | undefined)[];
     context: WidgetSurfaceContext;
     audience: 'personal' | 'shared';
-    mode: Readonly<{ kind: 'add'; submitLabel: string; copiedInput?: Readonly<Record<string, JsonValue>> }> | Readonly<{ kind: 'edit'; instance: WidgetInstanceV1 }>;
+    mode: Readonly<{ kind: 'add'; submitLabel: string; copiedInput?: Readonly<Record<string, JsonValue>>; size?: WidgetSizeV1 }> | Readonly<{ kind: 'edit'; instance: WidgetInstanceV1 }>;
     submit: (draft: WidgetSetupDraft) => Promise<WidgetSetupSubmitResult>;
     renderPreview?: WidgetSetup['renderPreview'];
     /** The qualified surface: option reads are admitted for this widget on this surface only. */
@@ -267,7 +267,8 @@ export function buildWidgetCandidateSetup(input: Readonly<{
     // Input editing has its own mutation; size editing stays at the layout Action.
     const choices = mode.kind === 'add' && input.scope
         ? resolveWidgetSizeChoicesV1(input.scope.owner.kind, candidate.sizeDeclaration) : null;
-    const initial = choices?.defaultSize ? { ...proposed, size: choices.defaultSize } : proposed;
+    const size = mode.kind === 'add' && input.scope ? normalizeWidgetSizeForSurfaceV1(input.scope.owner.kind, mode.size, candidate.sizeDeclaration) : undefined;
+    const initial = size ? { ...proposed, size } : proposed;
     const definition = mode.kind === 'edit' ? mode.instance.definition : widgetDefinitionOfCandidate(candidate);
     const instanceId = mode.kind === 'edit' ? mode.instance.id : 'draft';
     const providedContext = widgetProvidedContext(input.context);

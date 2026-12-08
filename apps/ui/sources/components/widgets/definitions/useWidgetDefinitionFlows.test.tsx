@@ -120,7 +120,7 @@ describe('widget definition flows', () => {
             agents: ['agent'], machines: [], projects: ['source-project'], sources: [], session: null,
             costBasis: 'reported', metric: 'cost', breakdown: ['agent'] };
         function Card() {
-            const flows = useWidgetDefinitionFlows({ instance: source, scope: { serverId, accountId: ACCOUNT_ID,
+            const flows = useWidgetDefinitionFlows({ instance: source, size: 'tall', scope: { serverId, accountId: ACCOUNT_ID,
                 owner: { kind: 'corePage', pageId: 'usage', area: 'main' } }, anchorRef: React.useRef(null),
                 providedContext: Object.fromEntries(Object.entries(pageInput).map(([path, value]) => [path, [value]])), testID: 'copy' });
             const actions = buildWidgetDefinitionActions({ onAbout: flows.about, onAddTo: flows.addTo });
@@ -137,6 +137,7 @@ describe('widget definition flows', () => {
             await act(async () => { onPress(); });
             await screen.pressByTestIdAsync(`copy.addTo.destination.${destinationKind === 'home' ? 'home' : 'project:destination-project'}`);
             const setup = screen.tree.root.findByType(WidgetSetupStep).props.setup;
+            expect(setup.initial.size).toBe(destinationKind === 'home' ? 'tall' : undefined);
             expect(setup.initial.bindings.period).toEqual({ kind: 'value', value: { relative: '7days' } });
             const { breakdown: _unused, ...consumedPageInput } = pageInput;
             expect(setup.fields.some((entry: { field: { path: string } }) => entry.field.path === 'breakdown')).toBe(false);
@@ -182,7 +183,7 @@ describe('widget definition flows', () => {
             const copies = WidgetInstanceActionOutputSchemasV1['widgets.item.list'].parse(read.result).instances;
             expect(copies).toEqual(expect.arrayContaining([expect.objectContaining({ instance: expect.objectContaining({
                 definition: source.definition, bindings: setup.initial.bindings,
-            }) })]));
+            }), ...(destinationKind === 'home' ? { size: 'tall' } : {}) })]));
             expect(copies.every(copy => copy.instance.id !== source.id)).toBe(true);
             expect(harness.artifacts(serverId).list()).toHaveLength(before.size + 1);
             expect(source.bindings.period).toEqual({ kind: 'context', slot: 'period' });
