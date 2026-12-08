@@ -34,6 +34,10 @@ const keyboardShortcutHandlersRef = vi.hoisted(() => ({
     current: null as Record<string, (() => void)> | null,
 }));
 const sessionListRenderableReadSpy = vi.hoisted(() => vi.fn());
+const sessionListVirtualizedRefHandle = vi.hoisted(() => ({
+    scrollToOffset: vi.fn(),
+    scrollToIndex: vi.fn(),
+}));
 const sessionListRenderablesForSubscriptionTests: Record<string, any> = {};
 
 let sessionTagsV1: Record<string, string[]> = {};
@@ -374,6 +378,7 @@ vi.mock('@/components/ui/lists/flashListCompat/SessionListVirtualizedList', asyn
         componentName: 'FlashListCompat',
         renderItems: true,
         memoizeItems: true,
+        refHandle: sessionListVirtualizedRefHandle,
     }).module.FlashList,
 }));
 
@@ -451,6 +456,7 @@ vi.mock('@/components/ui/status/StatusDot', () => ({
 vi.mock('@/utils/platform/responsive', () => ({
     useIsTablet: () => isTabletDevice,
     getDeviceType: () => 'phone',
+    useDeviceType: () => (isTabletDevice ? 'tablet' : 'phone'),
 }));
 
 installSessionShellCommonModuleMocks({
@@ -727,6 +733,15 @@ function findSessionItem(
     sessionId: string,
 ) {
     return screen.findByTestId(`session-list-session:${sessionId}`);
+}
+
+function hasAncestorOfType(node: { parent?: unknown } | null, typeName: string): boolean {
+    let current = (node as { parent?: { type?: unknown; parent?: unknown } | null } | null)?.parent ?? null;
+    while (current) {
+        if (String(current.type) === typeName) return true;
+        current = (current.parent as typeof current | undefined) ?? null;
+    }
+    return false;
 }
 
 function expectPresent<T>(value: T | null | undefined, label: string): T {
@@ -1037,7 +1052,7 @@ describe('SessionsList (native virtualization)', () => {
         expect(screen.findAllByTestId('session-list-ordering-menu-trigger')).toHaveLength(1);
     });
 
-    it('keeps the header search control anchored to the section that opened it', async () => {
+    it('keeps the search input outside virtualized rows while filtering removes the section that opened it', async () => {
         mockVisibleSessionListViewData = [
             {
                 type: 'header',
@@ -1088,11 +1103,13 @@ describe('SessionsList (native virtualization)', () => {
             screen.findByTestId('session-list-search-input'),
             'expected expanded top header search input',
         );
+        // Recycled or offscreen list cells unmount their subtree; the focused field must not live in one.
+        expect(hasAncestorOfType(input, 'FlashListCompat')).toBe(false);
         await act(async () => {
             input.props.onChangeText?.('other-repo');
         });
 
-        expect(screen.findAllByTestId('session-list-search-input').length).toBeGreaterThan(0);
+        expect(screen.findByTestId('session-list-search-input')).toBe(input);
         expect(screen.findAllByTestId('session-list-session:sess_a')).toHaveLength(0);
         expect(screen.findAllByTestId('session-list-header:active')).toHaveLength(1);
         expect(screen.findAllByTestId('session-list-session:sess_b')).toHaveLength(1);
@@ -1105,12 +1122,104 @@ describe('SessionsList (native virtualization)', () => {
             : item);
         const { SessionsList } = await import('./SessionsList');
         await screen.update(<SessionsList />);
-        expect(screen.findByTestId('session-list-search-input')?.props.value).toBe('other-repo');
+        expect(screen.findByTestId('session-list-search-input')).toBe(input);
+        expect(input.props.value).toBe('other-repo');
         await act(async () => {
             screen.findByTestId('session-list-search-clear')?.props.onPress?.({ stopPropagation: vi.fn() });
         });
         expect(screen.findAllByTestId('session-list-search-input')).toHaveLength(0);
         expect(screen.findAllByTestId('session-list-search-trigger').length).toBeGreaterThan(0);
+    });
+
+    it('pins open search over the list with a matching top inset without moving the rows, even at the top', async () => {
+        const { SESSION_LIST_SEARCH_BAR_ESTIMATED_HEIGHT_PX } = await import('./search/SessionListSearchBar');
+        mockVisibleSessionListViewData = [
+            {
+                type: 'header',
+                title: 'Active',
+                headerKind: 'active',
+                groupKey: 'active',
+                serverId: 'server_a',
+                serverName: 'Server A',
+            },
+            {
+                type: 'session',
+                session: sessionA,
+                groupKey: 'active',
+                groupKind: 'active',
+                serverId: 'server_a',
+                serverName: 'Server A',
+            },
+            {
+                type: 'session',
+                session: sessionB,
+                groupKey: 'active',
+                groupKind: 'active',
+                serverId: 'server_a',
+                serverName: 'Server A',
+            },
+        ];
+
+        const screen = await renderSessionsList();
+        const list = expectPresent(
+            screen.root.findAll((node) => String(node.type) === 'FlashListCompat')[0],
+            'expected session list',
+        );
+        await act(async () => {
+            list.props.onScroll?.({
+                nativeEvent: {
+                    contentOffset: { y: 0 },
+                    contentSize: { height: 2000 },
+                    layoutMeasurement: { height: 600 },
+                },
+            });
+        });
+        expect(screen.findAllByTestId('session-list-search-inset')).toHaveLength(0);
+        sessionListVirtualizedRefHandle.scrollToOffset.mockClear();
+
+        await act(async () => {
+            expectPresent(
+                screen.findByTestId('session-list-search-trigger'),
+                'expected search trigger',
+            ).props.onPress?.({ stopPropagation: vi.fn() });
+        });
+        const bar = expectPresent(screen.findByTestId('session-list-search-bar'), 'expected pinned search bar');
+        // The inset is reserved in the opening commit, so the list's re-render and scroll correction
+        // land before the bar's entrance starts instead of during its first frames.
+        expect(screen.findAllByTestId('session-list-search-inset')).toHaveLength(1);
+        await act(async () => {
+            bar.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: SESSION_LIST_SEARCH_BAR_ESTIMATED_HEIGHT_PX } } });
+        });
+
+        const inset = expectPresent(screen.findByTestId('session-list-search-inset'), 'expected search inset');
+        expect(hasAncestorOfType(inset, 'FlashListCompat')).toBe(true);
+        // The inset leads all scrollable content, so nothing starts under the bar.
+        expect(inset.parent?.children[0] === inset).toBe(true);
+        // Opening search alone moves nothing else: the recovery-key reminder stays until a query narrows the list.
+        expect(screen.root.findAll((node) => String(node.type) === 'RecoveryKeyReminderBanner')).toHaveLength(1);
+        expect(flattenStyle(inset.props.style).height).toBe(SESSION_LIST_SEARCH_BAR_ESTIMATED_HEIGHT_PX);
+        // The bar overlays the list: the inset grows the content above the reader's rows and the offset
+        // grows with it, so nothing moves on open, at the top too; scrolling up reveals the covered rows.
+        expect(sessionListVirtualizedRefHandle.scrollToOffset).toHaveBeenLastCalledWith({ offset: SESSION_LIST_SEARCH_BAR_ESTIMATED_HEIGHT_PX, animated: false });
+
+        await act(async () => {
+            expectPresent(screen.findByTestId('session-list-search-input'), 'expected search input')
+                .props.onChangeText?.('other-repo');
+        });
+        // New results start directly under the pinned field.
+        expect(sessionListVirtualizedRefHandle.scrollToOffset).toHaveBeenLastCalledWith({ offset: 0, animated: false });
+        // Results start right under the field: the reminder steps aside while a query is active.
+        expect(screen.root.findAll((node) => String(node.type) === 'RecoveryKeyReminderBanner')).toHaveLength(0);
+
+        // A keystroke that leaves the same results showing does not move the reader.
+        sessionListVirtualizedRefHandle.scrollToOffset.mockClear();
+        await act(async () => {
+            expectPresent(screen.findByTestId('session-list-search-input'), 'expected search input')
+                .props.onChangeText?.('other-rep');
+        });
+        expect(screen.findAllByTestId('session-list-session:sess_b')).toHaveLength(1);
+        expect(screen.findAllByTestId('session-list-session:sess_a')).toHaveLength(0);
+        expect(sessionListVirtualizedRefHandle.scrollToOffset).not.toHaveBeenCalled();
     });
 
     it('keeps focused search open when clearing the last character after no results', async () => {
@@ -1167,7 +1276,7 @@ describe('SessionsList (native virtualization)', () => {
             ).props.onChangeText?.('z');
         });
 
-        expect(screen.findAllByTestId('session-list-header:active')).toHaveLength(1);
+        expect(screen.findAllByTestId('session-list-header:pinned')).toHaveLength(1);
         expect(screen.findAllByTestId('session-list-session:sess_a')).toHaveLength(0);
         expect(screen.findAllByTestId('session-list-session:sess_b')).toHaveLength(0);
 
