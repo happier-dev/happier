@@ -5,7 +5,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { eventRouter } from '@/app/events/connectionEventRouter';
-import { removeMachineAccessGrantInTx, resolveMachineAdmission } from './machineAccess';
+import { listMachineAccessGrantsInTx, removeMachineAccessGrantInTx, resolveMachineAdmission } from './machineAccess';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 
 describe('Finding #7 security-boundary proof: revocation and downgrade enforcement at natural boundary + socket eviction', () => {
@@ -120,5 +120,64 @@ describe('Finding #7 security-boundary proof: revocation and downgrade enforceme
         } finally {
             disconnectSpy.mockRestore();
         }
+    });
+
+    it('revokes guest Can use access and immediately refuses guest access readback', async () => {
+        const owner = await db.account.create({
+            data: { publicKey: `pk-revoke-owner-${randomUUID()}`, encryptionMode: 'plain' },
+        });
+        const guest = await db.account.create({
+            data: { publicKey: `pk-revoke-guest-${randomUUID()}`, encryptionMode: 'plain' },
+        });
+        const machineId = `machine-revoke-${randomUUID()}`;
+        await db.machine.create({
+            data: {
+                id: machineId,
+                accountId: owner.id,
+                kind: 'persistent',
+                installationId: `inst-revoke-${randomUUID()}`,
+                installationPublicKey: new Uint8Array(32).fill(2),
+                active: true,
+                metadata: encodePlainMachineStoredContent({
+                    host: 'devbox-revoke',
+                    platform: 'linux',
+                    happyCliVersion: 'test',
+                    homeDir: '/home/custodian',
+                    happyHomeDir: '/home/custodian/.happier',
+                }),
+                metadataVersion: 1,
+                daemonState: encodePlainMachineStoredContent({ status: 'running' }),
+                daemonStateVersion: 1,
+                dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+                seq: 1,
+            },
+        });
+
+        const granted = await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id,
+            machineId,
+            principal: { kind: 'account', accountId: guest.id },
+            level: 'view',
+        }));
+        expect(granted).toMatchObject({ kind: 'saved', grant: { level: 'view' } });
+
+        const guestBefore = await inTx(tx => listMachineAccessGrantsInTx(tx, {
+            actorAccountId: guest.id,
+            machineId,
+        }));
+        expect(guestBefore).toMatchObject({ access: { role: 'use' } });
+
+        const revoked = await inTx(tx => removeMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id,
+            machineId,
+            principal: { kind: 'account', accountId: guest.id },
+        }));
+        expect(revoked).toEqual({ kind: 'removed', effectiveAccess: 'none' });
+
+        const guestAfter = await inTx(tx => listMachineAccessGrantsInTx(tx, {
+            actorAccountId: guest.id,
+            machineId,
+        }));
+        expect(guestAfter).toEqual({ kind: 'refused', code: 'access_denied' });
     });
 });

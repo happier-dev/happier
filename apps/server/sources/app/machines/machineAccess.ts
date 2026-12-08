@@ -1240,7 +1240,7 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Re
 
 /** Direct Leave removes only self's direct tuple; surviving inherited contributions remain. */
 export async function removeMachineAccessGrantInTx(tx: Tx, input: MachineActor & Readonly<{ principal: PrincipalRefV1; leave?: boolean }>): Promise<MachineAccessMutationResultV1> {
-    await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
+    const locked = await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
     const row = await readFactsInTx(tx, input.machineId);
     const principal = input.principal;
     const self = principal.kind === 'account' && principal.accountId === input.actorAccountId;
