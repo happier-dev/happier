@@ -17,7 +17,7 @@ const RequestSchema = z.union([
     }),
     z.strictObject({
         requestedBytes: z.literal(0),
-        operation: z.literal('prune'),
+        operation: z.enum(['prune', 'recover']),
         termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
     }),
 ]);
@@ -28,7 +28,8 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
         schema: { body: RequestSchema },
     }, async (request, reply) => {
         const requestsBackup = request.body.requestedBytes > 0;
-        const scope = requestsBackup || 'operation' in request.body ? 'write' : 'read';
+        const operation = 'operation' in request.body ? request.body.operation : null;
+        const scope = requestsBackup || operation === 'prune' ? 'write' : 'read';
         const tierConfig = readBackupVaultConfig(deps.env);
         const b2Config = readBackupVaultB2Config(deps.env);
         const plansConfig = tierConfig.ok && !tierConfig.config ? readPlansConfig(deps.env) : null;
@@ -68,7 +69,7 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
         try {
             await markBackupVaultAttached(request.userId);
             const b2 = await openBackupVaultB2(b2Config, deps.fetchImpl);
-            const usageBytes = await b2.usageBytes(prefix);
+            const { usageBytes, repositoryPrefix } = await b2.readStorage(prefix, operation === 'recover');
             if (requestsBackup && entitlement.storageBytes !== null && usageBytes + request.body.requestedBytes > entitlement.storageBytes) {
                 return reply.code(409).send({ error: 'vault_quota_exceeded', usageBytes, storageBytes: entitlement.storageBytes });
             }
@@ -81,7 +82,8 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
                 return reply.code(403).send({ error: 'vault_entitlement_required' });
             }
             return reply.send({ endpoint: b2Config.endpoint, region: b2Config.region, bucket: b2Config.bucket,
-                prefix: prefix.slice(0, -1), usageBytes, storageBytes: entitlement.storageBytes, ...key });
+                prefix: prefix.slice(0, -1), usageBytes, storageBytes: entitlement.storageBytes, ...key,
+                ...(operation === 'recover' ? { repositoryPrefix } : {}) });
         } catch (error) {
             request.log.error({ err: error }, 'Backup Vault B2 admission failed');
             return reply.code(503).send({ error: 'vault_unavailable' });

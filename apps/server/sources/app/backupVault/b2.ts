@@ -102,8 +102,10 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
         async revokeKey(applicationKeyId: string): Promise<void> {
             await call('b2_delete_key', { applicationKeyId });
         },
-        async usageBytes(prefix: string): Promise<number> {
+        async readStorage(prefix: string, discoverRepository: boolean) {
             let total = 0;
+            let repositoryPrefix: string | null = null;
+            let lastConfig: string | null = null;
             let startFileName: string | null = null;
             let startFileId: string | null = null;
             do {
@@ -114,13 +116,22 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
                         throw new Error('backup_vault_b2_usage_invalid');
                     }
                     if (file.action === 'upload') total += file.contentLength;
+                    if (discoverRepository && repositoryPrefix === null && file.fileName !== lastConfig) {
+                        const relative = file.fileName.slice(prefix.length);
+                        if (relative === 'config' || relative.endsWith('/config')) {
+                            // B2 orders versions newest first for each name. A hide
+                            // marker means the older config is no longer readable.
+                            lastConfig = file.fileName;
+                            if (file.action === 'upload') repositoryPrefix = relative === 'config' ? '' : relative.slice(0, -'/config'.length);
+                        }
+                    }
                 }
                 startFileName = page.nextFileName ?? null;
                 startFileId = page.nextFileId ?? null;
                 if (startFileName !== null && startFileId === null) throw new Error('backup_vault_b2_cursor_invalid');
             } while (startFileName !== null);
             if (!Number.isSafeInteger(total)) throw new Error('backup_vault_b2_usage_invalid');
-            return total;
+            return { usageBytes: total, repositoryPrefix };
         },
         async createScopedKey(prefix: string, access: 'read' | 'write') {
             const capabilities = access === 'read'

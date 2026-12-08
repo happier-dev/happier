@@ -11,7 +11,7 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
   }
   const credentials = await readStoredCredentials();
   const accountId = credentials && readAccountIdFromToken(credentials.token);
-  if (!accountId) throw new Error('Sign in to the Vault Account on this Machine first.');
+  if (!credentials || !accountId) throw new Error('Sign in to the Vault Account on this Machine first.');
   const custody = createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
     keyFile: configuration.deviceLocalSecretKeyFile });
   if (args[0] === 'export') {
@@ -24,6 +24,10 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
     return;
   }
   const phrase = await promptSecretInput('Vault recovery phrase: ', { signal });
-  await custody.importRecovery(accountId, phrase.trim());
+  await custody.importRecovery(accountId, phrase.trim(), async password => {
+    const { verifyVaultRecoveryRepository } = await import('@/deployments/backups/vaultRecoveryRepository');
+    return await verifyVaultRecoveryRepository({ accountId, token: credentials.token,
+      serverHttpBaseUrl: configuration.serverUrl, password, signal: signal ?? new AbortController().signal });
+  });
   console.log('Vault recovery phrase stored on this Machine.');
 }

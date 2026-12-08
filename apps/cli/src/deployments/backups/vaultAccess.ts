@@ -13,12 +13,13 @@ const ResponseSchema = z.strictObject({
   prefix: z.string().check(z.minLength(1)), accessKeyId: z.string().check(z.minLength(1)),
   secretAccessKey: z.string().check(z.minLength(1)), expiresAt: z.iso.datetime(),
   usageBytes: z.number(), storageBytes: z.nullable(z.number()),
+  repositoryPrefix: z.optional(z.nullable(z.string())),
 });
 
 /** Acquire B2 access for this admitted requester, then let the existing S3 destination open it. */
 export async function readBackupVaultAccessForHost(input: Readonly<{
   accountId: string; token: string; serverHttpBaseUrl: string; requestedBytes: number;
-  operation?: 'prune';
+  operation?: 'prune' | 'recover';
   termsAcceptance?: HostedTermsAcceptance;
   signal?: AbortSignal; fetchImpl?: typeof fetch;
 }>) {
@@ -45,5 +46,6 @@ export async function readBackupVaultAccessForHost(input: Readonly<{
   return { config: { endpoint: endpoint.origin, bucket: parsed.bucket, prefix: parsed.prefix,
       region: parsed.region, addressing: 'path' as const },
     accessKeyId: parsed.accessKeyId, secretAccessKey: parsed.secretAccessKey,
-    expiresAt: parsed.expiresAt, usageBytes: parsed.usageBytes, storageBytes: parsed.storageBytes };
+    expiresAt: parsed.expiresAt, usageBytes: parsed.usageBytes, storageBytes: parsed.storageBytes,
+    repositoryPrefix: parsed.repositoryPrefix };
 }

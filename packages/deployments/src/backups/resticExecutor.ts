@@ -75,8 +75,8 @@ export function buildResticRequestV1(input: Readonly<{
             ...(access.local.mountPath !== undefined ? { repositoryHostPath: access.local.path } : {}),
             ...(command.kind === 'init' ? { initialize: true as const } : {}) } : undefined;
     const repository = access.local?.mountPath !== undefined ? access.repository : repositoryMount?.containerPath ?? access.repository;
-    const argv = ['--repo', repository, ...(access.readOnly ? ['--no-lock'] : []),
-        ...(command.kind === 'dump' ? [] : ['--json'])];
+    const argv = ['--repo', repository, ...(command.kind === 'dump' ? [] : ['--json']),
+        ...(access.readOnly ? ['--no-lock'] : [])];
     if (access.s3?.region !== undefined) argv.push('-o', `s3.region=${access.s3.region}`);
     if (access.s3?.addressing !== undefined) argv.push('-o', `s3.bucket-lookup=${access.s3.addressing}`);
     if (access.sftp) argv.push('-o', `sftp.command=ssh -F ${access.sftp.configFilePath} -s backup sftp`);

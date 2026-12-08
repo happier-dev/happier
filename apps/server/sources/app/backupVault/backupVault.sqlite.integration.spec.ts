@@ -174,6 +174,40 @@ describe('Backup Vault B2 admission', () => {
         } finally { await app.close(); }
     });
 
+    it('returns an existing repository prefix for recovery with read-only credentials', async () => {
+        await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
+            productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
+        }));
+        const ownPrefix = `accounts/${accountId}/vault/`;
+        const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [
+                { fileName: ownPrefix + 'abandoned/config', fileId: 'hidden', action: 'hide', contentLength: 0 },
+                { fileName: ownPrefix + 'abandoned/config', fileId: 'old', action: 'upload', contentLength: 300 },
+                { fileName: ownPrefix + 'env-recovered/config', fileId: 'current', action: 'upload', contentLength: 300 },
+            ] });
+            if (path.endsWith('/b2_create_key')) {
+                const key = JSON.parse(String(init?.body));
+                expect(key.namePrefix).toBe(ownPrefix);
+                expect(key.capabilities).toEqual(['listAllBucketNames', 'listFiles', 'readFiles']);
+                return Response.json({ applicationKeyId: 'recovery-id', applicationKey: 'secret',
+                    bucketIds: ['bucket-1'], namePrefix: key.namePrefix, capabilities: key.capabilities,
+                    expirationTimestamp: Date.now() + 3_600_000 });
+            }
+            throw new Error(`unexpected B2 operation: ${path}`);
+        });
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 0, operation: 'recover' } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ repositoryPrefix: 'env-recovered', accessKeyId: 'recovery-id' });
+        } finally { await app.close(); }
+    });
+
     it('issues an entitled Account without a verified mailbox a short-lived key scoped to its prefix', async () => {
         await db.accountEmail.deleteMany({ where: { accountId } });
         process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';

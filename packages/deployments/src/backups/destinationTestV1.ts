@@ -47,6 +47,14 @@ async function executeRepositoryRequestV1(input: DeploymentBackupReadInputV1, co
     return result.exitCode === 0 ? result : repositoryNativeFailureV1(result.exitCode);
 }
 
+/** Confirm that the admitted read-only access decrypts this restic repository. */
+export async function verifyDeploymentBackupRepositoryAccessV1(input: DeploymentBackupReadInputV1): Promise<DeploymentBackupTestResultV1> {
+    const result = await executeRepositoryRequestV1(input, { kind: 'config' });
+    if (result.kind === 'failed') return result;
+    const { repositoryId } = readResticRepositoryConfigV1(result.stdout, result.exitCode, result.stdoutTruncated);
+    return { kind: 'reachable', repositoryId };
+}
+
 /** Add and verify a successor password while retaining old repository access.
  * The admitted host retains both protected password files in access.credentialFiles;
  * successorAccess selects the new file in that same captured destination. No secret bytes cross this owner. */

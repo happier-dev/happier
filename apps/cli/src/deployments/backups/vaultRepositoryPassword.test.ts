@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import { createVaultRepositoryPasswordCustody } from './vaultRepositoryPassword';
 
 const roots: string[] = [];
+const noRepositoryProbe = async (): Promise<never> => { throw new Error('Unexpected repository verification'); };
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
 it('keeps a stable Account repository password only in protected device-local ciphertext and recovers it on a second device', async () => {
@@ -23,9 +24,29 @@ it('keeps a stable Account repository password only in protected device-local ci
 
   const second = createVaultRepositoryPasswordCustody({ homeDir: secondRoot, keyFile: join(secondRoot, 'device-local-key.json') });
   await expect(second.read(accountId)).rejects.toThrow('backup_vault_recovery_required');
-  await second.importRecovery(accountId, recovery);
+  await second.importRecovery(accountId, recovery, async candidate => candidate === password ? 'verified' : 'incorrect');
   expect(await second.readOrCreate(accountId)).toBe(password);
-  await expect(second.importRecovery(accountId, `happier-vault-v1:${'A'.repeat(43)}`)).rejects.toThrow('backup_vault_recovery_conflict');
+  await expect(second.importRecovery(accountId, `happier-vault-v1:${'A'.repeat(43)}`, noRepositoryProbe)).rejects.toThrow('backup_vault_recovery_conflict');
+});
+
+it('replaces an abandoned export candidate only after the recovery phrase opens the repository', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-vault-abandoned-export-'));
+  roots.push(root);
+  const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
+  const custody = createVaultRepositoryPasswordCustody({ homeDir: root, keyFile: join(root, 'device-local-key.json') });
+  const abandoned = await custody.readOrCreate(accountId);
+  const realPassword = Buffer.alloc(32, 4).toString('base64url');
+  const realPhrase = `happier-vault-v1:${realPassword}`;
+  const incorrect = `happier-vault-v1:${Buffer.alloc(32, 5).toString('base64url')}`;
+  const openRepository = async (password: string) => password === realPassword ? 'verified' as const : 'incorrect' as const;
+
+  await expect(custody.importRecovery(accountId, incorrect, openRepository)).rejects.toThrow('backup_vault_recovery_invalid');
+  expect(await custody.read(accountId)).toBe(abandoned);
+  await custody.importRecovery(accountId, realPhrase, openRepository);
+  expect(await custody.readForRepository(accountId, async () => {
+    throw new Error('Verified recovery should not need a repository probe');
+  })).toBe(realPassword);
+  await expect(custody.importRecovery(accountId, incorrect, openRepository)).rejects.toThrow('backup_vault_recovery_conflict');
 });
 
 it('rejects an invalid Account or recovery phrase before writing custody', async () => {
@@ -33,7 +54,7 @@ it('rejects an invalid Account or recovery phrase before writing custody', async
   roots.push(root);
   const custody = createVaultRepositoryPasswordCustody({ homeDir: root, keyFile: join(root, 'device-local-key.json') });
   await expect(custody.readOrCreate('../other')).rejects.toThrow('backup_vault_account_invalid');
-  await expect(custody.importRecovery('c12345678901234567890', 'happier-vault-v1:invalid'))
+  await expect(custody.importRecovery('c12345678901234567890', 'happier-vault-v1:invalid', noRepositoryProbe))
     .rejects.toThrow('backup_vault_recovery_invalid');
 });
 
