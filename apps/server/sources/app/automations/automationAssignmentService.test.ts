@@ -69,10 +69,9 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
             ],
         });
 
-        // Claims use a strict `leaseExpiresAt < now` predicate, so the durable
-        // wake has to be the first claimable millisecond rather than the lease
-        // boundary itself.
-        expect(nextClaimAt?.toISOString()).toBe("2026-08-10T12:05:00.001Z");
+        // Claims follow workerLeaseContract (`leaseExpiresAt <= now`), so the
+        // durable wake is the exact lease expiry boundary.
+        expect(nextClaimAt?.toISOString()).toBe("2026-08-10T12:05:00.000Z");
     });
 
     it("does not infer a wake from terminal history", () => {
@@ -90,7 +89,7 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
         })).toBeNull();
     });
 
-    it("keeps an effect-free claimed Run dormant until its existing lease is strictly reclaimable", () => {
+    it("keeps an effect-free claimed Run dormant until its existing lease is reclaimable", () => {
         const leaseExpiresAt = new Date("2026-08-10T12:05:00.000Z");
         expect(resolveAutomationAssignmentNextClaimAt({
             schedules: [],
@@ -103,7 +102,7 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
                 leaseExpiresAt,
                 executionDispatchState: "notStarted",
             }],
-        })?.getTime()).toBe(leaseExpiresAt.getTime() + 1);
+        })?.getTime()).toBe(leaseExpiresAt.getTime());
     });
 
     it("uses lease recovery for a claimed retryWaiting Run instead of its stale retry dueAt", () => {
@@ -119,7 +118,7 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
                 leaseExpiresAt,
                 executionDispatchState: "retryWaiting",
             }],
-        })?.getTime()).toBe(leaseExpiresAt.getTime() + 1);
+        })?.getTime()).toBe(leaseExpiresAt.getTime());
     });
 
     it("does not advertise a stale schedule wake while its due Run remains claimed", () => {
@@ -140,7 +139,7 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
                 leaseExpiresAt,
                 executionDispatchState: "notStarted",
             }],
-        })?.getTime()).toBe(leaseExpiresAt.getTime() + 1);
+        })?.getTime()).toBe(leaseExpiresAt.getTime());
     });
 
     it("keeps distinct schedule-trigger wakes independent", () => {
@@ -227,7 +226,7 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
                     nextRunAt: new Date("2026-08-10T12:01:00.000Z"),
                 }],
                 runs: [heldScheduledRun],
-            })?.getTime()).toBe(leaseExpiresAt.getTime() + 1);
+            })?.getTime()).toBe(leaseExpiresAt.getTime());
         },
     );
 

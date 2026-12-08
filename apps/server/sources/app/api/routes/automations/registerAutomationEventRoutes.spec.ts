@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+    AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     type AutomationEventActionHttpCallerV1,
     type AutomationEventDeclarationReleaseV1,
@@ -431,7 +432,10 @@ describe("Automation Event HTTP routes", () => {
             },
             input: STORED_DEFINITION_READ_BODY.input,
         });
-        expect(reply.headers).toEqual({ "Cache-Control": "no-store" });
+        expect(reply.headers).toEqual({
+            "Cache-Control": "no-store",
+            [AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1]: "1",
+        });
         expect(reply.send).toHaveBeenCalledWith({
             kind: "unchanged",
             revision: "7",
