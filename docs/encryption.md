@@ -7823,10 +7823,9 @@ The server encrypts certain OAuth/service tokens and may seal selected plain-acc
 settings, connected-service credentials, and Artifact content at rest. These values
 use a server-only KeyTree derived from the active storage sealing key; they are not end-to-end
 encrypted. New ciphertext carries its key ID. The server also reads legacy ciphertext
-derived from `HANDY_MASTER_SECRET` and ciphertext from listed previous storage keys,
-so operators can re-seal retained values before retiring a key. An unknown key ID
-fails closed. Light Homes retain the keyring with their local data and include it
-in server-state backups. Other deployments set `HAPPIER_SERVER_STORAGE_KEYRING`
+derived from `HANDY_MASTER_SECRET` and ciphertext from listed previous storage keys.
+An unknown key ID fails closed. Light Homes keep the keyring with their local data
+and include it in server-state backups. Other deployments set `HAPPIER_SERVER_STORAGE_KEYRING`
 from their secret manager before enabling new writes; when unset, the server continues
 to write the legacy format for compatibility. Set `HAPPIER_SERVER_AUTH_KEYRING`
 separately for new signed tokens. Its active key ID signs new tokens and listed previous
@@ -7852,11 +7851,10 @@ compromised live server or an operator/process that can access both data and key
 Backups that may contain server-sealed values need the exact matching storage keyring
 and `HANDY_MASTER_SECRET` for legacy rows. Light-flavor backups preserve
 `server-storage-keyring.json` and `handy-master-secret.txt`. New ciphertext carries
-the active storage key ID; listed previous keys remain readable while retained values
-are re-sealed under the active key. The server does not automatically re-seal every
-stored row, so retire a previous key only after its rows have migrated. Keep the master
-secret until legacy sealed rows and tokens have migrated; replacing it directly can
-still make those values unreadable.
+the active storage key ID. The server has no supported sweep to re-seal retained
+values or verify that a previous key is unused. Keep every previous storage key
+in the keyring and preserve the original `HANDY_MASTER_SECRET` for legacy sealed
+values and tokens. Removing a key makes values sealed with it unreadable.
 
 ## Encoding conventions
 

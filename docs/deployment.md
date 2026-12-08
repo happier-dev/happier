@@ -6060,7 +6060,8 @@ database locally; selecting the adapter does not turn it into an API/worker spli
   signed auth tokens. Keep previous keys while their tokens remain valid.
 - `HAPPIER_SERVER_STORAGE_KEYRING`: JSON object with `active: { id, secret }` and
   optional `previous: [{ id, secret }]`, supplied from a secret manager for new
-  server-side sealed writes. Keep previous keys until their ciphertext is re-sealed.
+  server-side sealed writes. Retain every previous storage key for reads of
+  existing ciphertext.
 - `S3_HOST`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_PUBLIC_URL`: object storage config.
 
 If the public S3 bucket is missing, denies access, or cannot be reached, the

@@ -107,7 +107,9 @@ HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST=none|server_sealed
 
 Back up the database, exact matching `HANDY_MASTER_SECRET`, storage keyring, and auth signing keyring as one recovery set. For light flavor, preserve `handy-master-secret.txt`, `server-storage-keyring.json`, and `server-auth-keyring.json` inside `HAPPIER_SERVER_LIGHT_DATA_DIR`. Restoring sealed database values with a different or missing storage key leaves them unavailable.
 
-New server-sealed values carry the active storage key ID. The server reads listed previous keys and legacy ciphertext, but does not automatically re-seal every retained row. Keep previous storage keys until affected values have been re-sealed. New signed auth tokens carry the active `HAPPIER_SERVER_AUTH_KEYRING` key ID; listed previous signing keys verify existing tokens. Keep `HANDY_MASTER_SECRET` until legacy ciphertext and tokens have migrated. Replacing it directly can make settings, connected-service credentials, Artifacts, OAuth tokens, and legacy auth tokens unusable.
+New server-sealed values carry the active storage key ID. When you rotate the active key, add the old key to `previous` and retain all keys already listed there. The server has no supported way to re-seal all retained values or verify that a storage key is unused.
+
+New signed auth tokens carry the active `HAPPIER_SERVER_AUTH_KEYRING` key ID. Listed previous signing keys verify existing tokens. Preserve the original `HANDY_MASTER_SECRET` for legacy ciphertext and tokens. Replacing it can make settings, connected-service credentials, Artifacts, OAuth tokens, and legacy auth tokens unusable.
 
 After restoring from backup, verify both:
 
@@ -159,7 +161,7 @@ If you store plaintext session content on the server, treat it as sensitive appl
 - Restrict database access and enable audit logging where possible.
 - Define retention and deletion policies appropriate for your organization.
 - Test backup restores together with the matching `HANDY_MASTER_SECRET` and both keyrings; do not count a database-only restore as complete when `server_sealed` is enabled.
-- Keep the existing master secret for auth and legacy sealed rows, and each previous storage key until its rows are re-sealed.
+- Keep the original master secret for legacy sealed rows and auth tokens, and retain every previous storage key.
 
 ## When it goes wrong
 
