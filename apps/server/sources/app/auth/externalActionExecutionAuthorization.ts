@@ -239,7 +239,7 @@ import { hasCurrentDeploymentWorkflowOriginInTx, readCurrentMachineWorkflowOrigi
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { PendingResetStartsReadInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readExternalActionPendingResetStartPurpose, isExternalActionPendingResetStartReadPurpose } from './externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from './externalActionApprovalReplyPurpose';
 import { isExternalActionApprovalArtifactPurpose } from './externalActionApprovalArtifactPurpose';
@@ -3322,12 +3322,14 @@ function isQuotaReadHttpPurpose(
                         && query.teamQuotaForSession.initiatorMachineId === binding.machineId
                         && (!origin || query.teamQuotaForSession.sessionId === origin.caller.sessionId);
                 }
-                return 'quota' in query || 'source' in query && query.includeCurrent === true
-                    && !query.includeCoverage && !query.range && !query.projection;
+                // Personal scalar reads still admit current head and historical coverage.
+                // Page projections and maintenance stay private.
+                return 'quota' in query || !query.projection && !Object.hasOwn(query, 'maintenance');
             });
         }
-        return url.pathname === '/v2/pending/reset-starts/read' && url.search === ''
-            && PendingResetStartsReadInputV1Schema.safeParse(proof.body).success;
+        if (url.search !== '') return false;
+        if (url.pathname === PENDING_RESET_STARTS_READ_BATCH_PATH) return PendingResetStartsReadBatchInputV1Schema.safeParse(proof.body).success;
+        return url.pathname === '/v2/pending/reset-starts/read' && PendingResetStartsReadInputV1Schema.safeParse(proof.body).success;
     }
     if (method !== 'GET' || proof.body !== undefined) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;

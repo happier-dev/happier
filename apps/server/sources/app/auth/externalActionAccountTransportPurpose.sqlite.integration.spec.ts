@@ -89,6 +89,11 @@ import { registerAccountSessionsSignOutEverywhereRoute } from '@/app/api/routes/
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { writeAccountPlanStateInTx } from '@/app/plans/accountPlanState';
 import { AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -101,6 +106,7 @@ beforeAll(async () => {
   harness = await createLightSqliteHarness({
     tempDirPrefix: 'happier-account-transport-purpose-',
     initAuth: true,
+    initEncrypt: true,
     env: {
       AUTH_REQUIRED_LOGIN_PROVIDERS: '',
       AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
@@ -1153,6 +1159,110 @@ describe('signed Account Action transport purpose', () => {
       await app.close();
       if (previousPlans === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
       else process.env.HAPPIER_PLANS__CONFIG = previousPlans;
+    }
+  });
+
+  it('admits signed Pending reset-start and historical coverage batches for the Session requester only', async () => {
+    const source = { bindingKind: 'account', ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai' }, accountId: 'account' } } as const;
+    const sibling = { ...source, ref: { ...source.ref, accountId: 'not-connected' } } as const;
+    const plainMachine = (accountId: string, installationPublicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey)) => db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId, installationId: crypto.randomUUID(), installationPublicKey,
+      metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const recordIds = { requester: 'paug_v1_requester1', custodian: 'paug_v1_custodian1' };
+    const createRecord = (accountId: string, recordId: string) => db.providerAccountUsageRecord.create({ data: { accountId, recordId,
+      providerId: 'openai', accountSubjectId: 'account', subjectKind: 'account', quotaScope: 'account', quotaScopeIdKey: '',
+      recordKeyJson: {}, payloadMode: 'plain_json_v1', status: 'ok' } });
+    const requester = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    await createRecord(custodian.id, recordIds.custodian);
+    const keys = tweetnacl.sign.keyPair();
+    const machine = await plainMachine(custodian.id, new Uint8Array(keys.publicKey));
+    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+    const agentSession = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+    await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id, sessionId: agentSession.id, data: 'source' } });
+    const resolveCurrentSessionMachine = async () => machine.id;
+    const actionId = 'connectedServices.quota.get';
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const requestId = crypto.randomUUID();
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: requester.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId,
+      machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+      sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
+    }, { resolveCurrentSessionMachine });
+    const signedHeaders = (path: string, body: unknown, effectActionId: string = actionId) => ({
+      [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+      [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+      [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+        effectActionId, target, installationId: machine.installationId!, requestId, method: 'POST', path,
+        body: projectNativeJsonValueForTransport(body), privateKey: keys.secretKey }),
+    });
+    const verify = (path: string, body: unknown, effectActionId: string = actionId) => verifyExternalActionDomainExecutionRequest({
+      authorizationToken: root.token, effectActionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+      method: 'POST', path, body: projectNativeJsonValueForTransport(body), resolveCurrentSessionMachine,
+      routeInput: body, machineSignature: signedHeaders(path, body, effectActionId)[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER],
+    });
+    const pendingBatch = { sources: [source, sibling] };
+    const range = { startAtMs: 0, endAtMs: 30 * 86_400_000 };
+    const coverageBatch: { queries: Record<string, unknown>[] } = { queries: [
+      { recordId: recordIds.requester, range, includeCoverage: true },
+      { recordId: recordIds.custodian, range, includeCoverage: true },
+      { source, range, includeCoverage: true },
+    ] };
+    expect(await verify(PENDING_RESET_STARTS_READ_BATCH_PATH, pendingBatch)).not.toBeNull();
+    expect(await verify(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, coverageBatch)).not.toBeNull();
+    for (const [label, path, body, effect] of [
+      ['Pending batch names another Account', PENDING_RESET_STARTS_READ_BATCH_PATH, { ...pendingBatch, accountId: custodian.id }, actionId],
+      ['Pending batch query operand', `${PENDING_RESET_STARTS_READ_BATCH_PATH}?accountId=${custodian.id}`, pendingBatch, actionId],
+      ['Pending batch under another effect', PENDING_RESET_STARTS_READ_BATCH_PATH, pendingBatch, 'connectedServices.quota.refresh'],
+      ['coverage with a page projection', PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH,
+        { queries: [{ ...coverageBatch.queries[0], projection: { kind: 'page' } }] }, actionId],
+      ['coverage maintenance arm', PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH,
+        { queries: [{ ...coverageBatch.queries[0], maintenance: true }] }, actionId],
+      ['coverage names another Account', PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH,
+        { queries: [{ ...coverageBatch.queries[0], accountId: custodian.id }] }, actionId],
+    ] as const) expect(await verify(path, body, effect), label).toBeNull();
+
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+    enableAuthentication(app);
+    registerQualifiedConnectedAccountCredentialRoutesV4(app);
+    try {
+      // The requester's own accepted record, written through the real credential and usage routes.
+      const requesterBearer = { authorization: `Bearer ${await auth.createToken(requester.id, undefined,
+        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` };
+      const snapshot = createUsageSnapshot({ fetchedAt: 86_400_000 + 1000 });
+      const usageRef = { service: { pluginId: 'example.connected-accounts', localId: 'usage-days' }, accountId: 'usage-days' };
+      const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers: requesterBearer, payload: {
+        ref: usageRef, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'plain', v: { token: 'fixture' } },
+        metadata: { scopes: [], providerIdentity: { accountId: snapshot.recordKey.accountSubjectId } } } });
+      expect(credential.statusCode, credential.body).toBe(200);
+      const written = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage', headers: requesterBearer, payload: {
+        source: { ref: usageRef, bindingKind: 'account' }, expectedCredentialRevision: credential.json().credentialRevision,
+        expectedConfigurationRevision: null, recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1',
+        status: 'ok', snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs } });
+      expect(written.statusCode, written.body).toBe(200);
+      coverageBatch.queries[0] = { recordId: snapshot.recordId, range, includeCoverage: true };
+      const coverage = await app.inject({ method: 'POST', url: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, payload: coverageBatch,
+        headers: { ...currentAccountStoredContentCompatibilityHeaders, ...signedHeaders(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, coverageBatch) } });
+      expect(coverage.statusCode, coverage.body).toBe(200);
+      const frames = coverage.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+      const summary = (index: number) => frames.flatMap(frame => frame.index === index && frame.kind === 'summary' ? [frame.value] : [])[0];
+      expect(summary(0)).toMatchObject({ status: 'resolved' });
+      // The custodian's record stays refused beside its resolved sibling.
+      expect(summary(1)).toEqual({ status: 'not_found' });
+      expect(coverage.body).not.toContain(custodian.id);
+    } finally {
+      await app.close();
     }
   });
 });

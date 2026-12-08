@@ -28,6 +28,13 @@ import { writeProviderAccountUsageRecordWithPolicy } from '@/app/api/routes/conn
 import { readProviderAccountUsageHistoryWitness } from '@/app/api/routes/connect/providerAccountUsage/recordStorage';
 import { readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary } from '@/app/api/routes/connect/providerAccountUsage/daySummaryStorage';
 import { buildProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import tweetnacl from 'tweetnacl';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { deletePendingMessage, enqueuePendingMessage, materializeNextPendingMessage, updatePendingRequestedAction, listPendingResetStartsForSource } from './pendingMessageService';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -435,5 +442,70 @@ describe('Pending reset start custody (real SQLite)', () => {
             requestedAction: { ...held, reset: { ...reset, witness: { ...reset.witness, id: 'never-accepted' } } },
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'withhold' } } } })).toMatchObject({ ok: false });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: f.session.id, localId } })).toBe(0);
+    });
+
+    it('serves a signed Pending reset-start batch to the agent Session requester only', async () => {
+        const requester = await fixture();
+        const custodian = await fixture();
+        expect(await updatePendingRequestedAction({ ...requester.params, requestedAction: requester.held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...custodian.params, requestedAction: custodian.held })).toMatchObject({ ok: true });
+        const requesterId = requester.params.actorUserId;
+        const custodianId = custodian.params.actorUserId;
+        // The agent runs on the custodian's installed Machine, shared with the requester.
+        const keys = tweetnacl.sign.keyPair();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodianId, installationId: randomUUID(),
+            installationPublicKey: new Uint8Array(keys.publicKey),
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodianId, machineId: machine.id,
+            principal: { kind: 'account', accountId: requesterId }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        const agentSession = await db.session.create({ data: { accountId: requesterId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: requesterId, machineId: machine.id, sessionId: agentSession.id, data: 'source' } });
+        const resolveCurrentSessionMachine = async () => machine.id;
+        const actionId = 'connectedServices.quota.get';
+        const target = { kind: 'machine', machineId: machine.id } as const;
+        const requestId = randomUUID();
+        const requesterAccount = await db.account.findUniqueOrThrow({ where: { id: requesterId } });
+        const root = await auth.mintExternalActionExecutionAuthorization({
+            accountId: requesterId, serverIdentityId: await getOrCreateServerIdentityId(),
+            authentication: { kind: 'account', tokenEpoch: requesterAccount.tokenEpoch }, actionId,
+            machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+            sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+            sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
+        }, { resolveCurrentSessionMachine });
+        const signed = (body: unknown) => ({
+            ...currentAccountStoredContentCompatibilityHeaders,
+            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+                effectActionId: actionId, target, installationId: machine.installationId!, requestId, method: 'POST',
+                path: PENDING_RESET_STARTS_READ_BATCH_PATH, body, privateKey: keys.secretKey }),
+        });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+        enableAuthentication(app);
+        sessionPendingRoutes(app);
+        try {
+            const sibling = { ...reset.source, ref: { ...reset.source.ref, accountId: 'not-connected' } };
+            const body = { sources: [reset.source, sibling] };
+            const response = await app.inject({ method: 'POST', url: PENDING_RESET_STARTS_READ_BATCH_PATH, headers: signed(body), payload: body });
+            expect(response.statusCode, response.body).toBe(200);
+            // The requester's own held reset returns; the sibling source adds nothing and the custodian's stays private.
+            expect(PendingResetStartsReadResultV1Schema.parse(response.json()).entries).toEqual([
+                { sessionId: requester.session.id, localId: requester.params.localId, reset: requester.held.reset, authorityCurrent: true },
+            ]);
+            expect(response.body).not.toContain(custodian.session.id);
+            expect(response.body).not.toContain('existing input');
+            const smuggled = { ...body, accountId: custodianId };
+            const refused = await app.inject({ method: 'POST', url: PENDING_RESET_STARTS_READ_BATCH_PATH, headers: signed(smuggled), payload: smuggled });
+            expect(refused.statusCode).toBeGreaterThanOrEqual(400);
+            expect(refused.body).not.toContain(custodian.session.id);
+        } finally {
+            await app.close();
+        }
     });
 });
