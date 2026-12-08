@@ -9,12 +9,13 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 
-/** The shared preview owner hands controls here when its origin has no visible presenter. */
-export function ThemeTryBarHost() {
+type ThemeTryGlobalPreview = ReturnType<ReturnType<typeof getThemeTryOnOwner>['readGlobalPresentation']>;
+
+/** Mounts action-execution and bar hooks only once a live theme preview actually begins. */
+const ThemeTryBarHostActive = React.memo(function ThemeTryBarHostActive(props: Readonly<{ preview: ThemeTryGlobalPreview }>) {
+    const { preview } = props;
     const scope = useAccountSettingsScope();
     const { execute, ready } = useMountedActionExecution(scope);
-    const owner = getThemeTryOnOwner();
-    const preview = React.useSyncExternalStore(owner.subscribe, owner.readGlobalPresentation, owner.readGlobalPresentation);
     const preference = useLocalSetting('themePreference', undefined, preview !== null);
     const [busy, setBusy] = React.useState<'install' | 'revert' | null>(null);
     const miniature = React.useMemo(() => preview?.document
@@ -35,4 +36,14 @@ export function ThemeTryBarHost() {
         disabled={!ready} origin={preview?.origin.kind ?? 'editor'}
         installLabel={preview?.selection?.kind === 'plugin' ? t('common.apply') : undefined}
         onInstall={() => settle('install')} onRevert={() => settle('revert')} testID="theme.tryBar" />;
-}
+});
+
+/** The shared preview owner hands controls here when its origin has no visible presenter. */
+export const ThemeTryBarHost = React.memo(function ThemeTryBarHost() {
+    const owner = getThemeTryOnOwner();
+    const preview = React.useSyncExternalStore(owner.subscribe, owner.readGlobalPresentation, owner.readGlobalPresentation);
+    const [mounted, setMounted] = React.useState(preview !== null);
+    if (preview !== null && !mounted) setMounted(true);
+    if (!mounted) return null;
+    return <ThemeTryBarHostActive preview={preview} />;
+});

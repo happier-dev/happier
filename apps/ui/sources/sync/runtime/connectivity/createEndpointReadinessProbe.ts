@@ -5,7 +5,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { sanitizeEndpointErrorMessage } from './sanitizeEndpointErrorMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
-import { acquireServerReachabilitySupervisor, subscribeServerReachabilityState } from './serverReachabilitySupervisorPool';
+import { acquireServerReachabilitySupervisor, subscribeServerReachabilityState, type ServerReachabilityLease } from './serverReachabilitySupervisorPool';
 
 /** Probe-local browser refusal detail, independent of the message shown to people. */
 export type EndpointReadinessProbeResult = ReadinessProbeResult & Readonly<{
@@ -93,6 +93,8 @@ export function createEndpointReadinessProbe(params: Readonly<{
     signal?: AbortSignal;
     purpose?: EndpointReadinessProbePurpose;
     onAdmitted?: () => void;
+    /** Transfers ownership of the verified online reachability lease instead of releasing it immediately. */
+    onReadyLease?: (lease: ServerReachabilityLease) => void;
 }>): () => Promise<EndpointReadinessProbeResult> {
     const endpoint = normalizeAbsoluteHttpBaseUrl(params.endpoint);
     const resolveToken = async (): Promise<string | null> => {
@@ -121,11 +123,12 @@ export function createEndpointReadinessProbe(params: Readonly<{
         params.onAdmitted?.();
         return await new Promise<EndpointReadinessProbeResult>((resolve, reject) => {
             let settled = false;
+            let leaseTransferred = false;
             let unsubscribe = () => {};
             let release = () => {};
             const cleanup = () => {
                 unsubscribe();
-                release();
+                if (!leaseTransferred) release();
                 params.signal?.removeEventListener('abort', onAbort);
             };
             const onAbort = () => {
@@ -154,6 +157,31 @@ export function createEndpointReadinessProbe(params: Readonly<{
                 const finish = (result: EndpointReadinessProbeResult) => {
                     if (settled) return;
                     settled = true;
+                    if (result.status === 'ready' && params.onReadyLease) {
+                        leaseTransferred = true;
+                        unsubscribe();
+                        void leasePromise.then((lease) => {
+                            params.signal?.removeEventListener('abort', onAbort);
+                            if (params.signal?.aborted) {
+                                void lease.release().catch(() => {});
+                                const error = new Error('Aborted');
+                                error.name = 'AbortError';
+                                reject(error);
+                                return;
+                            }
+                            try {
+                                params.onReadyLease!(lease);
+                            } catch {
+                                void lease.release().catch(() => {});
+                            }
+                            resolve(result);
+                        }, (error: unknown) => {
+                            params.signal?.removeEventListener('abort', onAbort);
+                            if (params.signal?.aborted) reject(error);
+                            else resolve(result);
+                        });
+                        return;
+                    }
                     cleanup();
                     resolve(result);
                 };

@@ -21,6 +21,7 @@ import {
 import { resolveBrowserIrohHostDecision } from '@/sync/runtime/browserIroh/hostEligibility';
 import { acquireIrohHomeRuntimeOrigin } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { probeIrohHomeTunnelOrigin } from '@/sync/runtime/nativeIrohTunnels/probe';
+import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import type {
     IrohHomeRuntimeOriginLease,
     IrohHomeTunnelAcquireInput,
@@ -42,6 +43,8 @@ export type HomeCarrierAcquisitionInput = Readonly<{
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
     acquireNative?: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
+    /** Optional consumer-owned handoff for the verified HTTPS origin readiness lease. */
+    onReadyLease?: (lease: ServerReachabilityLease) => void;
 }>;
 
 /** The device-local setting is authoritative even for callers that request automatic selection. */
@@ -77,16 +80,39 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     const browser = browserHost.eligible || browserHost.reason === 'shared_worker_unsupported';
     const preferredTransport = resolveHomeCarrierPreferredTransport(input.descriptor);
     let verifiedApplicationOrigin: string | null = null;
+    let verifiedLease: ServerReachabilityLease | null = null;
+    let verifiedLeaseOrigin: string | null = null;
+    const releaseVerifiedLease = async (): Promise<void> => {
+        const lease = verifiedLease;
+        verifiedLease = null;
+        verifiedLeaseOrigin = null;
+        if (lease) await lease.release().catch(() => {});
+    };
+    const handOffVerifiedLease = (origin: string): void => {
+        if (!verifiedLease || verifiedLeaseOrigin !== origin || !input.onReadyLease) return;
+        const lease = verifiedLease;
+        verifiedLease = null;
+        verifiedLeaseOrigin = null;
+        input.onReadyLease(lease);
+    };
     const verifyApplicationOrigin = async (runtimeOrigin: string): Promise<void> => {
         const result = await probeIrohHomeTunnelOrigin(runtimeOrigin, {
             remoteHostId: input.descriptor.homeServerIdentityId,
             homeServerIdentityId: input.descriptor.homeServerIdentityId,
             canonicalServerUrl: input.descriptor.canonicalServerUrl,
             verification: input.verification,
-        });
+        }, input.onReadyLease ? {
+            onReadyLease: (lease) => {
+                const previous = verifiedLease;
+                verifiedLease = lease;
+                verifiedLeaseOrigin = runtimeOrigin;
+                if (previous) void previous.release().catch(() => {});
+            },
+        } : undefined);
         if (!result.ok) throw new Error(`${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`);
         verifiedApplicationOrigin = runtimeOrigin;
     };
+    try {
     // The device's managed Home receipt admits this local candidate without publishing
     // a loopback address in the descriptor other devices use. Check the current listener's
     // public Home identity before using it, just as we do for an independently declared
@@ -97,6 +123,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         if (canonical.protocol === 'http:' && isLiteralLoopbackHostname(canonical.hostname)) {
             try {
                 await verifyApplicationOrigin(canonical.origin);
+                handOffVerifiedLease(canonical.origin);
                 return { kind: 'https', runtimeOrigin: canonical.origin };
             } catch (error) {
                 if (!classifyIrohHomeCarrierFailure(error).fallbackAllowed) {
@@ -160,6 +187,10 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 : { kind: 'fail_closed', error, fallbackAllowed: false };
         }
     }
+    if (result.kind === 'https') {
+        handOffVerifiedLease(result.runtimeOrigin);
+        return result;
+    }
     if (result.kind !== 'iroh') return result;
     if (result.carrier.value.kind === 'browser') {
         const carrier = { ...result.carrier.value.carrier, release: result.release };
@@ -167,4 +198,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     }
     const lease = { ...result.carrier.value.lease, release: result.release };
     return { kind: 'native_iroh', lease, release: result.release };
+    } finally {
+        await releaseVerifiedLease();
+    }
 }

@@ -20,6 +20,7 @@ import {
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
+    type ServerReachabilityLease,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import {
@@ -321,6 +322,7 @@ async function ensureIrohHomeTunnelForActiveSwitch(
     credentials: AuthCredentials | null,
     publicationTarget: ReturnType<typeof captureActiveServerRuntimeTarget>,
     onCarrierVerdict?: (selection: AcquiredHomeCarrier) => void,
+    onReadyLease?: (lease: ServerReachabilityLease) => void,
 ): Promise<void> {
     const token = credentials?.token?.trim() ?? '';
     const profile = getServerProfileById(snapshot.serverId);
@@ -345,6 +347,7 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         descriptor,
         verification: { kind: 'authenticated', token },
         credentials,
+        ...(onReadyLease ? { onReadyLease } : {}),
         acquireNative: async (input) => {
             // The focused lifecycle retains its established publication and
             // recovery duties; the shared primitive decides only which carrier
@@ -466,8 +469,14 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         const admission = credentials && hasPendingHomeAdmission() && !isAppliedActiveServerRuntimeAvailable()
             ? observeRestoreAdmission(snapshot, credentials) : null;
         let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
+        let handoffLease: ServerReachabilityLease | null = null;
+        const captureHandoffLease = (lease: ServerReachabilityLease) => {
+            const previous = handoffLease;
+            handoffLease = lease;
+            if (previous) void previous.release().catch(() => {});
+        };
         try {
-            await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission?.onCarrier);
+            await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission?.onCarrier, captureHandoffLease);
             if (!isActiveSwitchTargetCurrent(snapshot, targetGeneration) || admission?.retired()) continue;
             const prepared = capturePreparedSyncTarget(snapshot);
             if (!prepared) continue;
@@ -487,6 +496,9 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             if (readCredentialScopeKey(currentCredentials) !== readCredentialScopeKey(credentials)) continue;
             throw error;
         } finally {
+            const lease = handoffLease;
+            handoffLease = null;
+            if (lease) await lease.release().catch(() => {});
             admission?.dispose();
         }
         lastAppliedGeneration = targetGeneration;
@@ -640,8 +652,14 @@ async function restoreTransportToActiveServer(
     abortServerFetches();
     const admission = observeRestoreAdmission(snapshot, credentials);
     let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
+    let handoffLease: ServerReachabilityLease | null = null;
+    const captureHandoffLease = (lease: ServerReachabilityLease) => {
+        const previous = handoffLease;
+        handoffLease = lease;
+        if (previous) void previous.release().catch(() => {});
+    };
     try {
-        await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission.onCarrier);
+        await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission.onCarrier, captureHandoffLease);
         const prepared = capturePreparedSyncTarget(snapshot);
         if (!prepared || admission.retired()) throw new ServerScopedTransportUnavailableError();
         syncTarget = prepared;
@@ -649,6 +667,9 @@ async function restoreTransportToActiveServer(
         await syncRestore(credentials, { ...prepared, onHomeAdmission: admission.read });
         if (!capturePreparedSyncTarget(snapshot) || admission.retired()) throw new ServerScopedTransportUnavailableError();
     } finally {
+        const lease = handoffLease;
+        handoffLease = null;
+        if (lease) await lease.release().catch(() => {});
         admission.dispose();
     }
     lastAppliedGeneration = Math.max(lastAppliedGeneration, snapshot.generation);

@@ -12,11 +12,11 @@ import { getThemeTryOnOwner } from './profiles/themeTryOnRuntime';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
 /** One narrow subscriber applies UI, Actions and Reset writes through the theme style owner. */
-export function ThemeProfileRuntimeSync({ enabled = true }: Readonly<{ enabled?: boolean }>) {
+export const ThemeProfileRuntimeSync = React.memo(function ThemeProfileRuntimeSync({ enabled = true }: Readonly<{ enabled?: boolean }>) {
     return enabled ? <ThemeProfileRuntimeObserver /> : null;
-}
+});
 
-function ThemeProfileRuntimeObserver() {
+const ThemeProfileRuntimeObserver = React.memo(function ThemeProfileRuntimeObserver() {
     const scope = useAccountSettingsScope();
     const owner = getThemeTryOnOwner();
     const preview = React.useSyncExternalStore(owner.subscribe, owner.read, owner.read);
@@ -50,4 +50,4 @@ function ThemeProfileRuntimeObserver() {
         {darkPluginId && darkPluginId !== lightPluginId ? <PluginSurfaceProjectionDemand pluginId={darkPluginId} accountScope={scope}
             presents="allInstallations" sections={THEME_PROJECTION_SECTIONS} /> : null}
     </>;
-}
+});

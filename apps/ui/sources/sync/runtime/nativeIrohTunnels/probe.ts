@@ -1,6 +1,7 @@
 import type { LoopbackTunnelProbeResult } from '@/sync/runtime/nativeLoopbackTunnels/types';
 
 import { createEndpointReadinessProbe } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
+import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { IrohHomeTunnelRequest } from './types';
 
@@ -28,6 +29,7 @@ export type IrohHomeTunnelProbeFailureReason =
 export async function probeIrohHomeTunnelOrigin(
     url: string,
     request: Pick<IrohHomeTunnelRequest, 'homeServerIdentityId' | 'canonicalServerUrl' | 'remoteHostId' | 'verification'>,
+    options?: Readonly<{ onReadyLease?: (lease: ServerReachabilityLease) => void }>,
 ): Promise<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>> {
     const homeServerIdentityId = request.homeServerIdentityId.trim();
     const token = request.verification.kind === 'authenticated'
@@ -51,7 +53,12 @@ export async function probeIrohHomeTunnelOrigin(
         return { ok: false, reason: 'identity-mismatch' };
     }
 
-    const readiness = await createEndpointReadinessProbe({ endpoint: url, token, purpose: 'home_carrier_admission' })();
+    const readiness = await createEndpointReadinessProbe({
+        endpoint: url,
+        token,
+        purpose: 'home_carrier_admission',
+        ...(options?.onReadyLease ? { onReadyLease: options.onReadyLease } : {}),
+    })();
     if (readiness.status === 'auth_failed') {
         return { ok: false, reason: 'auth-failed' };
     }
