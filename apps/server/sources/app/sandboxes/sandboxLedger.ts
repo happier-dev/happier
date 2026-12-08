@@ -2,11 +2,19 @@ import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
+import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 import { inTx, type Tx } from '@/storage/inTx';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
+import { isHostedMachineProvider } from '@/app/workers/hostedMachineProvisionerTargets';
 
-export type SandboxProvider = 'fly' | 'vercel' | 'e2b';
-export type SandboxResourceTier = 'standard_2vcpu_4gb' | 'large_4vcpu_8gb';
+// Keep the stored names of the first two tiers readable.
+const resourceSizes = {
+    standard_2vcpu_4gb: HOSTED_COMPUTE_SIZES.small,
+    large_4vcpu_8gb: HOSTED_COMPUTE_SIZES.standard,
+    '8vcpu_16gb': HOSTED_COMPUTE_SIZES.large,
+    '16vcpu_32gb': HOSTED_COMPUTE_SIZES.xlarge,
+} as const;
+export type SandboxResourceTier = keyof typeof resourceSizes;
 export type SandboxFunding = NonNullable<ManagedMachinePresetContentV1['funding']>;
 export type SandboxCredentialSource = 'user_saved_secret' | 'happier_compute_pool';
 export function sandboxCredentialSource(funding: SandboxFunding): SandboxCredentialSource {
@@ -24,7 +32,6 @@ export class SandboxCreditError extends Error {
 }
 
 const activeStatuses = ['reserved', 'running'] as const;
-const tierMultiplier = (tier: SandboxResourceTier) => tier === 'large_4vcpu_8gb' ? 2 : 1;
 
 /** Available balance is the ledger total less credits held by active leases. */
 export async function readSandboxWalletInTx(tx: Tx, accountId: string, now: Date = new Date()) {
@@ -46,9 +53,10 @@ export async function readSandboxWalletInTx(tx: Tx, accountId: string, now: Date
 }
 
 /** One standard hour is `SANDBOX_MILLICREDITS_PER_STANDARD_HOUR` integer millicredits; elapsed seconds round up. */
-export function sandboxCreditsForAwakeSeconds(seconds: number, tier: SandboxResourceTier): number {
+export function sandboxCreditsForAwakeSeconds(seconds: number, tier: string): number {
     if (!Number.isSafeInteger(seconds) || seconds < 0) throw new RangeError('Invalid awake seconds');
-    return Math.ceil(seconds * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * tierMultiplier(tier) / 3600);
+    if (!Object.hasOwn(resourceSizes, tier)) throw new SandboxCreditError('lease_unavailable');
+    return Math.ceil(seconds * (SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * resourceSizes[tier as SandboxResourceTier].multiplier) / 3600);
 }
 
 export async function recordSandboxCreditEntryInTx(tx: Tx, input: Readonly<{
@@ -74,28 +82,21 @@ export async function reserveHostedSandboxLease(input: Readonly<{
     funding: Extract<SandboxFunding, { kind: 'happierCredits' }>;
     accountId: string;
     managedMachineId: string;
-    provider: SandboxProvider;
+    provider: string;
     resourceTier: SandboxResourceTier;
     now: Date;
     maxLeaseSeconds: number;
-    globalLimitCredits: number;
+    globalDailyLimitUsd: number;
+    providerRates: Readonly<Record<string, number>>;
 }>) {
+    if (!isHostedMachineProvider(input.provider)) throw new SandboxCreditError('lease_unavailable');
     const reservedCredits = sandboxCreditsForAwakeSeconds(input.maxLeaseSeconds, input.resourceTier);
-    if (!Number.isSafeInteger(input.globalLimitCredits) || input.globalLimitCredits < 0)
-        throw new SandboxCreditError('spend_limit_reached');
     return await inTx(async tx => {
         const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
         if (existing) throw new SandboxCreditError('lease_unavailable');
         const { availableIncluded, availablePurchased } = await readSandboxWalletInTx(tx, input.accountId, input.now);
         if (availableIncluded + availablePurchased < reservedCredits) throw new SandboxCreditError('insufficient_credits');
-        const globallyActive = await tx.hostedSandboxLease.aggregate({ where: { status: { in: [...activeStatuses] } },
-            _sum: { reservedCredits: true } });
-        const globallySettled = await tx.hostedSandboxLease.aggregate({ where: {
-            status: { in: ['settled', 'hibernated'] },
-        }, _sum: { settledCredits: true } });
-        if ((globallySettled._sum.settledCredits ?? 0) + (globallyActive._sum.reservedCredits ?? 0)
-            + reservedCredits > input.globalLimitCredits)
-            throw new SandboxCreditError('spend_limit_reached');
+        await assertGlobalDailySandboxSpendInTx(tx, { ...input, reservedCredits });
         const includedReservedCredits = Math.min(Math.max(availableIncluded, 0), reservedCredits);
         return await tx.hostedSandboxLease.create({ data: {
             accountId: input.accountId, managedMachineId: input.managedMachineId,
@@ -106,6 +107,42 @@ export async function reserveHostedSandboxLease(input: Readonly<{
             expiresAt: new Date(input.now.getTime() + input.maxLeaseSeconds * 1000),
         } });
     }, { isolationLevel: 'Serializable', transactionClass: 'sandbox-credit-reserve' });
+}
+
+/** Count unsettled holds and measured awake time overlapping the current UTC day. */
+async function assertGlobalDailySandboxSpendInTx(tx: Tx, input: Readonly<{
+    provider: string;
+    reservedCredits: number;
+    now: Date;
+    globalDailyLimitUsd: number;
+    providerRates: Readonly<Record<string, number>>;
+}>) {
+    const limit = Math.floor(input.globalDailyLimitUsd * 1_000_000);
+    if (!Number.isSafeInteger(limit) || limit < 0) throw new SandboxCreditError('spend_limit_reached');
+    const cost = (provider: string, credits: number) => {
+        const rate = Object.hasOwn(input.providerRates, provider) ? input.providerRates[provider] : undefined;
+        const microsPerHour = Math.round((rate ?? NaN) * 1_000_000);
+        if (!Number.isSafeInteger(microsPerHour) || microsPerHour <= 0) throw new SandboxCreditError('spend_limit_reached');
+        return Math.ceil(credits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * microsPerHour);
+    };
+    let projected = cost(input.provider, input.reservedCredits);
+    const dayStart = new Date(input.now);
+    dayStart.setUTCHours(0, 0, 0, 0);
+    const dayEnd = new Date(dayStart);
+    dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+    const leases = await tx.hostedSandboxLease.findMany({ where: { OR: [
+        { status: { in: [...activeStatuses] } },
+        { status: { in: ['settled', 'hibernated'] }, endedAt: { gt: dayStart }, startedAt: { lt: dayEnd } },
+    ] }, select: { provider: true, resourceTier: true, reservedCredits: true, startedAt: true, endedAt: true } });
+    for (const lease of leases) {
+        const endAt = Math.min((lease.endedAt ?? input.now).getTime(), dayEnd.getTime());
+        const seconds = lease.startedAt ? Math.ceil(Math.max(0, endAt
+            - Math.max(dayStart.getTime(), lease.startedAt.getTime())) / 1000) : 0;
+        const measuredCredits = sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
+        const credits = lease.endedAt ? measuredCredits : Math.max(lease.reservedCredits, measuredCredits);
+        if (credits > 0) projected += cost(lease.provider, credits);
+    }
+    if (projected > limit) throw new SandboxCreditError('spend_limit_reached');
 }
 
 export async function beginHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
@@ -149,10 +186,12 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const seconds = lease.startedAt ? Math.ceil(Math.max(0, input.endedAt.getTime() - lease.startedAt.getTime()) / 1000) : 0;
     // A provider resource that never reached a usable sandbox is an operator loss.
     const settledCredits = input.status === 'failed' ? 0
-        : sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier as SandboxResourceTier);
-    if (settledCredits > lease.reservedCredits) throw new SandboxCreditError('lease_unavailable');
-    const includedDebit = Math.min(settledCredits, lease.includedReservedCredits);
-    const purchasedDebit = settledCredits - includedDebit;
+        : sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
+    // The operator owns time beyond the authorized hold. Keep it in measured usage
+    // without borrowing credits reserved for another lease or purchased later.
+    const debit = Math.min(settledCredits, lease.reservedCredits);
+    const includedDebit = Math.min(debit, lease.includedReservedCredits);
+    const purchasedDebit = debit - includedDebit;
     const changed = await tx.hostedSandboxLease.updateMany({ where: {
         id: lease.id, fenceToken: input.fenceToken, status: lease.status,
     }, data: { status: input.status, endedAt: input.endedAt, settledCredits,

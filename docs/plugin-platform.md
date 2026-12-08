@@ -5710,8 +5710,8 @@ an optional vendor-derived `renewAt`. The same policy lifetime uses its existing
 wait for activity changes and the next renewal; there is no plugin idle policy.
 Until-delete retention keeps a running resource's native deadline renewed too.
 
-Boat trial accounts remain available. Create and Resume use its mandatory
-two-hour TTL; renewal restores that window while work is busy or unknown, or
+Boat Create, Fork and Resume use a two-hour native auto-stop backstop on trial
+and paid accounts. Renewal restores that window while work is busy or unknown, or
 shortens it to the selected unused/deadline expiry. Its next renewal is halfway
 through the observed TTL window; the selected retention deadline can wake sooner.
 Stop retention then lets the
@@ -5722,8 +5722,8 @@ Boat documents a one-second minimum TTL and approximately five seconds between
 expiry and native Stop; Happier waits for the observation rather than treating
 the deadline as confirmation. These vendor bounds come from
 [Boat auto-stop](https://docs.boat.dev/long-running-tasks/auto-stop.md) and its
-[OpenAPI contract](https://docs.boat.dev/openapi/boat-v1.yaml), checked 2026-11-06.
-Paid-account creation keeps its existing disabled native TTL.
+[OpenAPI contract](https://docs.boat.dev/openapi/boat-v1.yaml). Boat can extend
+the deadline while one of its own agent prompts is active.
 
 Known account-plan refusals still use the shared unavailable options fact.
 An acquire role reports a definite refusal as `kind: 'rejected'` with its own

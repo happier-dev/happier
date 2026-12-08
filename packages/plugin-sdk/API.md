@@ -2513,6 +2513,7 @@
 | `./interactions` | `createMcpCatalogPermissionChoiceV1` | value | any |
 | `./machine-provisioners` | `DevcontainerEffectReviewV1` | type | any |
 | `./machine-provisioners` | `DevcontainerNativeObservationV1` | type | any |
+| `./machine-provisioners` | `HOSTED_COMPUTE_SIZES` | value | any |
 | `./machine-provisioners` | `MACHINE_PROVISIONER_CLOUD_SSH_USER` | value | any |
 | `./machine-provisioners` | `MACHINE_PROVISIONER_DIMENSIONS_V1` | value | any |
 | `./machine-provisioners` | `MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1` | value | any |

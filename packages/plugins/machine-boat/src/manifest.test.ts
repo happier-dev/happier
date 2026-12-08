@@ -181,7 +181,9 @@ describe('Boat machine provisioner contract', () => {
       managedId: 'managed-withdrawn', launch: { size: 'small', source: { kind: 'named-snapshot', name: 'withdrawn' } },
     }, runtime.context));
     expect(result).toMatchObject({ kind: 'rejected', nativeCause: { localCause: 'native_options_changed' } });
-    expect(runtime.requests.map(request => request.method)).toEqual(['GET', 'GET']);
+    expect(runtime.requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+      ['GET', '/api/v1/saved-snapshots'],
+    ]);
   });
 
   it.each(['check', 'options', 'inspect', 'power', 'destroy', 'bootstrap', 'reconcile'] as const)(
@@ -277,14 +279,14 @@ describe('Boat machine provisioner contract', () => {
     expect(runtime.requests.map(request => request.method)).toEqual(['GET']);
   });
 
-  it('retains an explicit vendor TTL refusal after selecting the account resume setting without retry or readiness read', async () => {
+  it('retains an explicit vendor TTL refusal on resume without retry or readiness read', async () => {
     const runtime = await activated(false, 0, undefined, { status: 403, code: 'trial_auto_stop_required' });
     const result = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('power')!({
       resource: { sandboxId: 'bx_23456789' }, intent: 'resume',
     }, runtime.context));
     expect(result).toEqual({ kind: 'refused', code: 'native_trial_auto_stop_required', nativeCause: { httpStatusClass: '4xx' } });
     expect(runtime.requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
-      ['GET', '/api/v1/limits'], ['POST', '/api/v1/sandboxes/bx_23456789/resume'],
+      ['POST', '/api/v1/sandboxes/bx_23456789/resume'],
     ]);
   });
 

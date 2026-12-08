@@ -6,11 +6,16 @@ import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-de
 import type { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { hostedMachineProviderImports } from './hostedMachineProviderImports';
 
-const targetSchema = z.object({
-    aliases: z.array(z.string()).optional(),
-    networkAccess: z.string(),
-    purpose: z.string(),
-    credential: z.object({ kind: z.enum(['token', 'json']), configuration: z.array(z.string()).optional() }),
+const localKey = z.string().regex(/^[a-z0-9][a-z0-9._-]*$/);
+const targetSchema = z.strictObject({
+    aliases: z.array(localKey).optional(),
+    networkAccess: localKey,
+    purpose: localKey,
+    credential: z.strictObject({ kind: z.enum(['token', 'json']), configuration: z.array(z.string().min(1)).optional() }),
+});
+const providerMetadataSchema = z.object({
+    name: z.string().regex(/^@happier-dev\/plugins-machine-[a-z0-9-]+$/),
+    happier: z.object({ hostedMachineProvisioners: z.record(localKey, targetSchema) }),
 });
 type TargetDeclaration = z.infer<typeof targetSchema>;
 type Provider = Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'];
@@ -29,13 +34,16 @@ function unavailable(): never { throw new PluginError({ code: 'provider_unavaila
 
 function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
     const targets: Record<string, HostedMachineProvisionerTarget> = Object.create(null);
-    for (const { metadata, load } of hostedMachineProviderImports) {
-        const pluginId = `happier.machine.${metadata.name.slice('@happier-dev/plugins-machine-'.length)}`;
-        for (const [localId, raw] of Object.entries(metadata.happier.hostedMachineProvisioners)) {
-            const parsed = targetSchema.safeParse(raw);
-            if (!parsed.success) continue;
+    for (const { name, metadata, load } of hostedMachineProviderImports) {
+        const parsed = providerMetadataSchema.safeParse(metadata);
+        if (!parsed.success) throw new Error(`Invalid hosted machine provider metadata in ${name}`, { cause: parsed.error });
+        if (name !== parsed.data.name) throw new Error(`Hosted machine provider package name does not match ${name}`);
+        const pluginId = `happier.machine.${parsed.data.name.slice('@happier-dev/plugins-machine-'.length)}`;
+        const declarations = Object.entries(parsed.data.happier.hostedMachineProvisioners);
+        if (declarations.length === 0) throw new Error(`Missing hosted machine provider declarations in ${metadata.name}`);
+        for (const [localId, declaration] of declarations) {
             const target: HostedMachineProvisionerTarget = {
-                ...parsed.data, localId,
+                ...declaration, localId,
                 async load() {
                     try {
                         const { PLUGIN, ACCOUNT_ID, connectedAccountRuntime }: Pick<ProviderModule, 'PLUGIN'> & Partial<ProviderModule> = await load();
@@ -49,13 +57,21 @@ function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
                     return unavailable();
                 },
             };
-            for (const id of [localId, ...(parsed.data.aliases ?? [])]) targets[`${pluginId}/${id}`] = target;
+            for (const id of [localId, ...(declaration.aliases ?? [])]) {
+                const key = `${pluginId}/${id}`;
+                if (Object.hasOwn(targets, key)) throw new Error(`Duplicate hosted machine provider target ${key} in ${metadata.name}`);
+                targets[key] = target;
+            }
         }
     }
     return targets;
 }
 
 export const hostedMachineProvisionerTargets = readBundledTargets();
+export const hostedMachineProviderPackageNames: readonly string[] = hostedMachineProviderImports.map(({ metadata }) => metadata.name);
+export function isHostedMachineProvider(id: string): boolean {
+    return hostedMachineProviderPackageNames.includes(`@happier-dev/plugins-machine-${id}`);
+}
 export type HostedMachineProvisionerTargetKey = keyof typeof hostedMachineProvisionerTargets;
 
 export function readHostedMachineProvisionerTargetKey(pluginId: string, localId: string): HostedMachineProvisionerTargetKey | null {

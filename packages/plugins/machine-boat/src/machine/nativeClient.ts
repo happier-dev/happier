@@ -1,4 +1,4 @@
-import { projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { HOSTED_COMPUTE_SIZES, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import * as mini from 'zod/mini';
 import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import {
@@ -65,18 +65,19 @@ export const BOAT_STOPPED_STORAGE_NOTICE = { kind: 'stopped-storage',
   rule: { kind: 'after-stop', afterMs: 14 * 24 * 60 * 60 * 1000 }, consequence: 'disk-deleted' } as const;
 
 const BASE_SIZES: readonly BoatSize[] = [
-  { id: 'small', multiplier: 0.5, cpuCores: 2, memoryGb: 4, diskGb: 51, hourlyUsd: '0.018' },
-  { id: 'default', multiplier: 1, cpuCores: 4, memoryGb: 8, diskGb: 51, hourlyUsd: '0.036' },
-  { id: 'large', multiplier: 2, cpuCores: 8, memoryGb: 16, diskGb: 111, hourlyUsd: '0.072' },
+  { id: 'small', ...HOSTED_COMPUTE_SIZES.small, diskGb: 51, hourlyUsd: '0.018' },
+  { id: 'default', ...HOSTED_COMPUTE_SIZES.standard, diskGb: 51, hourlyUsd: '0.036' },
+  { id: 'large', ...HOSTED_COMPUTE_SIZES.large, diskGb: 111, hourlyUsd: '0.072' },
 ];
-const XLARGE: BoatSize = { id: 'xlarge', multiplier: 5.56, cpuCores: 16, memoryGb: 32, diskGb: 251, hourlyUsd: '0.200' };
+const XLARGE: BoatSize = { id: 'xlarge', ...HOSTED_COMPUTE_SIZES.xlarge, diskGb: 251, hourlyUsd: '0.200' };
 
-// Trial accounts require a numeric TTL of at most two hours. PATCH resets the
-// wall deadline; guest activity does not. https://docs.boat.dev/long-running-tasks/auto-stop.md
-const TRIAL_TTL_SECONDS = 2 * 60 * 60;
-function endpoint(launch: BoatLaunchV1, managedId: string, ttlSeconds: number | null): { path: string; body: Readonly<Record<string, unknown>> } {
+// Use the two-hour window supported on trial and paid accounts. PATCH resets
+// the wall deadline. https://docs.boat.dev/long-running-tasks/auto-stop.md
+const AUTO_STOP_TTL_SECONDS = 2 * 60 * 60;
+function endpoint(launch: BoatLaunchV1, managedId: string): { path: string; body: Readonly<Record<string, unknown>> } {
   // CreateSandboxRequest.labels and fork labels: https://docs.boat.dev/openapi/boat-v1.yaml
-  const common = { type: launch.size, snapshots: true, noEnv: true, ttlSeconds, labels: { 'happier-managed-id': managedId } } as const;
+  const common = { type: launch.size, snapshots: true, noEnv: true, ttlSeconds: AUTO_STOP_TTL_SECONDS,
+    labels: { 'happier-managed-id': managedId } } as const;
   if (launch.source.kind === 'blank') return { path: '/sandboxes', body: common };
   if (launch.source.kind === 'named-snapshot') return { path: '/sandboxes', body: { ...common, from: launch.source.name } };
   return { path: `/sandboxes/${encodeURIComponent(launch.source.sandboxId)}/fork`, body: common };
@@ -131,11 +132,6 @@ export function createBoatNativeRequest(options: BoatNativeClientOptions = {}) {
 
 export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
   const request = createBoatNativeRequest(options);
-  async function accountTtlSeconds() {
-    const limits = parseBoatValue(BoatLimitsResponseSchema, await request('/limits'));
-    if (limits.sandboxPlanKey === undefined) throw new BoatNativeError('native_response_invalid');
-    return limits.sandboxPlanKey === 'trial' ? TRIAL_TTL_SECONDS : null;
-  }
   return {
     async check() {
       parseBoatValue(BoatLimitsResponseSchema, await request('/limits'));
@@ -167,7 +163,6 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
     async acquire(input: Readonly<{ launch: BoatLaunchV1; idempotencyKey: string }>): Promise<BoatAcquireResult> {
       const launch = BoatLaunchV1Schema.parse(input.launch);
       if (!input.idempotencyKey.trim() || input.idempotencyKey.length > 255) return { kind: 'refused', code: 'invalid_request' };
-      const ttlSeconds = await accountTtlSeconds();
       if (launch.source.kind === 'named-snapshot') {
         const source = launch.source;
         // SavedSnapshotListResponse replaces the deprecated named-snapshot list.
@@ -177,7 +172,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
           return { kind: 'refused', code: 'native_snapshot_not_ready', nativeCause: { localCause: 'native_options_changed' } };
         }
       }
-      const selected = endpoint(launch, input.idempotencyKey, ttlSeconds);
+      const selected = endpoint(launch, input.idempotencyKey);
       const operation = BoatAcquireOperationV1Schema.parse({
         kind: 'acquire', idempotencyKey: input.idempotencyKey,
       });
@@ -264,12 +259,12 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       const current = parseBoatValue(sandboxResponse, await request(path)).sandbox;
       if (current.id !== resource.sandboxId) throw new BoatNativeError('native_identity_mismatch');
       if (current.ttlSeconds === undefined) throw new BoatNativeError('native_response_invalid');
-      if (current.ttlSeconds === null || current.state === 'archived' || current.state === 'archiving') return { kind: 'unnecessary' as const };
+      if (current.state === 'archived' || current.state === 'archiving') return { kind: 'unnecessary' as const };
       if (!['ready', 'idle', 'running'].includes(current.state)) throw new BoatNativeError('native_not_ready');
       // Boat's documented integer TTL minimum is one second. The host supplies
       // its selected deadline; only the vendor's mandatory window is decided here.
-      const ttlSeconds = deadlineAt === undefined ? TRIAL_TTL_SECONDS
-        : Math.max(1, Math.min(TRIAL_TTL_SECONDS, Math.ceil((deadlineAt - Date.now()) / 1000)));
+      const ttlSeconds = deadlineAt === undefined ? AUTO_STOP_TTL_SECONDS
+        : Math.max(1, Math.min(AUTO_STOP_TTL_SECONDS, Math.ceil((deadlineAt - Date.now()) / 1000)));
       const updated = parseBoatValue(sandboxResponse, await request(path, { method: 'PATCH',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ttlSeconds }) })).sandbox;
       if (updated.id !== resource.sandboxId) throw new BoatNativeError('native_identity_mismatch');
@@ -306,7 +301,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       const nativeIntent = intent === 'start' ? 'resume' : intent;
       await request(`/sandboxes/${encodeURIComponent(resource.sandboxId)}/${nativeIntent}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        ...(nativeIntent === 'resume' ? { body: JSON.stringify({ ttlSeconds: await accountTtlSeconds() }) } : {}),
+        ...(nativeIntent === 'resume' ? { body: JSON.stringify({ ttlSeconds: AUTO_STOP_TTL_SECONDS }) } : {}),
       });
       const observed = await this.inspect(resource);
       return observed.kind === 'present' && observed.power === (nativeIntent === 'stop' ? 'stopped' : 'running')

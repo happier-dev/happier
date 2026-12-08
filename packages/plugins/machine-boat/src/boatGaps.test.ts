@@ -118,7 +118,7 @@ describe('Boat documented contract gaps', () => {
         expect(result.kind).toBe('pending');
         if (result.kind !== 'pending') throw new Error('Expected pending create');
         expect(requests.find(request => request.method === 'POST')?.body).toMatchObject({
-          labels: { 'happier-managed-id': 'managed-gaps' }, ttlSeconds: null,
+          labels: { 'happier-managed-id': 'managed-gaps' }, ttlSeconds: 7200,
         });
         const recovered = ROLE_SCHEMAS.acquireResult.parse(await host.invokeAction('reconcile', { nativeOperation: result.nativeOperationRef.value }));
         expect(recovered).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'bx_23456789' } } });

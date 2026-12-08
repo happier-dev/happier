@@ -9,6 +9,25 @@ import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
 import { createManagedMachineProviderEffectContext } from './hostedMachineProviderEffectHost';
 
 describe('hosted machine provisioner discovery', () => {
+    it('fails bundle startup when a bundled provider has malformed or missing hosted package metadata', async () => {
+        for (const metadata of [{}, { hostedMachineProvisioners: { fly: { credential: { kind: 'token' } } } }]) {
+            const { outputFiles } = await build({ stdin: {
+                contents: `export { hostedMachineProvisionerTargets } from './hostedMachineProvisionerTargets.ts';`,
+                resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+            }, bundle: true, platform: 'node', format: 'esm', write: false,
+            external: ['@happier-dev/plugins-machine-*'], plugins: [{
+                name: 'invalid-metadata',
+                setup(build) {
+                    build.onLoad({ filter: /machine-fly[/\\]package\.json$/ }, () => ({
+                        loader: 'json', contents: JSON.stringify({ name: '@happier-dev/plugins-machine-fly', happier: metadata }),
+                    }));
+                },
+            }] });
+            const bundle = `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`;
+            await expect(import(bundle)).rejects.toThrow('@happier-dev/plugins-machine-fly');
+        }
+    });
+
     it('bundles discovery without an installed manifest directory and isolates a broken provider', async () => {
         const { outputFiles } = await build({ stdin: {
             contents: `export { hostedMachineProvisionerTargets } from './hostedMachineProvisionerTargets.ts';`,

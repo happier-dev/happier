@@ -37,13 +37,13 @@ describe('Boat native HTTP boundary', () => {
     expect(await valid.check()).toEqual({ available: true });
   });
 
-  it('keeps mandatory trial TTL renewable across create, renewal and resume, and observes native lapse as stopped', async () => {
+  it.each(['trial', 'box_20'])('keeps the auto-stop backstop renewable on %s across create, renewal and resume', async (plan) => {
     let state = 'ready';
-    let ttlSeconds: number | null = 7200;
+    let ttlSeconds: number | null = null;
     let archiveAfter = new Date(Date.now() + 7200_000).toISOString();
     const mutations: Array<{ method: string; body: unknown }> = [];
     const client = createBoatNativeClient({ fetch: async (url, init) => {
-      if (String(url).endsWith('/limits')) return json({ ok: true, type: 'limits.info', sandboxPlanKey: 'trial' });
+      if (String(url).endsWith('/limits')) return json({ ok: true, type: 'limits.info', sandboxPlanKey: plan });
       if (init?.body) {
         const body = JSON.parse(String(init.body));
         mutations.push({ method: init.method!, body });
@@ -128,7 +128,7 @@ describe('Boat native HTTP boundary', () => {
     const [, request] = fetch.mock.calls[1];
     expect(new Headers(request?.headers).get('idempotency-key')).toBe('managed-1');
     const body = JSON.parse(String(request?.body));
-    expect(body).toEqual({ type: 'large', from: 'base-one', snapshots: true, noEnv: true, ttlSeconds: null, labels: { 'happier-managed-id': 'managed-1' } });
+    expect(body).toEqual({ type: 'large', from: 'base-one', snapshots: true, noEnv: true, ttlSeconds: 7200, labels: { 'happier-managed-id': 'managed-1' } });
   });
 
   it.each([
@@ -213,7 +213,7 @@ describe('Boat native HTTP boundary', () => {
     });
     expect(result).toMatchObject({ kind: 'pending', operation: { idempotencyKey: 'managed-malformed' } });
     expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/v1/sandboxes/bx_23456789/fork');
-    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ type: 'large', snapshots: true, noEnv: true, ttlSeconds: null, labels: { 'happier-managed-id': 'managed-malformed' } });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ type: 'large', snapshots: true, noEnv: true, ttlSeconds: 7200, labels: { 'happier-managed-id': 'managed-malformed' } });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -251,7 +251,7 @@ describe('Boat native HTTP boundary', () => {
     const client = withPaidAccount(fetch);
     expect(await client.power({ sandboxId: 'bx_23456789' }, 'stop')).toEqual({ kind: 'confirmed' });
     expect(await client.power({ sandboxId: 'bx_23456789' }, 'resume')).toEqual({ kind: 'confirmed' });
-    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({ ttlSeconds: null });
+    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({ ttlSeconds: 7200 });
     expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
       '/api/v1/sandboxes/bx_23456789/stop', '/api/v1/sandboxes/bx_23456789',
       '/api/v1/sandboxes/bx_23456789/resume', '/api/v1/sandboxes/bx_23456789',
