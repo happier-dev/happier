@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import type { z } from 'zod/mini';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -102,7 +102,10 @@ function loadOpenSessionDataKeyModule() {
 let childTokenCreateInputSchema: z.ZodMiniType | undefined;
 async function getChildTokenCreateInputSchema() {
   if (!childTokenCreateInputSchema) {
-    const { AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenLabelV1Schema } = await loadAccountApiTokens();
+    const [{ z }, { AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenLabelV1Schema }] = await Promise.all([
+      import('zod/mini'),
+      loadAccountApiTokens(),
+    ]);
     childTokenCreateInputSchema = z.extend(
       z.omit(AccountApiTokenChildCreateRequestV1Schema, { tokenId: true, label: true }),
       { label: AccountApiTokenLabelV1Schema },

@@ -104,6 +104,7 @@ interface RemoteMcpWireTool {
 interface RemoteMcpCatalog {
     readonly tools: readonly RemoteMcpToolEntry[];
     readonly wireTools: readonly RemoteMcpWireTool[];
+    readonly wireToolsJson: string;
     readonly byToolName: ReadonlyMap<string, RemoteMcpToolEntry>;
 }
 
@@ -119,13 +120,36 @@ const ToolsCallParamsSchema = z.object({
     arguments: z.optional(z.record(z.string(), z.unknown())),
 });
 
+let cachedActionIndex: ReadonlyMap<string, ActionId> | null = null;
 let cachedCatalog: RemoteMcpCatalog | null = null;
+
+function getStandaloneRemoteMcpActionIndex(): ReadonlyMap<string, ActionId> {
+    if (cachedActionIndex !== null) {
+        return cachedActionIndex;
+    }
+    const byToolName = new Map<string, ActionId>();
+    for (const [toolName, actionId] of listActionSpecMcpToolBindings()) {
+        if (byToolName.has(toolName)) continue;
+        if (!PublicActionIdSchema.safeParse(actionId).success) continue;
+        const spec = getActionSpec(actionId);
+        if (!spec.surfaces.mcp || !isActionExecutableFromStandaloneMcp(spec)) continue;
+        byToolName.set(toolName, actionId);
+    }
+    cachedActionIndex = byToolName;
+    return cachedActionIndex;
+}
 
 function buildInputJsonSchema(actionId: ActionId): Readonly<Record<string, unknown>> {
     const spec = getActionSpec(actionId);
+    const mcpBinding = spec.surfaceBindings?.mcp;
+    const targetInputSchema =
+        mcpBinding && "inputSchema" in mcpBinding && mcpBinding.inputSchema
+            ? mcpBinding.inputSchema
+            : spec.inputSchema;
     try {
-        const projected = zodSchemaToJsonSchemaObject(spec.inputSchema, {
+        const projected = zodSchemaToJsonSchemaObject(targetInputSchema, {
             target: "draft-7",
+            reused: "ref",
             unrepresentable: "any",
         });
         if (projected.type === "object") {
@@ -152,13 +176,11 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpCatalog {
     if (cachedCatalog !== null) {
         return cachedCatalog;
     }
+    const actionIndex = getStandaloneRemoteMcpActionIndex();
     const tools: RemoteMcpToolEntry[] = [];
     const byToolName = new Map<string, RemoteMcpToolEntry>();
-    for (const [toolName, actionId] of listActionSpecMcpToolBindings()) {
-        if (byToolName.has(toolName)) continue;
-        if (!PublicActionIdSchema.safeParse(actionId).success) continue;
+    for (const [toolName, actionId] of actionIndex) {
         const spec = getActionSpec(actionId);
-        if (!spec.surfaces.mcp || !isActionExecutableFromStandaloneMcp(spec)) continue;
         const readOnlyHint = spec.sideEffectClass === "none" || spec.sideEffectClass === "read";
         const destructiveHint = spec.safety === "danger";
         const entry: RemoteMcpToolEntry = Object.freeze({
@@ -185,9 +207,11 @@ function getStandaloneRemoteMcpCatalog(): RemoteMcpCatalog {
             }),
         ),
     );
+    const wireToolsJson = JSON.stringify(wireTools);
     cachedCatalog = Object.freeze({
         tools: Object.freeze(tools),
         wireTools,
+        wireToolsJson,
         byToolName,
     });
     return cachedCatalog;
@@ -360,13 +384,12 @@ async function tryExecuteHomeDomainAction(
 async function executeRemoteMcpToolCall(params: Readonly<{
     app: Fastify;
     request: FastifyRequest;
-    entry: RemoteMcpToolEntry;
+    actionId: ActionId;
     args: Readonly<Record<string, unknown>>;
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
 }>) {
-    const { app, request, entry, args, dispatch, signal } = params;
-    const actionId = entry.actionId;
+    const { app, request, actionId, args, dispatch, signal } = params;
 
     const principal = readExternalActionRequestPrincipal(request, actionId);
     if (principal === "present_user_required") {
@@ -693,9 +716,13 @@ export function registerRemoteMcpRoutes(
 
             if (message.method === "tools/list") {
                 const catalog = getStandaloneRemoteMcpCatalog();
-                return sendJsonRpcResult(reply, fallbackVersion, requestId, {
-                    tools: catalog.wireTools,
-                });
+                const rawPayload = `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":${catalog.wireToolsJson}}}`;
+                return reply
+                    .code(200)
+                    .header("cache-control", "no-store")
+                    .header("mcp-protocol-version", fallbackVersion)
+                    .header("content-type", "application/json; charset=utf-8")
+                    .send(rawPayload);
             }
 
             if (message.method === "tools/call") {
@@ -709,9 +736,9 @@ export function registerRemoteMcpRoutes(
                         "Invalid params",
                     );
                 }
-                const catalog = getStandaloneRemoteMcpCatalog();
-                const entry = catalog.byToolName.get(callParams.data.name);
-                if (!entry) {
+                const actionIndex = getStandaloneRemoteMcpActionIndex();
+                const actionId = actionIndex.get(callParams.data.name);
+                if (!actionId) {
                     return sendJsonRpcError(
                         reply,
                         fallbackVersion,
@@ -726,7 +753,7 @@ export function registerRemoteMcpRoutes(
                     const toolResult = await executeRemoteMcpToolCall({
                         app,
                         request,
-                        entry,
+                        actionId,
                         args: callParams.data.arguments ?? {},
                         dispatch,
                         signal: lifetime.signal,
