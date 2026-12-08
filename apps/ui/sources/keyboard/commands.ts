@@ -32,13 +32,21 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         settingsTitleKey: 'settingsKeyboard.commands.composerSendInterrupt',
     },
     {
+        // New-session composer only: sends the other way round from the "After sending" setting. It
+        // shares its default key with composer.sendInterrupt, which only a Session composer handles.
+        id: 'composer.sendAlternateAfterSend',
+        defaultBinding: { binding: 'Mod+Shift+Enter', allowInEditable: true, conflictScope: 'newSessionComposer' },
+        settingsTitleKey: 'settingsKeyboard.commands.composerSendAlternateAfterSend',
+    },
+    {
         id: 'commandPalette.open',
+        // Cmd/Ctrl+K works everywhere, including while typing: browsers let a page take it.
+        // Alt+K stays on the web but not in text fields, where Option+K types "˚" on macOS.
         defaultBindings: [
-            { binding: 'Alt+K', platforms: ['web'] },
-            { binding: 'Mod+K', blockedSurfaces: ['web'] },
+            { binding: 'Mod+K', allowInEditable: true },
+            { binding: 'Alt+K', platforms: ['web'], allowInEditable: false },
         ],
         settingsTitleKey: 'settingsKeyboard.commands.commandPaletteOpen',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'mode.cycle',
@@ -57,29 +65,27 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     {
         id: 'session.new',
         defaultBindings: [
-            { binding: 'Alt+N', platforms: ['web'] },
-            { binding: 'Mod+Shift+N', blockedSurfaces: ['web'] },
+            // Alt+letter types a character on many layouts, so only the Mod chord works while typing.
+            { binding: 'Alt+N', platforms: ['web'], allowInEditable: false },
+            { binding: 'Mod+Shift+N', blockedSurfaces: ['web'], allowInEditable: true },
         ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionNew',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'session.mru.next',
         defaultBindings: [
-            { binding: 'Alt+PageDown', platforms: ['web'] },
-            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Alt+PageDown', platforms: ['web'], allowInEditable: true },
+            { binding: 'Ctrl+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruNext',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'session.mru.previous',
         defaultBindings: [
-            { binding: 'Alt+PageUp', platforms: ['web'] },
-            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'] },
+            { binding: 'Alt+PageUp', platforms: ['web'], allowInEditable: true },
+            { binding: 'Ctrl+Shift+Tab', blockedSurfaces: ['web'], allowInEditable: true },
         ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionMruPrevious',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'sessions.row.moveUp',
@@ -137,15 +143,21 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     },
     {
         id: 'session.visible.next',
-        defaultBinding: { binding: 'Alt+ArrowDown' },
+        // Option+ArrowDown moves the caret by paragraph in macOS text fields, so it stays a list-only key there.
+        defaultBindings: [
+            { binding: 'Alt+ArrowDown', platforms: ['windows', 'linux', 'android'], allowInEditable: true },
+            { binding: 'Alt+ArrowDown', platforms: ['macos', 'ios'], allowInEditable: false },
+        ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisibleNext',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'session.visible.previous',
-        defaultBinding: { binding: 'Alt+ArrowUp' },
+        // Option+ArrowUp moves the caret by paragraph in macOS text fields, so it stays a list-only key there.
+        defaultBindings: [
+            { binding: 'Alt+ArrowUp', platforms: ['windows', 'linux', 'android'], allowInEditable: true },
+            { binding: 'Alt+ArrowUp', platforms: ['macos', 'ios'], allowInEditable: false },
+        ],
         settingsTitleKey: 'settingsKeyboard.commands.sessionVisiblePrevious',
-        when: (context) => !context.isEditableTarget,
     },
     {
         id: 'settings.open',

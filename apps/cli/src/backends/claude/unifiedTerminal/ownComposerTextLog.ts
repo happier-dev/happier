@@ -19,6 +19,8 @@ const MIN_CONTEXTUAL_PREFIX_RESIDUE_CHARS = 32;
 export type ClaudeOwnComposerTextLog = Readonly<{
   /** Record a text WE wrote into the TUI (injected prompt). Bounded FIFO. */
   record: (text: string) => void;
+  /** Claude restored the input for the person to edit after interrupting its turn. */
+  relinquish: (text: string) => void;
   /**
    * Mark a text whose terminal write failed after bytes may already have reached the composer.
    * This enables a short-prefix match for the same bounded residue window; ordinary records keep
@@ -150,6 +152,12 @@ export function createClaudeOwnComposerTextLog(opts?: Readonly<{
       if (normalized.length === 0) return;
       entries.push(createEntry(normalized, text, nowMs()));
       trimToLimit();
+    },
+    relinquish(text) {
+      const normalized = normalize(text);
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        if (entries[index]?.text === normalized) entries.splice(index, 1);
+      }
     },
     recordPossiblePartialResidue(text, recordOpts) {
       const normalized = normalize(text);

@@ -22,6 +22,7 @@ import type {
 import { cloneStringKeyedRecordToNullProto } from '@/api/session/agentStateRecords';
 import { resolveAgentRequestKind } from './requestKind';
 import {
+    ExitPlanModeInputV2Schema,
     isAskUserQuestionToolName,
     type StructuredQuestionAnswersV1,
 } from '@happier-dev/protocol';
@@ -67,6 +68,7 @@ export interface PendingRequest {
     toolName: string;
     input: unknown;
     resolveDecisionIfPolicyChanges?: () => PermissionResult | null;
+    requiresExplicitDecision?: boolean;
 }
 
 /**
@@ -81,6 +83,8 @@ export abstract class BasePermissionHandler {
     private isResetting = false;
     private readonly requestScope: 'foreground' | 'execution_run';
     private allowedToolIdentifiers = new Set<string>();
+    /** Pending requests the provider keeps waiting on after the turn that asked them ended. */
+    private readonly requestsRetainedPastTurn = new Set<string>();
     private readonly requestStore: AgentStateRequestStore;
     private readonly requestCoordinator: PermissionRequestCoordinator<PermissionResult>;
     private readonly onAbortRequested: (() => void | Promise<void>) | null;
@@ -392,7 +396,14 @@ export abstract class BasePermissionHandler {
         const { response, context, localPending, structuredAnswers } = params;
         const responseAllowedTools = response.allowedTools ?? response.allowTools;
         const updatedPermissions = response.updatedPermissions;
-        const result = this.buildPermissionResult(response);
+        const planInput = context.toolName === 'ExitPlanMode' ? ExitPlanModeInputV2Schema.safeParse(context.toolInput) : null;
+        const choices = planInput?.success ? planInput.data.choices : undefined;
+        const choice = choices?.find((candidate) => candidate.id === response.optionId && candidate.approved === response.approved);
+        if ((choices || response.optionId !== undefined)
+            && (!choice || !response.occurrenceId || context.status !== 'live')) return false;
+        const result: PermissionResult = choice
+            ? { decision: choice.approved ? 'approved' : 'denied', optionId: choice.id }
+            : this.buildPermissionResult(response);
         if (structuredAnswers) result.answers = structuredAnswers;
 
         const requestSource = { toolName: context.toolName, input: context.toolInput };
@@ -408,6 +419,7 @@ export abstract class BasePermissionHandler {
             requestSource,
         );
         const onAdmitted = () => {
+            if (choice) return;
             this.applyPermissionResponseSideEffects({
                 response,
                 result,
@@ -439,7 +451,7 @@ export abstract class BasePermissionHandler {
 
     private autoApproveNowAllowedPendingRequests(excludePermissionId: string): void {
         for (const [permissionId, pending] of this.pendingRequests.entries()) {
-            if (permissionId === excludePermissionId) continue;
+            if (permissionId === excludePermissionId || pending.requiresExplicitDecision) continue;
             if (this.requestCoordinator.isRequestClaimed(permissionId)) continue;
             if (resolveAgentRequestKind(pending.toolName) !== 'permission') continue;
             if (!this.isAllowedForSession(pending.toolName, pending.input)) continue;
@@ -486,6 +498,7 @@ export abstract class BasePermissionHandler {
         toolName: string,
         input: unknown,
         resolveDecisionIfPolicyChanges?: () => PermissionResult | null,
+        requiresExplicitDecision?: boolean,
     ): Promise<PermissionResult> {
         if (this.isPermissionRequestClaimed(toolCallId)) {
             return Promise.reject(new Error(`Permission request ${toolCallId} is reserved by a newer runtime`));
@@ -501,6 +514,7 @@ export abstract class BasePermissionHandler {
                 toolName,
                 input: normalizedInput,
                 resolveDecisionIfPolicyChanges,
+                requiresExplicitDecision,
             });
         }
 
@@ -513,6 +527,7 @@ export abstract class BasePermissionHandler {
 
         return pending.finally(() => {
             this.pendingRequests.delete(toolCallId);
+            this.requestsRetainedPastTurn.delete(toolCallId);
         });
     }
 
@@ -593,18 +608,30 @@ export abstract class BasePermissionHandler {
     }
 
     /**
+     * Keep a pending request through the end of the turn that asked it, because the provider keeps waiting on it
+     * (a subagent's permission after the main turn ended). Stop, reset and failures still withdraw it.
+     */
+    retainPendingRequestPastTurn(requestId: string): boolean {
+        if (!this.pendingRequests.has(requestId)) return false;
+        this.requestsRetainedPastTurn.add(requestId);
+        return true;
+    }
+
+    /**
      * Reset state for new sessions.
      * This method is idempotent - safe to call multiple times.
      */
-    private async cancelPendingRequests(params: Readonly<{ reason: string }>): Promise<void> {
-        const pendingSnapshot = Array.from(this.pendingRequests.entries());
+    private async cancelPendingRequests(params: Readonly<{ reason: string; keepRetainedPastTurn?: boolean }>): Promise<void> {
+        const keep = (requestId: string) => params.keepRetainedPastTurn === true && this.requestsRetainedPastTurn.has(requestId);
+        const pendingSnapshot = Array.from(this.pendingRequests.entries()).filter(([requestId]) => !keep(requestId));
         const requests = this.session.getAgentStateSnapshot?.()?.requests ?? {};
         const stateOnlyRequestIds = Object.keys(requests).filter((requestId) => (
-            this.ownsPersistedRequest(requestId)
+            !keep(requestId)
+            && this.ownsPersistedRequest(requestId)
             && this.requestCoordinator.getResponseContext(requestId)?.correlation === 'agent_state'
         ));
         await Promise.all([
-            this.requestCoordinator.cancelAll(params.reason),
+            this.requestCoordinator.cancelAll(params.reason, keep),
             ...(stateOnlyRequestIds.length > 0 ? [this.requestStore.cancelAllRequests({
                 reason: params.reason, decision: 'abort', requestIds: stateOnlyRequestIds,
             })] : []),
@@ -616,9 +643,12 @@ export abstract class BasePermissionHandler {
         }
     }
 
-    async abortPendingRequestsAndFlush(reason: string = 'Aborted by user'): Promise<void> {
+    async abortPendingRequestsAndFlush(
+        reason: string = 'Aborted by user',
+        options?: Readonly<{ keepRetainedPastTurn?: boolean }>,
+    ): Promise<void> {
         try {
-            await this.cancelPendingRequests({ reason });
+            await this.cancelPendingRequests({ reason, keepRetainedPastTurn: options?.keepRetainedPastTurn });
         } catch (error) {
             // The coordinator retains the exact detached cancellation for retry.
             // A failed history write must not prevent the caller from stopping the provider.
@@ -645,6 +675,7 @@ export abstract class BasePermissionHandler {
             });
 
             this.allowedToolIdentifiers.clear();
+            this.requestsRetainedPastTurn.clear();
             // A turn reset can be followed by another request on this handler.
             // Keep its session RPC subscription; updateSession moves it when the session swaps.
             this.requestStore.dispose();

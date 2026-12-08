@@ -41,7 +41,7 @@ permissions:
 jobs:
   verify:
     name: Verify each published sibling independently
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
       cli_verified: ${{ steps.outputs.outputs.cli_verified }}
@@ -71,7 +71,6 @@ jobs:
           npm_config_production: 'false'
           HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
           HAPPIER_UI_VENDOR_WEB_ASSETS: '0'
-          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
         run: bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --prefer-offline --non-interactive
       - name: Install minisign from trusted control bytes
         uses: ./.release-control/.github/actions/bootstrap-minisign

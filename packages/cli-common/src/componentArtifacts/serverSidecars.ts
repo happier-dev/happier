@@ -38,16 +38,16 @@ export function resolvePrismaSchemaEngineTarget(target: BinaryTarget): { binaryT
   }
 }
 
-async function ensureUiWebDist({
+export async function prepareUiWebDist({
   repoRoot,
-  env,
-  runCommand,
-  commandProbe,
+  env = process.env,
+  runCommand = execOrThrow,
+  commandProbe = commandExists,
 }: {
   repoRoot: string;
-  env: NodeJS.ProcessEnv;
-  runCommand: RunCommand;
-  commandProbe: (cmd: string) => boolean;
+  env?: NodeJS.ProcessEnv;
+  runCommand?: RunCommand;
+  commandProbe?: (cmd: string) => boolean;
 }): Promise<string> {
   const uiDistPath = join(repoRoot, 'apps', 'ui', 'dist');
   runCommand(process.execPath, ['apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs'], {
@@ -90,6 +90,7 @@ async function ensureUiWebDist({
 
 export async function resolveServerBinarySidecarEntries({
   repoRoot,
+  uiWebDistPath,
   target,
   serverComponent = 'happier-server-light',
   buildDbProviders = String(process.env.HAPPIER_BUILD_DB_PROVIDERS ?? process.env.HAPPY_BUILD_DB_PROVIDERS ?? 'all').trim() || 'all',
@@ -98,6 +99,7 @@ export async function resolveServerBinarySidecarEntries({
   commandProbe = commandExists,
 }: {
   repoRoot: string;
+  uiWebDistPath?: string;
   target?: BinaryTarget;
   serverComponent?: ServerComponent;
   buildDbProviders?: string;
@@ -230,7 +232,7 @@ export async function resolveServerBinarySidecarEntries({
     });
   }
 
-  const uiDistPath = await ensureUiWebDist({
+  const uiDistPath = uiWebDistPath ?? await prepareUiWebDist({
     repoRoot,
     env,
     runCommand,

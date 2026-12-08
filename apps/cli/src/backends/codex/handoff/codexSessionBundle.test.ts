@@ -11,10 +11,12 @@ describe('codex session handoff bundle', () => {
   it('transfers the paginated history base chain, including archived ancestors', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-lineage-'));
     const targetHome = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-lineage-target-'));
+    const rootThreadId = '01900000-1111-7222-8333-000000000001';
+    const rootRolloutId = '01900000-1111-7222-8333-000000000002';
     const rollouts = [
-      { id: 'root', dir: 'archived_sessions', base: null },
-      { id: 'parent', dir: 'sessions', base: 'root' },
-      { id: 'child', dir: 'sessions', base: 'parent' },
+      { id: 'root', dir: 'archived_sessions', base: null, suffix: `${rootThreadId}_${rootRolloutId}` },
+      { id: 'parent', dir: 'sessions', base: 'root', suffix: 'parent' },
+      { id: 'child', dir: 'sessions', base: 'parent', suffix: 'child' },
     ];
     const prefixes = new Map<string, Buffer>();
     for (const rollout of rollouts) {
@@ -23,12 +25,16 @@ describe('codex session handoff bundle', () => {
       // Codex 0.159.2 HistoryPosition references a rollout, independently of forked_from_id.
       const prefix = Buffer.from(JSON.stringify({
         type: 'session_meta', payload: {
-          id: rollout.id, history_mode: 'paginated', forked_from_id: 'unneeded-legacy-fork',
-          history_base: rollout.base ? { thread_id: rollout.base, end_ordinal_exclusive: 1, end_byte_offset: prefixes.get(rollout.base)!.length } : null,
+          id: rollout.id === 'root' ? rootThreadId : rollout.id,
+          history_mode: 'paginated', forked_from_id: 'unneeded-legacy-fork',
+          history_base: rollout.base ? {
+            thread_id: rollout.base === 'root' ? rootRolloutId : rollout.base,
+            end_ordinal_exclusive: 1, end_byte_offset: prefixes.get(rollout.base)!.length,
+          } : null,
         },
       }) + '\n');
       prefixes.set(rollout.id, prefix);
-      await writeFile(join(dir, `rollout-2026-03-08T10-00-00-${rollout.id}.jsonl`), Buffer.concat([
+      await writeFile(join(dir, `rollout-2026-03-08T10-00-00-${rollout.suffix}.jsonl`), Buffer.concat([
         prefix, ...(rollout.id === 'child' ? [] : [Buffer.from('{"later":"outside the inherited prefix"}\n')]),
       ]));
     }
@@ -36,16 +42,16 @@ describe('codex session handoff bundle', () => {
       metadata: {}, remoteSessionId: 'child', env: { CODEX_HOME: codexHome }, activeServerDir: '/active-server',
     });
     expect(bundle.files.map((file) => file.relativePath).sort()).toEqual([
-      'archived_sessions/2026/03/08/rollout-2026-03-08T10-00-00-root.jsonl',
+      `archived_sessions/2026/03/08/rollout-2026-03-08T10-00-00-${rootThreadId}_${rootRolloutId}.jsonl`,
       'sessions/2026/03/08/rollout-2026-03-08T10-00-00-child.jsonl',
       'sessions/2026/03/08/rollout-2026-03-08T10-00-00-parent.jsonl',
     ]);
     await importCodexSessionBundle({ bundle, targetPath: '/target', env: { CODEX_HOME: targetHome } });
-    for (const file of bundle.files) {
-      const id = file.relativePath.match(/-([a-z]+)\.jsonl$/)![1];
-      expect(await readFile(join(targetHome, file.relativePath))).toEqual(prefixes.get(id));
+    for (const rollout of rollouts) {
+      const path = join(targetHome, rollout.dir, '2026', '03', '08', `rollout-2026-03-08T10-00-00-${rollout.suffix}.jsonl`);
+      expect(await readFile(path)).toEqual(prefixes.get(rollout.id));
     }
-    const rootPath = join(targetHome, bundle.files.find((file) => file.relativePath.includes('-root.jsonl'))!.relativePath);
+    const rootPath = join(targetHome, bundle.files.find(file => file.relativePath.endsWith(`_${rootRolloutId}.jsonl`))!.relativePath);
     const longerRoot = Buffer.concat([prefixes.get('root')!, Buffer.from('{"later":"destination history"}\n')]);
     await writeFile(rootPath, longerRoot);
     await importCodexSessionBundle({ bundle, targetPath: '/target', env: { CODEX_HOME: targetHome } });
@@ -448,7 +454,6 @@ describe('codex session handoff bundle', () => {
       resume: 'thread_1',
       environmentVariables: {
         CODEX_HOME: codexHome,
-        CODEX_SQLITE_HOME: codexHome,
       },
       transcriptStorage: 'direct',
       approvedNewDirectoryCreation: true,
@@ -650,7 +655,6 @@ describe('codex session handoff bundle', () => {
       resume: 'thread_2',
       environmentVariables: {
         CODEX_HOME: codexHome,
-        CODEX_SQLITE_HOME: codexHome,
       },
       transcriptStorage: 'persisted',
       approvedNewDirectoryCreation: true,

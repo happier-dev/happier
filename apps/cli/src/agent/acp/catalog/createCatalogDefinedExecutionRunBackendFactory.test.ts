@@ -63,4 +63,19 @@ describe('createCatalogDefinedExecutionRunBackendFactory', () => {
     await Promise.all([backend.startSession(), backend.loadSession?.('agy-session-existing')]);
     expect(createCatalogAcpBackend).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps slash commands in run prompts inert for an agent that runs them anywhere in a prompt', async () => {
+    const resolved = fakeBackend();
+    createCatalogAcpBackend.mockResolvedValue({ backend: resolved });
+    const backend = createCatalogDefinedExecutionRunBackendFactory('agy')({
+      cwd: '/workspace',
+      backendId: 'agy',
+      permissionMode: 'read_only',
+      permissionHandler: { handleToolCall: vi.fn() },
+    });
+
+    const { sessionId } = await backend.startSession();
+    await backend.sendPrompt(sessionId, 'Review the diff; do not run /goal here. Paths like /tmp/x stay.');
+    expect(resolved.sendPrompt).toHaveBeenCalledWith(sessionId, 'Review the diff; do not run /\u2060goal here. Paths like /tmp/x stay.');
+  });
 });

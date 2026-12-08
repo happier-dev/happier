@@ -193,7 +193,7 @@ describe('Claude provider task lifecycle', () => {
                 session_id: 's1',
                 task_id: `bg-${taskType}`,
                 task_type: taskType,
-            })).toEqual({ type: 'started', sessionId: 's1', taskId: `bg-${taskType}` });
+            })).toEqual({ type: 'started', sessionId: 's1', taskId: `bg-${taskType}`, headless: true });
         }
         // Untyped input never reaches classification (PLAN 4.9.1 step 1): no `task_type` means no
         // provider evidence of detached work, so liveness stays with the authenticated hook.
@@ -231,7 +231,7 @@ describe('Claude provider task lifecycle', () => {
             session_id: 's1',
             task_id: 'bash-1',
             task_type: 'local_bash',
-        })).toEqual({ type: 'started', sessionId: 's1', taskId: 'bash-1' });
+        })).toEqual({ type: 'started', sessionId: 's1', taskId: 'bash-1', headless: true });
     });
 });
 

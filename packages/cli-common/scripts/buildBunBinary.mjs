@@ -29,7 +29,7 @@ if (!entrypointArg || !outfileArg || !target) {
 const entrypoint = resolve(entrypointArg);
 const outfile = resolve(outfileArg);
 
-const result = await Bun.build({
+const buildConfig = {
   entrypoints: [entrypoint],
   external,
   compile: {
@@ -113,9 +113,17 @@ const result = await Bun.build({
       });
     },
   }],
-});
+};
 
-if (!result.success) {
-  for (const log of result.logs) console.error(log);
-  process.exit(1);
+export async function buildBunBinary({ assets = [] } = {}) {
+  const result = await Bun.build({
+    ...buildConfig,
+    compile: { ...buildConfig.compile, assets },
+  });
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    process.exit(1);
+  }
 }
+
+if (import.meta.main) await buildBunBinary();

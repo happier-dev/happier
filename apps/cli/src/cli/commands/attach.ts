@@ -27,7 +27,7 @@ import { isTmuxAvailable } from '@/integrations/tmux';
 import { runTmuxAttach } from '@/terminal/attachment/tmuxAttach';
 import { runZellijAttach } from '@/terminal/attachment/zellijAttach';
 import { runHerdrAttach } from '@/terminal/attachment/herdrAttach';
-import { runTerminalHostAttach } from '@/terminal/attachment/runTerminalHostAttach';
+import { runTerminalHostAttach, type TerminalHostAttachRunners } from '@/terminal/attachment/runTerminalHostAttach';
 import { focusWindowsTerminalWindow } from '@/terminal/attachment/windowsTerminalAttach';
 import { focusWindowsConsoleWindow } from '@/terminal/attachment/windowsConsoleAttach';
 import { canUseInkSelector, runSessionActionSelector } from '@/ui/ink/runSessionActionSelector';
@@ -230,8 +230,11 @@ export async function handleAttachCommand(
   const runTmuxAttachFn = deps.runTmuxAttachFn ?? (async (params) => await runTmuxAttach(params, {
     isTmuxAvailableFn: deps.isTmuxAvailableFn,
   }));
-  const runZellijAttachFn = deps.runZellijAttachFn ?? runZellijAttach;
-  const runHerdrAttachFn = deps.runHerdrAttachFn ?? runHerdrAttach;
+  const hostAttachRunners: TerminalHostAttachRunners = {
+    runTmuxAttachFn,
+    runZellijAttachFn: deps.runZellijAttachFn ?? runZellijAttach,
+    runHerdrAttachFn: deps.runHerdrAttachFn ?? runHerdrAttach,
+  };
   const runWindowsTerminalAttachFn = deps.runWindowsTerminalAttachFn ?? defaultRunWindowsTerminalAttach;
   const runWindowsConsoleAttachFn = deps.runWindowsConsoleAttachFn ?? defaultRunWindowsConsoleAttach;
   const runProviderAttachFn = deps.runProviderAttachFn ?? (async ({ agentId, sessionId, metadata, prepareProviderCliAttach, terminalClient }) => {
@@ -430,7 +433,7 @@ export async function handleAttachCommand(
     if (eligibility.attachStrategy === 'managed_provider_attach') {
       const terminal = await restoreManagedTerminal();
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal, refreshRemoteControl: true },
-        { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn });
+        hostAttachRunners);
       if (exitCode === null) throw new Error('The restored managed terminal is not attachable.');
       if (exitCode !== 0) process.exit(exitCode);
       return;
@@ -452,7 +455,7 @@ export async function handleAttachCommand(
       sessionId: resolvedSessionId,
       terminal,
       refreshRemoteControl: shouldRefreshRemoteControlOnAttach(eligibility.metadata),
-    }, { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn });
+    }, hostAttachRunners);
     let exitCode = hostExitCode ?? 0;
     if (hostExitCode === null) {
       switch (eligibility.plan.type) {
@@ -482,9 +485,7 @@ export async function handleAttachCommand(
     process.exit(1);
   }
 
-  const hostExitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal }, {
-    runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn,
-  });
+  const hostExitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal }, hostAttachRunners);
   let exitCode = hostExitCode ?? 0;
   if (hostExitCode === null) {
     if (terminal.mode === 'windows_terminal') {

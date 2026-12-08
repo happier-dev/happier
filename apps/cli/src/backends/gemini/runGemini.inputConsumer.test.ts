@@ -138,7 +138,7 @@ const {
     providerInputOutcomeObserverMock: vi.fn(),
     recordSessionTurnCompletedMock: vi.fn(async () => undefined),
     resolveGeminiQueuedPromptWithReplaySeedMock: vi.fn<
-      (opts: { text: string; didBootstrap: boolean }) => Promise<{
+      (opts: Parameters<typeof import('./runtime/resolveGeminiQueuedPromptWithReplaySeed').resolveGeminiQueuedPromptWithReplaySeed>[0]) => Promise<{
         text: string;
         didBootstrap: boolean;
         seedApplied?: boolean;
@@ -231,6 +231,7 @@ vi.mock('@/ui/logger', () => ({
     infoFile: vi.fn(),
     debugLargeJson: vi.fn(),
     warn: vi.fn(),
+    warnFile: vi.fn(),
     infoDeveloper: vi.fn(),
     getLogPath: vi.fn(() => '/tmp/happier-gemini-test.log'),
   },
@@ -479,6 +480,41 @@ describe('runGemini input consumer migration', () => {
           : { status: 'dispatched' as const, value: await dispatch() }),
       closeProviderInputAdmissionAndWaitForDispatches: vi.fn(async () => undefined),
     });
+  });
+
+  it('keeps restored history outside an agent message after a mode change', async () => {
+    const actual = await vi.importActual<typeof import('./runtime/resolveGeminiQueuedPromptWithReplaySeed')>(
+      './runtime/resolveGeminiQueuedPromptWithReplaySeed',
+    );
+    resolveGeminiQueuedPromptWithReplaySeedMock
+      .mockImplementationOnce(actual.resolveGeminiQueuedPromptWithReplaySeed)
+      .mockImplementationOnce(actual.resolveGeminiQueuedPromptWithReplaySeed);
+    const session = getFakeSession();
+    const receive = async (text: string, meta: Record<string, unknown>) => {
+      const handler = session.onUserMessage.mock.calls[0]?.[0];
+      if (!handler) throw new Error('Expected the session input handler');
+      await handler({ content: { text }, meta, localId: `local-${text}` });
+      return createSessionProviderInputConsumerMock.mock.calls[0]![0].messageQueue.waitForMessagesAndGetAsString();
+    };
+    waitForNextInputMock.mockReset();
+    waitForNextInputMock
+      .mockImplementationOnce(() => receive('previous human request', { model: 'gemini-2.5-pro' }))
+      .mockImplementationOnce(() => receive('review this change', {
+        model: 'gemini-2.5-flash',
+        happierProvenanceV1: { v: 1, kind: 'happierSession', sourceSessionId: 'history-test-sender', via: 'mcp' },
+      }))
+      .mockResolvedValueOnce(null);
+    const { runGemini } = await import('./runGemini');
+    await runGemini({ credentials });
+    const prompt = sendGeminiPromptWithRetryMock.mock.calls[1]?.[0].prompt;
+    expect(prompt).toBeDefined();
+    const frame = prompt!.match(/<happier_session_message v="1">\n([\s\S]*?)\n<\/happier_session_message>/)?.[1];
+    expect(frame).toBeDefined();
+    const body = frame!.split('\n').find(line => line.startsWith('message='));
+    expect(JSON.parse(body!.slice('message='.length))).toBe('review this change');
+    expect(frame).toContain('source_session_id="history-test-sender"');
+    expect(frame).not.toContain('previous human request');
+    expect(prompt!.indexOf('previous human request')).toBeLessThan(prompt!.indexOf('<happier_session_message'));
   });
 
   it('suppresses failed-turn raw fallback when the daemon handled a superseded source tuple', async () => {
@@ -1040,6 +1076,48 @@ describe('runGemini input consumer migration', () => {
         expect.any(String), expect.objectContaining({ kind: 'thinking', state: 'interrupted', textLength: 28 }),
       );
     }
+  });
+
+  it.each(['online', 'reconnected'] as const)('stops an admission and a later Gemini turn after %s startup', async (connection) => {
+    const initialSession = createFakeSession();
+    const session = connection === 'online' ? initialSession : createFakeSession();
+    setFakeSession(initialSession);
+    const stop = async (): Promise<unknown> => {
+      const handler = session.rpcHandlerManager.registerHandler.mock.calls.find(([name]) => name === 'abort')?.[1];
+      if (!handler) throw new Error('Expected Gemini Stop RPC');
+      return handler();
+    };
+    const { initializeBackendRunSession } = await import('@/agent/runtime/initializeBackendRunSession');
+    vi.mocked(initializeBackendRunSession).mockImplementationOnce(async ({ onSessionSwap }) => ({
+      session: initialSession as unknown as import('@/api/session/sessionClient').ApiSessionClient,
+      reconnectionHandle: null,
+      reportedSessionId: connection === 'online' ? session.sessionId : null,
+      attachedToExistingSession: false,
+      hasPendingFirstInput: true,
+      commitPendingFirstInputAfterRuntimeReady: async (signal, options) => {
+        if (connection === 'reconnected') {
+          await onSessionSwap?.(session as unknown as import('@/api/session/sessionClient').ApiSessionClient);
+        }
+        expect(await stop()).toBe(true);
+        expect(options?.stopSignal.aborted).toBe(true);
+        expect(signal?.aborted).toBe(false);
+      },
+    }));
+    waitForNextInputMock.mockReset().mockResolvedValueOnce({
+      message: 'Later prompt',
+      mode: { permissionMode: 'safe-yolo', model: 'gemini-2.5-pro', originalUserMessage: 'Later prompt',
+        appendSystemPrompt: null, localId: 'later-input', replaySeedAllowed: true },
+      isolate: false,
+      hash: 'later-mode',
+    }).mockResolvedValueOnce(null);
+    sendGeminiPromptWithRetryMock.mockImplementationOnce(async () => {
+      expect(await stop()).toBe(true);
+      return { kind: 'aborted', stopReason: 'cancelled' };
+    });
+    const { runGemini } = await import('./runGemini');
+    await runGemini({ credentials });
+    expect(fakeBackend.cancel).toHaveBeenCalledWith('gemini-acp-session-1');
+    expect(await stop()).toBe(false);
   });
 
   it('ignores stale abort requests after a cancelled Gemini turn so later pending input can run', async () => {

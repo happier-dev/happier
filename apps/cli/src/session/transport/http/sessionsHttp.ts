@@ -35,6 +35,9 @@ export type RawSessionListRow = V2SessionListResponse['sessions'][number];
 export async function fetchSessionTurnsProjection(params: Readonly<{
   token: string;
   sessionId: string;
+  /** Caps the request below the session-control default, e.g. to a caller's remaining wait budget. */
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }>): Promise<SessionTurnsProjectionV1 | null> {
   const path = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
   const response = await axios.get(withConnectedServiceReaderSupport(`${resolveServerHttpBaseUrl()}${path}`), {
@@ -42,8 +45,11 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
       Authorization: `Bearer ${params.token}`,
       'Content-Type': 'application/json',
     },
-    timeout: configuration.sessionControlHttpTimeoutMs,
+    timeout: params.timeoutMs === undefined
+      ? configuration.sessionControlHttpTimeoutMs
+      : Math.max(1, Math.min(configuration.sessionControlHttpTimeoutMs, Math.trunc(params.timeoutMs))),
     validateStatus: () => true,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
   if (response.status === 404) return null;
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status);
@@ -51,7 +57,10 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
     throwUnexpectedHttpStatusError(response.status, `Unexpected status from ${path}: ${response.status}`);
   }
   const parsed = SessionTurnsProjectionV1Schema.safeParse(response.data);
-  return parsed.success && parsed.data.sessionId === params.sessionId ? parsed.data : null;
+  if (!parsed.success || parsed.data.sessionId !== params.sessionId) {
+    throw new Error('Unexpected session turns response shape');
+  }
+  return parsed.data;
 }
 
 function parseOrThrow<T>(schema: { safeParse: (value: unknown) => { success: boolean; data?: T } }, payload: unknown, message: string): T {
@@ -133,6 +142,12 @@ async function getSessionByIdResponse(params: Readonly<{
   }
 }
 
+function parseSessionByIdResponse(payload: unknown, expectedSessionId: string): RawSessionRecord {
+  const session = parseOrThrow<V2SessionByIdResponse>(V2SessionByIdResponseSchema, payload, 'Unexpected /v2/sessions response shape').session;
+  if (session.id !== expectedSessionId) throw new Error('Unexpected /v2/sessions response shape');
+  return session;
+}
+
 export async function fetchSessionById(params: Readonly<{ token: string; sessionId: string; reason?: SessionSnapshotRefreshReasonInput; signal?: AbortSignal }>): Promise<RawSessionRecord | null> {
   const response = await getSessionByIdResponse(params);
   enforceSessionCompatibilityResponse(response);
@@ -145,7 +160,7 @@ export async function fetchSessionById(params: Readonly<{ token: string; session
     throwUnexpectedHttpStatusError(response.status, `Unexpected status from /v2/sessions/${params.sessionId}: ${response.status}`);
   }
 
-  return parseOrThrow<V2SessionByIdResponse>(V2SessionByIdResponseSchema, response.data, 'Unexpected /v2/sessions response shape').session;
+  return parseSessionByIdResponse(response.data, params.sessionId);
 }
 
 function looksLikeMissingV2SessionRoute404(data: unknown, sessionId: string): boolean {
@@ -189,7 +204,7 @@ export async function fetchSessionByIdCompat(params: Readonly<{ token: string; s
     throwUnexpectedHttpStatusError(response.status, `Unexpected status from /v2/sessions/${params.sessionId}: ${response.status}`);
   }
 
-  return parseOrThrow<V2SessionByIdResponse>(V2SessionByIdResponseSchema, response.data, 'Unexpected /v2/sessions response shape').session;
+  return parseSessionByIdResponse(response.data, params.sessionId);
 }
 
 export async function patchSessionMetadata(params: Readonly<{
@@ -387,6 +402,8 @@ export async function getOrCreateSessionByTag(params: Readonly<{
   tag: string;
   metadata: Record<string, unknown>;
   agentState: Record<string, unknown> | null;
+  sourceCreatedAtMs?: number;
+  sourceUpdatedAtMs?: number;
 }>): Promise<{ session: RawSessionRecord; created: boolean }> {
   const serverUrl = resolveServerHttpBaseUrl();
 
@@ -418,6 +435,8 @@ export async function getOrCreateSessionByTag(params: Readonly<{
     metadata: metadataPayload,
     agentState: agentStatePayload,
     dataEncryptionKey: dataEncryptionKeyPayload,
+    ...(params.sourceCreatedAtMs !== undefined ? { sourceCreatedAtMs: params.sourceCreatedAtMs } : {}),
+    ...(params.sourceUpdatedAtMs !== undefined ? { sourceUpdatedAtMs: params.sourceUpdatedAtMs } : {}),
     ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
   }, {
     headers: {

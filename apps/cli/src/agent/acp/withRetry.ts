@@ -87,8 +87,8 @@ export async function withRetry<T>(
       if (!error || typeof error !== 'object') return true;
       if ('retryable' in error && error.retryable === false) return false;
       if ('canTryAgain' in error && error.canTryAgain === false) return false;
-      // JSON-RPC parse/invalid-request/method/params rejections cannot change on resend.
-      return !('code' in error && [-32700, -32600, -32601, -32602].includes(Number(error.code)));
+      // JSON-RPC parse/invalid-request/method/params rejections and ACP resource-not-found cannot change on resend.
+      return !('code' in error && [-32700, -32600, -32601, -32602, -32002].includes(Number(error.code)));
     },
     onError: (e: unknown, failuresCount: number) => {
       const error =

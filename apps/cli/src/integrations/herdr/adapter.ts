@@ -65,7 +65,7 @@ function failedInjection(
 }
 
 export function createHerdrTerminalHostAdapter(params: Readonly<{
-  binary: string;
+  binary: string | null;
   actionTimeoutMs: number;
   startupTimeoutMs: number;
   sessionName?: string;
@@ -183,7 +183,8 @@ export function createHerdrTerminalHostAdapter(params: Readonly<{
           try {
             await launch.discard();
           } catch (cleanupError) {
-            failure = new HerdrPaneCreationError([...error.errors, cleanupError], error.launchDisposition, true);
+            const cleanupCauses = cleanupError instanceof AggregateError ? cleanupError.errors : [cleanupError];
+            failure = new HerdrPaneCreationError([...error.errors, ...cleanupCauses], error.launchDisposition, true);
           }
         }
         // Do not serialize the error's causes: OS/API errors can contain launch inputs.
@@ -229,6 +230,7 @@ export function createHerdrTerminalHostAdapter(params: Readonly<{
           paneAlive: true,
           panePid: process.shellPid ?? undefined,
           paneCurrentCommand: process.foregroundProcesses.map((item) => item.argv.join(' ')).join(' | '),
+          paneForegroundProcesses: process.foregroundProcesses,
           observedAt,
         };
       } catch (error) {

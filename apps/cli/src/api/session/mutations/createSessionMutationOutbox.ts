@@ -137,6 +137,7 @@ export type CreateSessionMutationOutboxParams = Readonly<{
     sessionId: string;
     getSocket: () => SessionMutationSocket;
     requestReconnect: (reason: string) => void;
+    onSessionTurnDelivered?: (mutation: SessionTurnMutationV1) => void;
     deliverAgentStateRequestSettlement?: (mutation: AgentStateRequestSettlementMutationV1) => Promise<SessionMutationDeliveryOutcome>;
 }>;
 
@@ -148,6 +149,7 @@ export type CreateSessionMutationJournalParams = Readonly<{
     token: string;
     getSocket: () => SessionMutationSocket;
     requestReconnect: (reason: string) => void;
+    onSessionTurnDelivered?: (mutation: SessionTurnMutationV1) => void;
     deliverAgentStateRequestSettlement?: (mutation: AgentStateRequestSettlementMutationV1) => Promise<SessionMutationDeliveryOutcome>;
     deliverRuntimeActivitySnapshot?: (
         mutation: RuntimeActivitySnapshotMutationV1,
@@ -261,6 +263,20 @@ export function createSessionMutationJournal(params: CreateSessionMutationJourna
                 return await selected.deliverRuntimeActivitySnapshot(mutation);
             },
             getSocket: () => selectActiveOutboxHandle(handles).getSocket(),
+            onSessionTurnDelivered: (mutation) => {
+                for (const handle of handles.values()) {
+                    try {
+                        handle.onSessionTurnDelivered?.(mutation);
+                    } catch (error) {
+                        logger.infoFile('[API] Session turn delivery observer failed after publication', {
+                            sessionId: params.sessionId,
+                            turnId: mutation.turnId,
+                            mutationId: mutation.mutationId,
+                            error: serializeAxiosErrorForLog(error),
+                        });
+                    }
+                }
+            },
             requestReconnect: (reason) => {
                 for (const handle of handles.values()) {
                     try {
@@ -690,7 +706,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             await recoverDeadLetteredAuthoritativeMutations();
         })
         .catch((error) => {
-            logger.debug('[API] Failed to load durable session mutation outbox', {
+            logger.infoFile('[API] Failed to load durable session mutation outbox', {
                 sessionId: params.sessionId,
                 error: serializeAxiosErrorForLog(error),
             });
@@ -730,10 +746,38 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
         retryTimer = null;
     }
 
+    // When the next flush can act on a queued mutation, or null when none is deliverable.
+    // Follows flush(): parked turns and unsupported Activity snapshots wait for the server
+    // contract, and every non-Activity mutation waits behind the first one still queued, so
+    // only that head's retry time counts, not the never-attempted mutations behind it.
+    function resolveNextActionableAttemptAt(now: number): number | null {
+        let nextAttemptAt: number | null = null;
+        let orderedHeadSeen = false;
+        for (const mutation of mutations) {
+            if (isSessionTurnMutationParkedForReleasedServer(mutation, sessionSyncPendingInputServerContract)) {
+                continue;
+            }
+            if (mutation.kind === 'runtime_activity_snapshot') {
+                if (
+                    !runtimeActivitySnapshotInitialized
+                    || !supportsRuntimeActivityV2(sessionSyncPendingInputServerContract)
+                ) {
+                    continue;
+                }
+            } else {
+                if (orderedHeadSeen) continue;
+                orderedHeadSeen = true;
+            }
+            const attemptAt = mutation.nextAttemptAt || now;
+            nextAttemptAt = nextAttemptAt === null ? attemptAt : Math.min(nextAttemptAt, attemptAt);
+        }
+        return nextAttemptAt;
+    }
+
     function scheduleRetry(minimumDelayMs = 0): void {
         if (closed || retryTimer || mutations.length === 0) return;
         const now = Date.now();
-        const nextAttemptAt = Math.min(...mutations.map((mutation) => mutation.nextAttemptAt || now));
+        const nextAttemptAt = resolveNextActionableAttemptAt(now) ?? now;
         const delayMs = Math.max(minimumDelayMs, 0, nextAttemptAt - now);
         retryTimer = setTimeout(() => {
             retryTimer = null;
@@ -841,7 +885,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                 advanceInFlightBatch(nextIndex);
             };
             for (let index = 0; index < batch.length; index += 1) {
-                const mutation = batch[index];
+                let mutation = batch[index];
                 if (isSessionTurnMutationParkedForReleasedServer(
                     mutation,
                     sessionSyncPendingInputServerContract,
@@ -902,6 +946,8 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                     didChange = true;
                     continue;
                 }
+                mutation = parsedMutation.mutation;
+                batch[index] = mutation;
                 if (
                     reason !== 'flush'
                     && mutation.kind === 'transcript_message_append'
@@ -924,6 +970,9 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                 try {
                     const outcome = await withSessionMutationDeliverySlot(() => deliver(mutation));
                     if (outcome.status === 'delivered' || outcome.status === 'ignored_lossy') {
+                        if (mutation.kind === 'session_turn' && outcome.status === 'delivered') {
+                            params.onSessionTurnDelivered?.(mutation.payload);
+                        }
                         const exactSettlement = mutation.kind === 'runtime_activity_snapshot'
                             && outcome.status === 'delivered'
                             && outcome.runtimeActivityEvidence
@@ -1082,20 +1131,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             ) {
                 publishRuntimeActivityTail({ custody: null, settlement: null });
             }
-            const hasDeliverableMutation = mutations.some((mutation) => (
-                !isSessionTurnMutationParkedForReleasedServer(
-                    mutation,
-                    sessionSyncPendingInputServerContract,
-                )
-                && (
-                    mutation.kind !== 'runtime_activity_snapshot'
-                    || (
-                        runtimeActivitySnapshotInitialized
-                        && supportsRuntimeActivityV2(sessionSyncPendingInputServerContract)
-                    )
-                )
-            ));
-            if (!closed && hasDeliverableMutation) {
+            if (!closed && resolveNextActionableAttemptAt(Date.now()) !== null) {
                 if (shouldRequestReconnect) {
                     params.requestReconnect(reason);
                 }

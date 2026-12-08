@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { DaemonMcpServersDetectWarningV1, DetectedMcpServerV1 } from '@happier-dev/protocol';
+import { resolveDetectedMcpServerEnabledInDirectoryV1, type DaemonMcpServersDetectWarningV1, type DetectedMcpServerV1 } from '@happier-dev/protocol';
 
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
@@ -13,7 +13,8 @@ import { TextInput } from '@/components/ui/text/Text';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 
-import { describeMachine, formatDetectedWarning, resolveDetectedServerStatusLabel, resolveTransportIconName } from './mcpServerUi';
+import { McpServerRowSummary } from './McpServerRowSummary';
+import { describeMachine, formatDetectedWarning, resolveDetectedServerStatusLabel, resolvePreviewScopeLabel, resolveTransportIconName } from './mcpServerUi';
 import { resolveMachineServerId } from './resolveMachineServerId';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -125,19 +126,25 @@ export const McpDetectedServersTab = React.memo(function McpDetectedServersTab(p
 
             <ItemGroup title={t('settings.mcpServersSegmentDetected')}>
                 {props.detected && props.detected.length > 0 ? (
-                    props.detected.map((server, index) => (
-                        <Item
-                            key={`${server.provider}:${server.name}:${index}`}
-                            testID={`mcp.detected.card.${index}`}
-                            title={server.name}
-                            subtitle={server.transport === 'stdio'
-                                ? [server.stdio?.command ?? '', ...(server.stdio?.args ?? [])].filter(Boolean).join(' ')
-                                : (server.remote?.url ?? '')}
-                            icon={<Icon name={resolveTransportIconName(server.transport)} size={29} color={theme.colors.accent.blue} />}
-                            detail={resolveDetectedServerStatusLabel(server.provider, server.enabled)}
-                            onPress={() => props.onImport(server)}
-                        />
-                    ))
+                    props.detected.map((server, index) => {
+                        const isProject = server.source.kind === 'project';
+                        const scopeLabel = resolvePreviewScopeLabel(isProject ? 'providerProject' : 'providerUser');
+                        const sourcePath = isProject ? server.source.workspaceRoot ?? server.source.path : server.source.path;
+                        const transportSummary = server.transport === 'stdio'
+                            ? [server.stdio?.command ?? '', ...(server.stdio?.args ?? [])].filter(Boolean).join(' ')
+                            : (server.remote?.url ?? '');
+                        return (
+                            <Item
+                                key={`${server.provider}:${server.name}:${index}`}
+                                testID={`mcp.detected.card.${index}`}
+                                title={server.name}
+                                subtitle={<McpServerRowSummary primary={`${scopeLabel} · ${sourcePath}`} secondary={transportSummary} />}
+                                icon={<Icon name={resolveTransportIconName(server.transport)} size={29} color={theme.colors.accent.blue} />}
+                                detail={resolveDetectedServerStatusLabel(server.provider, resolveDetectedMcpServerEnabledInDirectoryV1(server))}
+                                onPress={() => props.onImport(server)}
+                            />
+                        );
+                    })
                 ) : (
                     <Item
                         testID="settings.mcpServers.detect.empty"

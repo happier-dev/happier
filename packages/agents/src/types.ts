@@ -149,6 +149,12 @@ export type AgentLocalControlConfig = Readonly<{
 export type AgentRuntimeInputConfig = Readonly<{
     inFlightSteerSupported: boolean;
     terminalPromptInjectionSupported: boolean;
+    /**
+     * Where the reply to a steered message starts. `steer` (default): output after the steer belongs
+     * to the steer's reply. `usage_report`: the agent first finishes the reply it was streaming and
+     * ends it with a usage report; only later output answers the steer.
+     */
+    inFlightSteerReplyBoundary?: 'steer' | 'usage_report';
 }>;
 
 export type AgentToolsConfig = Readonly<{
@@ -195,6 +201,12 @@ export type AgentCore = Readonly<{
      */
     cloudConnect?: Readonly<{ vendorKey: CloudVendorKey; status: CloudConnectTargetStatus }> | null;
     /**
+     * Built-in slash commands (names without the slash) the agent runs when found anywhere in a prompt,
+     * not only when they open it. Replayed history keeps these quoted commands inert; paths and other
+     * `/word` text keep their exact bytes. Absent: only a command that opens the prompt runs.
+     */
+    promptSlashCommandsRunAnywhere?: ReadonlyArray<string>;
+    /**
      * Optional Happier Connected Services compatibility for this agent.
      *
      * This is used by UI + daemon to offer "connect once, reuse everywhere" auth routing.
@@ -202,9 +214,44 @@ export type AgentCore = Readonly<{
     connectedServices?: Readonly<{
       supportedServiceIds: ReadonlyArray<ConnectedServiceId>;
       quotaResetServiceIds?: ReadonlyArray<ConnectedServiceId>;
+      /**
+       * The agent's own sign-in slash commands (e.g. `/logout`). Typed in a Happier session they would
+       * change the agent's credentials underneath Happier's account state, so Happier answers them with
+       * a notice instead of forwarding them; sign-in is managed through Happier's connected services.
+       */
+      accountSlashCommands?: ReadonlyArray<string>;
+      /**
+       * Connected services whose quota/usage Happier reads itself (polling and probes), declared by
+       * the agent that owns the reader. Each gets one "Read account usage" switch. `defaultEnabled`
+       * is its value when unset; a default-off service keeps provider-account features (quota
+       * reads, onboarding, verification lookups, automatic switching) to pool members until the
+       * switch is on, and `confirmBeforeEnabling` asks in a dialog before either. Resolved by
+       * `packages/agents/src/connectedServices/poolConsent.ts`.
+       */
+      accountUsageReads?: ReadonlyArray<Readonly<{
+        serviceId: ConnectedServiceId;
+        defaultEnabled: boolean;
+        confirmBeforeEnabling: boolean;
+        learnMoreUrl?: string;
+        /**
+         * Model families whose models share the service's usage windows (quota meters carry the
+         * family ids in `modelFamilies`). A model id belongs to the first family with a matching
+         * prefix; a model matching none keeps every family's windows. Resolved by
+         * `packages/agents/src/connectedServices/quotaModelFamilies.ts`.
+         */
+        modelFamilies?: ReadonlyArray<Readonly<{ id: string; modelIdPrefixes: ReadonlyArray<string> }>>;
+      }>>;
       providerStateSharing?: ConnectedServicesProviderStateSharingCapability;
       sessionAuthSwitch?: Readonly<{
         continuityMode: 'hot_apply' | 'restart_same_home' | 'restart_shared_state_required';
+        /**
+         * When an automatic account switch (a pool's preventive soft-threshold switch) reaches a
+         * running session: `mid_turn` applies it to the next request of the current turn;
+         * `turn_end` (default when absent) waits until the current turn ends. The CLI's
+         * `runtimeAuthApply` lifecycle fact decides this at runtime; the backend catalog test keeps
+         * this declaration equal to it.
+         */
+        accountSwitchTiming?: 'mid_turn' | 'turn_end';
         supportedTransitions?: ReadonlyArray<AgentSessionAuthSwitchTransition>;
         providerStateSharingRequired?: Readonly<{
           serviceIds?: ReadonlyArray<ConnectedServiceId>;

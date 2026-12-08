@@ -76,10 +76,17 @@ export function classifyProviderLimitEvidence(value: unknown): ProviderLimitCate
 
   if (/\b(account|user)\s+(disabled|banned|suspended|deactivated)\b/u.test(text)) return 'disabled';
   if (/\b(usage_limit_reached|usage_limit_exceeded|usagelimitreached|usagelimitexceeded|freeusagelimiterror)\b/u.test(code)) return 'usage_limit';
+  // Documented provider billing-quota codes, top-level or nested under `error`: OpenAI
+  // insufficient_quota / credit_balance_exhausted / organization_usage_limit_exceeded (codex
+  // `codex-api/src/api_bridge.rs` QuotaExceeded) and organization/project spend limits (OpenAI API
+  // error guide); Kimi exceeded_current_quota_error (platform.kimi.ai/docs/api/errors). They arrive
+  // as 429s but are exhausted allowances, not throttles.
+  if (/\b(insufficient_quota|credit_balance_exhausted|organization_usage_limit_exceeded|organization_spend_limit_exceeded|project_spend_limit_exceeded|exceeded_current_quota_error)\b/u.test(evidenceText)) return 'usage_limit';
+  // Kimi engine_overloaded_error: provider capacity (same Kimi error reference).
+  if (/\bengine_overloaded_error\b/u.test(evidenceText)) return 'capacity';
   if (/\b(go_usage_limit|gousagelimiterror|account_rate_limit|rate_limit|rate_limit_error|ratelimit|ratelimiterror|rate limit|too many requests)\b/u.test(evidenceText)) return 'rate_limit';
   if (/\b(resource_exhausted|usage limit|usage balance exhausted|limit reached|out of credits|credits exhausted)\b|\bquota(?:[_\s-]*(?:exceeded|exhausted|reached)|[_\s-]*limit[_\s-]*(?:exceeded|exhausted|reached))\b/u.test(evidenceText)) return 'usage_limit';
   if (status === 401 || /\b(unauthorized|unauthenticated|authentication|invalid api key|invalid token|login required|not logged in)\b/u.test(text)) return 'auth_invalid';
-  if (status === 403 && /\b(scope|permission|auth|token|credential)\b/u.test(text)) return 'auth_invalid';
   if (status === 402 || /\b(upgrade|plan|billing|payment required|subscription|permission denied|not entitled|entitlement)\b/u.test(text)) return 'plan_invalid';
   if (/\bcurrently\s+experiencing\s+high\s+demand\b/u.test(evidenceText)) return 'capacity';
   if (/\b(capacity|overloaded|server[_\s-]*(?:is[_\s-]*)?overloaded|model[_\s-]*(?:is[_\s-]*)?overloaded|capacity[_\s-]*(?:exceeded|unavailable)|unavailable)\b/u.test(evidenceText)) return 'capacity';

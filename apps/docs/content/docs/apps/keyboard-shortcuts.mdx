@@ -3,7 +3,7 @@ title: Keyboard shortcuts
 description: Every rebindable shortcut and the command palette, with the defaults for web and native.
 ---
 
-Happier has 34 keyboard commands. Every one can be rebound, and the defaults
+Happier has 35 keyboard commands. Every one can be rebound, and the defaults
 differ between the web client and the native apps where the platform already
 claims a key.
 
@@ -21,7 +21,7 @@ platform convention rather than for "the modifier key".
 The fastest way to reach anything without remembering a binding. It searches
 built-in commands, your custom prompts and Happier actions in one list.
 
-`Alt+K` (web) · `Mod+K` (everywhere else)
+`Mod+K` · `Alt+K` (web)
 
 ## Shortcuts
 
@@ -56,6 +56,7 @@ built-in commands, your custom prompts and Happier actions in one list.
 | Jump to the composer | `Mod+I` |
 | Send now | `Mod+Enter` |
 | Interrupt the turn and send | `Mod+Shift+Enter` |
+| New session: send and start another, or open it, whichever is not your default | `Mod+Shift+Enter` |
 | Queue without opening the composer | _Unbound by default_ |
 | Stop the current turn | `Mod+.` (web) · `Shift+Escape` (everywhere else) |
 | Cycle session mode | `Alt+Shift+M` |
@@ -80,13 +81,20 @@ built-in commands, your custom prompts and Happier actions in one list.
 
 | Action | Default |
 | --- | --- |
-| Open the command palette | `Alt+K` (web) · `Mod+K` (everywhere else) |
+| Open the command palette | `Mod+K` · `Alt+K` (web) |
 | Show this list in the app | `?` |
 | Open settings | _Unbound by default_ |
 
 Shortcuts respect focus. Most do nothing while you are typing in the composer,
 which is why sending has its own explicitly editable-safe binding rather than
-relying on you leaving the field first.
+relying on you leaving the field first. Switching sessions works while you type:
+the recently used session keys everywhere, and `Alt+ArrowDown` / `Alt+ArrowUp`
+on Windows and Linux. On macOS, Option+arrow keeps moving the caret by paragraph
+in text fields, so those two switch sessions only outside the composer.
+
+On web and desktop you don't need a shortcut to start writing: typing a
+character outside a text field moves into the composer. See
+[Type anywhere to write](/sessions/session-settings#type-anywhere-to-write).
 
 ## Changing them
 

@@ -19,12 +19,12 @@ describe('resolveInitialClaudeRemoteMetaState', () => {
     expect(pinClaudeUnifiedTerminalSelection({ ...initial, claudeUnifiedTerminalEnabled: true }, false).claudeUnifiedTerminalEnabled).toBe(false);
   });
 
-  it('honors the selected session terminal host for unified Claude', () => {
+  it.each(['herdr', 'herdr_core', 'agent_manager'] as const)('honors the selected %s session terminal host for unified Claude', (host) => {
     const resolved = resolveInitialClaudeRemoteMetaState({
       metaDefaults: { claudeUnifiedTerminalEnabled: true, claudeUnifiedTerminalHost: 'tmux' },
-      requestedTerminalHost: 'herdr',
+      requestedTerminalHost: host,
     });
-    expect(resolved.claudeUnifiedTerminalHost).toBe('herdr');
+    expect(resolved.claudeUnifiedTerminalHost).toBe(host);
   });
 
   it('defaults to Agent SDK enabled when account defaults omit the flag', () => {

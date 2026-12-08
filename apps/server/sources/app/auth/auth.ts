@@ -31,12 +31,13 @@ interface OAuthStateTokens {
 }
 
 type OAuthStatePayload = Readonly<{
-    flow: "connect" | "auth";
+    flow: "connect" | "auth" | "supporter";
     provider: string;
     sid?: string | null;
     userId?: string | null;
     publicKey?: string | null;
     proofHash?: string | null;
+    returnUrl?: string;
 }>;
 
 class AuthModule {
@@ -292,7 +293,7 @@ class AuthModule {
         }
 
         const flow = payload.flow;
-        if (flow !== "auth" && flow !== "connect") {
+        if (flow !== "auth" && flow !== "connect" && flow !== "supporter") {
             throw new Error(`Invalid OAuth flow: ${String(flow)}`);
         }
         const sid = payload.sid?.toString().trim() || null;
@@ -309,17 +310,19 @@ class AuthModule {
                 userId,
                 publicKey,
                 proofHash,
+                ...(flow === "supporter" && payload.returnUrl ? { returnUrl: payload.returnUrl } : {}),
             },
         });
     }
 
     async verifyOauthStateToken(token: string): Promise<{
-        flow: "connect" | "auth";
+        flow: "connect" | "auth" | "supporter";
         provider: string;
         sid: string | null;
         userId: string | null;
         publicKey: string | null;
         proofHash: string | null;
+        returnUrl?: string;
     } | null> {
         if (!this.tokens) {
             throw new Error("Auth module not initialized");
@@ -335,12 +338,13 @@ class AuthModule {
             if (verified.user !== "oauth-state") return null;
             const extras = verified.extras ?? {};
             const provider = typeof extras.provider === "string" ? extras.provider.trim().toLowerCase() : "";
-            const flow = extras.flow === "auth" ? "auth" : extras.flow === "connect" ? "connect" : null;
+            const flow = extras.flow === "auth" || extras.flow === "connect" || extras.flow === "supporter" ? extras.flow : null;
             if (!provider || !flow) return null;
 
             return {
                 flow,
                 provider,
+                ...(flow === "supporter" && typeof extras.returnUrl === "string" ? { returnUrl: extras.returnUrl } : {}),
                 sid: typeof extras.sid === "string" && extras.sid.trim() ? extras.sid.trim() : null,
                 userId: typeof extras.userId === "string" && extras.userId.trim() ? extras.userId.trim() : null,
                 publicKey:

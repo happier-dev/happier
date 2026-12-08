@@ -55,6 +55,9 @@ export function installStartServerCommonWiringMocks(): void {
   vi.mock('@/app/retention/runtime/startRetentionWorker', () => ({
     startRetentionWorker: vi.fn(() => null),
   }))
+  vi.mock('@/app/monitoring/instanceHeartbeat', () => ({
+    startInstanceHeartbeat: vi.fn(() => null),
+  }))
   vi.mock('@/app/features/catalog/serverFeatureGate', () => ({
     isServerFeatureEnabledForRequest: vi.fn(() => false),
   }))
@@ -139,6 +142,7 @@ export function createStartServerDbMocks(options: StartServerDbMockOptions = {})
       initDbSqlite: (...args: any[]) => initDbSqlite(...args),
       createDbSqliteMaintenanceClient: (...args: any[]) => createDbSqliteMaintenanceClient(...args),
       applySqliteRuntimePragmas: (...args: any[]) => applySqliteRuntimePragmas(...args),
+      disconnectDbReadinessProbe: async () => {},
       shutdownDbPglite: (...args: any[]) => shutdownDbPglite(...args),
       isPrismaErrorCode: (...args: [unknown, string]) => isPrismaErrorCode(...args),
     },

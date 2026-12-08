@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import type { SessionListViewItem } from './sessionListViewData';
 import { filterSessionListViewDataByStorageKind } from './filterSessionListViewDataByStorageKind';
+import { buildSessionListRenderableMetadata } from './sessionListRenderable';
+import { buildSessionListCacheEntryFromRenderable, buildSessionListRenderableFromCacheEntry } from '@/sync/domains/state/warmCacheAdapters';
+import { SessionListCacheEntryV1Schema } from '@/sync/domains/state/warmCachePersistence';
+import { readDirectSessionLink } from '../directSessions/readDirectSessionLink';
 
-function makeSession(id: string, direct: boolean): SessionListViewItem {
+function makeSession(id: string, direct: boolean): Extract<SessionListViewItem, { type: 'session' }> {
     return {
         type: 'session',
         serverId: 'server-a',
@@ -25,6 +29,32 @@ function makeSession(id: string, direct: boolean): SessionListViewItem {
 }
 
 describe('filterSessionListViewDataByStorageKind', () => {
+    it('shows a fresh Direct session in the Direct tab before a native transcript can be linked, including on warm start', () => {
+        const fresh = makeSession('starting-direct', false);
+        const metadata = { path: '/workspace', host: 'machine', flavor: 'claude', directTranscriptPendingV1: true as const };
+        expect(readDirectSessionLink(metadata)).toBeNull();
+        fresh.session.metadata = buildSessionListRenderableMetadata(metadata);
+        const cached = SessionListCacheEntryV1Schema.parse(buildSessionListCacheEntryFromRenderable(fresh.session));
+        const warm = { ...fresh, session: buildSessionListRenderableFromCacheEntry(cached) };
+        for (const row of [fresh, warm]) {
+            expect(filterSessionListViewDataByStorageKind([row], 'direct')).toContainEqual(row);
+            expect(filterSessionListViewDataByStorageKind([row], 'persisted')).toEqual([]);
+        }
+    });
+
+    it('moves a retained row to External even without a readable provider link, including on warm start', () => {
+        const row = makeSession('moved', false);
+        const moved = { ...row, session: { ...row.session, cloudCopyLeftAt: 100 } };
+        const cache = SessionListCacheEntryV1Schema.parse(buildSessionListCacheEntryFromRenderable(moved.session));
+        const warm = { ...row, session: buildSessionListRenderableFromCacheEntry(cache) };
+        for (const source of [moved, warm]) {
+            expect(readDirectSessionLink(source.session.metadata)).toBeNull();
+            expect(filterSessionListViewDataByStorageKind([source], 'direct')).toEqual([source]);
+            expect(filterSessionListViewDataByStorageKind([source], 'persisted')).toEqual([]);
+        }
+        expect(filterSessionListViewDataByStorageKind([row], 'persisted')).toEqual([row]);
+    });
+
     it('keeps only direct sessions and the headers that still own visible rows', () => {
         const groupKey = 'server:server-a:day:2026-03-05';
         const source: SessionListViewItem[] = [
@@ -39,6 +69,16 @@ describe('filterSessionListViewDataByStorageKind', () => {
             'h:Today',
             's:direct-1',
         ]);
+    });
+
+    it('keeps moved rows in the single list when Direct Sessions is disabled', () => {
+        const hosted = makeSession('hosted', false);
+        const moved = makeSession('moved', true);
+        moved.session.cloudCopyLeftAt = 100;
+        const direct = makeSession('direct', true);
+
+        expect(filterSessionListViewDataByStorageKind([hosted, moved, direct], 'persistedWithRetained'))
+            .toEqual([hosted, moved]);
     });
 
     it('keeps only persisted sessions and removes orphaned headers', () => {

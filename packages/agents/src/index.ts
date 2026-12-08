@@ -56,6 +56,7 @@ export {
 } from './localControl.js';
 export {
   getAgentRuntimeInputCapability,
+  resolveAgentPromptSlashCommandsRunAnywhere,
   supportsAgentInFlightSteer,
   supportsAgentTerminalPromptInjection,
 } from './runtimeInput.js';
@@ -65,6 +66,20 @@ export {
   resolveConnectedServiceRuntimeFallbackCapability,
   supportsAgentConnectedServiceSessionAuthSwitchTransition,
 } from './connectedServices/runtimeFallbackCapability.js';
+export {
+  isConnectedServiceAccountUsageReadsEnabled,
+  isConnectedServiceProviderAccountAccessAllowed,
+  resolveAgentAccountUsageReadServices,
+  resolveConnectedServiceAccountUsageReads,
+  resolveConnectedServicePoolConsentPolicy,
+  type ConnectedServiceAccountUsageReadSettings,
+  type ConnectedServiceAccountUsageReadsDeclaration,
+  type ConnectedServicePoolConsentPolicy,
+} from './connectedServices/poolConsent.js';
+export {
+  listConnectedServiceQuotaModelFamilyIds,
+  resolveConnectedServiceQuotaModelFamily,
+} from './connectedServices/quotaModelFamilies.js';
 export {
   buildConnectedServiceAccountGroupOptionsByServiceId,
   buildConnectedServiceProfileOptionsByServiceId,
@@ -153,9 +168,12 @@ export {
   BUILT_IN_ACP_CONFIG,
   getBuiltInAcpConfig,
   resolveAcpPermissionModeId,
+  resolveAcpAgentModeId,
+  resolveAcpSessionMode,
   hasBuiltInAcpConfig,
   isBuiltInAcpSessionListingDeclared,
   isAcpSessionListingDeclared,
+  type AcpSessionModeResolution,
   type BuiltInAcpConfig,
   type BuiltInAcpTransportProfile,
   type BuiltInAcpYesNoAuto,
@@ -415,7 +433,9 @@ export {
 
 export {
   buildHappierReplayPromptFromDialog,
+  findPromptSlashCommandRunAnywhere,
   fitHappierReplaySeedWithinTotalBudget,
+  makeHappierReplaySlashCommandsInert,
   measureHappierReplayDialogLineChars,
   planHappierReplayTranscriptCharBudget,
   HAPPIER_REPLAY_SEED_DISPATCH_RESERVED_CHARS,
@@ -469,3 +489,5 @@ export * from './providers/providerCliInstallGuidance.js';
 export * from './providerSettings/index.js';
 
 export * from './voice/index.js';
+
+export { deriveLinkFromHostedMetadata, hasHostedTranscriptReader, type DerivedHostedSessionLink } from './sessionControls/deriveLinkFromHostedMetadata.js';

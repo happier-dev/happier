@@ -16,9 +16,9 @@ test('prepares a dependency-free Android submit project from canonical app ident
       [
         'scripts/pipeline/expo/prepare-static-submit-workspace.mjs',
         '--environment',
-        'preview',
+        'dev',
         '--profile',
-        'preview',
+        'dev',
         '--out-dir',
         outputDir,
       ],
@@ -28,13 +28,13 @@ test('prepares a dependency-free Android submit project from canonical app ident
     const app = JSON.parse(fs.readFileSync(path.join(outputDir, 'app.json'), 'utf8'));
     const eas = JSON.parse(fs.readFileSync(path.join(outputDir, 'eas.json'), 'utf8'));
     assert.deepEqual(app.expo, {
-      name: 'Happier (preview)',
+      name: 'Happier (dev)',
       slug: 'happier',
       owner: 'happier-dev',
-      android: { package: 'dev.happier.app.preview' },
+      android: { package: 'dev.happier.app.publicdev' },
       extra: { eas: { projectId: '2a550bd7-e4d2-4f59-ab47-dcb778775cee' } },
     });
-    assert.deepEqual(eas, { submit: { preview: { android: { track: 'internal' } } } });
+    assert.deepEqual(eas, { submit: { publicdev: { android: { track: 'internal', releaseStatus: 'draft' } } } });
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(outputDir, 'package.json'), 'utf8')), {
       name: 'happier-static-expo-submit',
       private: true,
@@ -47,11 +47,11 @@ test('prepares a dependency-free Android submit project from canonical app ident
       [
         'scripts/pipeline/expo/submit.mjs',
         '--environment',
-        'preview',
+        'dev',
         '--platform',
         'android',
         '--profile',
-        'preview',
+        'dev',
         '--project-dir',
         outputDir,
         '--path',
@@ -63,7 +63,7 @@ test('prepares a dependency-free Android submit project from canonical app ident
       { cwd: repoRoot, env: { ...process.env, CI: 'true' }, encoding: 'utf8' },
     );
     assert.match(submitOutput, new RegExp(`cwd: ${outputDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
-    assert.match(submitOutput, /eas-cli@18\.0\.1 submit --platform android --profile preview/);
+    assert.match(submitOutput, /eas-cli@18\.0\.1 submit --platform android --profile publicdev/);
   } finally {
     fs.rmSync(outputDir, { recursive: true, force: true });
   }

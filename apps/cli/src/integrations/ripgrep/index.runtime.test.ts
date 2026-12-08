@@ -7,7 +7,8 @@ const { spawnMock, requireJavaScriptRuntimeExecutableMock } = vi.hoisted(() => (
   requireJavaScriptRuntimeExecutableMock: vi.fn(async (): Promise<string> => process.execPath),
 }));
 
-vi.mock('child_process', () => ({
+vi.mock('child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('child_process')>(),
   spawn: spawnMock,
 }));
 

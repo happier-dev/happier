@@ -102,6 +102,41 @@ describe('rpcHandlers (prompt assets)', () => {
     }
   });
 
+  it('discovers Antigravity skills from the folders agy reads that no portable type covers', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'happier-prompt-assets-workspace-'));
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-prompt-assets-home-'));
+    try {
+      mkdirSync(join(homeDir, '.gemini', 'config', 'skills', 'deploy'), { recursive: true });
+      writeFileSync(join(homeDir, '.gemini', 'config', 'skills', 'deploy', 'SKILL.md'), '# Deploy\n', 'utf8');
+      mkdirSync(join(workspace, '.agent', 'skills', 'review'), { recursive: true });
+      writeFileSync(join(workspace, '.agent', 'skills', 'review', 'SKILL.md'), '# Review\n', 'utf8');
+
+      const mgr = createRpcHandlerManager();
+      registerMachineRpcHandlers({
+        rpcHandlerManager: mgr as any,
+        handlers: {
+          spawnSession: async () => ({ type: 'error', errorCode: 'unknown', errorMessage: 'not implemented' }) as any,
+          stopSession: async () => true,
+          requestShutdown: () => {},
+        },
+        deps: { promptAssetsHomedir: () => homeDir },
+      });
+      const discover = mgr.handlers.get(RPC_METHODS.DAEMON_PROMPT_ASSETS_DISCOVER)!;
+
+      const user = await discover({ assetTypeId: 'agy.skill', scope: 'user' });
+      expect(user.items).toEqual([expect.objectContaining({
+        assetTypeId: 'agy.skill', externalRef: { skillName: 'deploy' }, displayPath: '~/.gemini/config/skills/deploy',
+      })]);
+      const project = await discover({ assetTypeId: 'agy.skill', scope: 'project', directory: workspace });
+      expect(project.items).toEqual([expect.objectContaining({
+        assetTypeId: 'agy.skill', externalRef: { skillName: 'review' },
+      })]);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('skips symlinked markdown files during discovery', async () => {
     const workspace = mkdtempSync(join(tmpdir(), 'happier-prompt-assets-workspace-'));
     const homeDir = mkdtempSync(join(tmpdir(), 'happier-prompt-assets-home-'));

@@ -9,6 +9,7 @@ import { DefaultTransport, defaultTransport } from '../../transport';
 import { CodexAcpTransport } from '@/backends/codex/acp/transport';
 import { GeminiTransport } from '@/backends/gemini/acp/transport';
 import { KimiTransport } from '@/backends/kimi/acp/transport';
+import { AgyTransport } from '@/backends/agy/acp/transport';
 import { createAcpToolCallLifecycle } from '../updates/toolCalls/createAcpToolCallLifecycle';
 
 function createCtx(opts?: { transport?: HandlerContext['transport'] }): HandlerContext & { emitted: any[] } {
@@ -115,6 +116,21 @@ describe('sessionUpdateHandlers tool call tracking', () => {
     const toolCall = ctx.emitted.find((m) => m.type === 'tool-call' && m.callId === 'call_context_1');
     expect(toolCall).toBeTruthy();
     expect(toolCall.toolName).toBe('change_title');
+  });
+
+  it('carries the provider auto-review decision on the tool call across later updates', () => {
+    const ctx = createCtx({ transport: new AgyTransport() });
+    const autoReview = { decision: 'escalated', mode: 'accept-edits', trigger: { type: 'default_fallback' } };
+
+    handleToolCall({ sessionUpdate: 'tool_call', toolCallId: 'call_cmd', status: 'in_progress', kind: 'execute', rawInput: { CommandLine: 'echo ok' } }, ctx);
+    handleToolCallUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'call_cmd', status: 'pending', _meta: { antigravity: { autoReview } } }, ctx);
+    handleToolCallUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'call_cmd', status: 'in_progress' }, ctx);
+
+    const calls = ctx.emitted.filter((message) => message.type === 'tool-call' && message.callId === 'call_cmd');
+    const latest = calls[calls.length - 1];
+    expect(latest.args._acp.autoReview).toEqual({ decision: 'escalated', mode: 'accept-edits', trigger: 'default_fallback' });
+    const normalized = normalizeToolCallV2({ protocol: 'acp', provider: 'agy', toolName: latest.toolName, rawInput: latest.args });
+    expect(normalized.input).toMatchObject({ _acp: { autoReview: { decision: 'escalated' } } });
   });
 
   it('attaches minimal _acp metadata and default locations for tool calls that omit input', () => {

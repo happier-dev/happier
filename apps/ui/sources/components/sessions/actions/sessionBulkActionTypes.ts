@@ -171,7 +171,6 @@ export type SessionBulkActionExecutionResult = Readonly<{
     failed: readonly SessionBulkActionTargetResult[];
     skipped: readonly SessionBulkActionTargetResult[];
     cancelled: readonly SessionBulkActionTargetResult[];
-    remainingSelectedKeys: readonly string[];
     progress: SessionBulkActionProgressSnapshot;
 }>;
 

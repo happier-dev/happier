@@ -16,11 +16,15 @@ export const CodingPromptBehaviorV1Schema = lazySchema(() => z
   .object({
     v: z.literal(1).default(1),
     sessionTitleUpdates: CodingPromptSessionTitleUpdatesInputV1Schema.default('initial'),
+    planStepsGuidance: z.boolean().default(true),
+    visualSuggestions: z.boolean().default(true),
     responseOptions: CodingPromptBehaviorModeV1Schema.default('agent'),
   })
   .catch({
     v: 1,
     sessionTitleUpdates: 'initial',
+    planStepsGuidance: true,
+    visualSuggestions: true,
     responseOptions: 'agent',
   }));
 
@@ -83,9 +87,9 @@ export function resolveCodingPromptBehaviorV1WithOverride(params: {
   // Override is an object (could be minimal from .catch({ v: 1 }))
   const overrideObj = params.override as Record<string, unknown> | null;
 
-  // Build merged result: v always from global, other fields use override if set
+  // Build merged result: v and Account-only switches always from global, other fields use override if set
   return {
-    v: global.v,
+    ...global,
     sessionTitleUpdates: (overrideObj?.sessionTitleUpdates ?? global.sessionTitleUpdates) as CodingPromptSessionTitleUpdatesModeV1,
     responseOptions: (overrideObj?.responseOptions ?? global.responseOptions) as CodingPromptBehaviorModeV1,
   };

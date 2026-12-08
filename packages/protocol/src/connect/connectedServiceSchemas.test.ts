@@ -20,6 +20,13 @@ function expectSchema(name: string): any {
 }
 
 describe('connectedServiceSchemas', () => {
+    it('keeps the Claude pool continuation opt-out optional and accepts it in policy patches', () => {
+        expect(schemas.ConnectedServiceAuthGroupPolicyV1Schema.parse({})).not.toHaveProperty('claudeCodeAutoContinueAtUsageLimit');
+        expect(schemas.ConnectedServiceAuthGroupPolicyV1Schema.parse({ claudeCodeAutoContinueAtUsageLimit: true }))
+            .toMatchObject({ claudeCodeAutoContinueAtUsageLimit: true });
+        expect(schemas.ConnectedServiceAuthGroupPolicyPatchV1Schema.parse({ claudeCodeAutoContinueAtUsageLimit: false }))
+            .toEqual({ claudeCodeAutoContinueAtUsageLimit: false });
+    });
     it('exports the canonical credential mutation contract from the package barrel', () => {
         for (const name of [
             'ConnectedServiceCredentialRevisionV1Schema',
@@ -530,6 +537,31 @@ describe('connectedServiceSchemas', () => {
         expect(parsed.meters[0]?.details).toEqual({});
     });
 
+    it('keeps the model families a shared quota window applies to', () => {
+        const parsed = ConnectedServiceQuotaSnapshotV1Schema.parse({
+            v: 1,
+            serviceId: 'antigravity',
+            profileId: 'work',
+            fetchedAt: 1,
+            staleAfterMs: 60_000,
+            planLabel: null,
+            accountLabel: null,
+            meters: [{
+                meterId: '3p-weekly',
+                label: 'Claude and GPT models · Weekly',
+                used: null,
+                limit: null,
+                unit: 'unknown',
+                utilizationPct: 10,
+                resetsAt: null,
+                status: 'ok',
+                modelFamilies: ['3p'],
+            }],
+        });
+
+        expect(parsed.meters[0]?.modelFamilies).toEqual(['3p']);
+    });
+
     it('accepts additive quota snapshot and meter fields without preserving unknown raw payloads', () => {
         const now = Date.now();
         const parsed = ConnectedServiceQuotaSnapshotV1Schema.parse({
@@ -655,12 +687,12 @@ describe('connectedServiceSchemas', () => {
             .appendConnectedServiceAuthGroupReaderCapabilities;
         expect(typeof appendReaderCapabilities).toBe('function');
         expect((appendReaderCapabilities as (path: string) => string)('/v3/connect/openai-codex/groups')).toBe(
-            '/v3/connect/openai-codex/groups?happierAutoDisablePlanInvalidAccounts=1&happierPoolQuotaLimitSelection=1&happierPoolExpiryFirst=1',
+            '/v3/connect/openai-codex/groups?happierAutoDisablePlanInvalidAccounts=1&happierPoolQuotaLimitSelection=1&happierPoolExpiryFirst=1&happierClaudeCodeAutoContinueAtUsageLimit=1',
         );
         expect((appendReaderCapabilities as (path: string) => string)(
             '/v3/connect/openai-codex/groups/main/members/work?expectedGeneration=4',
         )).toBe(
-            '/v3/connect/openai-codex/groups/main/members/work?expectedGeneration=4&happierAutoDisablePlanInvalidAccounts=1&happierPoolQuotaLimitSelection=1&happierPoolExpiryFirst=1',
+            '/v3/connect/openai-codex/groups/main/members/work?expectedGeneration=4&happierAutoDisablePlanInvalidAccounts=1&happierPoolQuotaLimitSelection=1&happierPoolExpiryFirst=1&happierClaudeCodeAutoContinueAtUsageLimit=1',
         );
     });
 
@@ -735,6 +767,7 @@ describe('connectedServiceSchemas', () => {
             validationBlockedUntilMs: 46,
             lastFailureKind: 'usage_limit',
             lastFailureCode: 'usage_limit_reached',
+            lastFailureProviderLimitId: ' five_hour ',
             lastObservedPlanType: 'team',
             lastObservedAtMs: 50,
             providerResetsAtMs: 60,
@@ -750,6 +783,7 @@ describe('connectedServiceSchemas', () => {
             validationBlockedUntilMs: 46,
             lastFailureKind: 'usage_limit',
             lastFailureCode: 'usage_limit_reached',
+            lastFailureProviderLimitId: 'five_hour',
             lastObservedPlanType: 'team',
             lastObservedAtMs: 50,
             providerResetsAtMs: 60,
@@ -904,6 +938,9 @@ describe('connectedServiceSchemas', () => {
         });
 
         expect(parsed.bindingsByServiceId['openai-codex']?.selection).toBe('group');
+        expect(ConnectedServiceBindingSelectionV1Schema.safeParse({
+            source: 'connected', selection: 'group', groupId: 'codex-main', appliedProfileId: 42,
+        }).success).toBe(false);
         expect(parsed.bindingsByServiceId['openai-codex']).toEqual({
             source: 'connected',
             selection: 'group',

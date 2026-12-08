@@ -1,5 +1,6 @@
-import { realpath, stat } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS } from '@happier-dev/protocol';
+import { realpath } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type {
   VerifyResumeReachableInput,
@@ -10,18 +11,12 @@ import {
   findCodexRolloutFileById,
   isMatchingCodexRolloutFileName,
   normalizeCodexVendorResumeId,
+  resolveExistingCodexRolloutPath,
 } from '@/backends/codex/utils/codexSessionFiles';
+import { withCodexAppServerClient } from '../appServer/client/withCodexAppServerClient';
+import { resolveCodexSqliteLaunch } from './codexStateFileNames';
 import { reconcileCodexResumeRolloutPath } from './reconcileCodexResumeRolloutPath';
 import { resolveConfiguredCodexHome } from '@/backends/codex/utils/resolveConfiguredCodexHome';
-
-async function statFile(path: string): Promise<boolean> {
-  try {
-    const metadata = await stat(path);
-    return metadata.isFile();
-  } catch {
-    return false;
-  }
-}
 
 function resolveMappingDestinationPaths(params: Readonly<{
   targetMaterializedRoot: string;
@@ -57,28 +52,39 @@ export async function verifyResumeReachableCodex(
 ): Promise<VerifyResumeReachableResult> {
   const vendorResumeId = normalizeCodexVendorResumeId(input.vendorResumeId);
   if (!vendorResumeId) {
-    return { ok: false, reason: 'codex_session_file_not_found' };
+    return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.codexSessionFileNotFound };
   }
 
   const codexHome = input.targetMaterializedEnv.CODEX_HOME?.trim()
-    ? resolveConfiguredCodexHome(input.targetMaterializedEnv)
+    ? resolve(input.cwd, resolveConfiguredCodexHome(input.targetMaterializedEnv))
     : join(input.targetMaterializedRoot, 'codex-home');
   const sessionsRoot = join(codexHome, 'sessions');
   const canonicalSessionsRoot = await realpath(sessionsRoot).catch(() => null);
-  const isVisibleTargetRollout = async (path: string): Promise<boolean> => {
-    if (!isMatchingCodexRolloutFileName(basename(path), vendorResumeId) || !await statFile(path)) return false;
+  const resolveVisibleTargetRollout = async (candidatePath: string): Promise<string | null> => {
+    if (!isMatchingCodexRolloutFileName(basename(candidatePath), vendorResumeId)) return null;
+    const path = await resolveExistingCodexRolloutPath(candidatePath);
+    if (!path) return null;
     const canonicalPath = await realpath(path).catch(() => null);
-    if (!canonicalPath || !canonicalSessionsRoot) return false;
+    if (!canonicalPath || !canonicalSessionsRoot) return null;
     const pathFromRoot = relative(canonicalSessionsRoot, canonicalPath);
     return pathFromRoot !== '' && pathFromRoot !== '..'
-      && !pathFromRoot.startsWith(`..${sep}`) && !isAbsolute(pathFromRoot);
+      && !pathFromRoot.startsWith(`..${sep}`) && !isAbsolute(pathFromRoot) ? path : null;
   };
 
   const acceptReachablePath = async (resolvedPath: string): Promise<VerifyResumeReachableResult> => {
+    const env = { ...input.processEnv, ...input.targetMaterializedEnv, CODEX_HOME: codexHome };
+    const store = await resolveCodexSqliteLaunch({ env, cwd: input.cwd, materialized: true });
+    const sqliteHome = store.sqliteHome ?? await withCodexAppServerClient({
+      processEnv: env,
+      cwd: input.cwd,
+      runtimeStore: store,
+      run: async client => await client.readRuntimeSqliteHome?.() ?? null,
+    }).catch(() => null);
     const reconciled = await reconcileCodexResumeRolloutPath({
-      targetMaterializedEnv: input.targetMaterializedEnv,
+      env,
       vendorResumeId,
       resolvedRolloutPath: resolvedPath,
+      sqliteHome,
       cwd: input.cwd,
     });
     return reconciled
@@ -87,8 +93,8 @@ export async function verifyResumeReachableCodex(
   };
 
   if (typeof input.candidatePersistedSessionFile === 'string' && input.candidatePersistedSessionFile.trim().length > 0) {
-    const candidatePath = input.candidatePersistedSessionFile.trim();
-    if (await isVisibleTargetRollout(candidatePath)) {
+    const candidatePath = await resolveVisibleTargetRollout(input.candidatePersistedSessionFile.trim());
+    if (candidatePath) {
       return await acceptReachablePath(candidatePath);
     }
   }
@@ -101,16 +107,18 @@ export async function verifyResumeReachableCodex(
       mapping: mapping as unknown as Record<string, unknown>,
     });
     for (const candidatePath of candidatePaths) {
-      if (await isVisibleTargetRollout(candidatePath)) {
-        return await acceptReachablePath(candidatePath);
+      const visiblePath = await resolveVisibleTargetRollout(candidatePath);
+      if (visiblePath) {
+        return await acceptReachablePath(visiblePath);
       }
     }
   }
 
   const discoveredPath = await findCodexRolloutFileById({ sessionsRoot, vendorResumeId });
-  if (discoveredPath && await isVisibleTargetRollout(discoveredPath)) {
-    return await acceptReachablePath(discoveredPath);
+  const visiblePath = discoveredPath && await resolveVisibleTargetRollout(discoveredPath);
+  if (visiblePath) {
+    return await acceptReachablePath(visiblePath);
   }
 
-  return { ok: false, reason: 'codex_session_file_not_found' };
+  return { ok: false, reason: CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS.codexSessionFileNotFound };
 }

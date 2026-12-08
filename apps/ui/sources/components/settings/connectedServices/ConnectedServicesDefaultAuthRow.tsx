@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -15,6 +15,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { NewSessionConnectedServicesSelectionContent } from '@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent';
+import { useConnectedServiceAuthGroupsQuery } from '@/hooks/server/connectedServices/useConnectedServiceAuthGroupsQuery';
 import { useActionSettingsNarrowLayout } from '@/components/settings/actions/useActionSettingsNarrowLayout';
 import { t } from '@/text';
 import {
@@ -29,6 +30,7 @@ import type { ConnectedServicesSelectionOptionAvailability } from '@/components/
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { resolveConnectedServiceDisplayName } from './model/resolveConnectedServiceDisplayName';
 import { Icon } from '@/components/ui/icons/Icon';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
     resolveConnectedServicesAuthLabel,
     type ConnectedServicesAuthWarningCode,
@@ -139,7 +141,7 @@ function resolveReadyAutoSwitchPoolForProfile(params: Readonly<{
     const profileId = typeof binding.profileId === 'string' ? binding.profileId.trim() : '';
     if (!profileId) return null;
     for (const group of params.groupOptions) {
-        if (!group.autoSwitch) continue;
+        if (group.autoSwitch !== true) continue;
         if (group.status !== 'ready') continue;
         if (!(group.memberProfileIds ?? []).includes(profileId)) continue;
         return group;
@@ -149,7 +151,6 @@ function resolveReadyAutoSwitchPoolForProfile(params: Readonly<{
 
 export function ConnectedServicesDefaultAuthRow(props: ConnectedServicesDefaultAuthRowProps) {
     const { theme } = useUnistyles();
-    const styles = stylesheet;
     const narrowLayout = useActionSettingsNarrowLayout();
     const [locallyDismissedKeys, setLocallyDismissedKeys] = React.useState<Readonly<Record<string, boolean>>>({});
 
@@ -278,28 +279,6 @@ export function ConnectedServicesDefaultAuthRow(props: ConnectedServicesDefaultA
         supportedServiceIds,
     ]);
 
-    const poolAdoptionSuggestions = React.useMemo((): ReadonlyArray<PoolAdoptionSuggestion> => {
-        const suggestions: PoolAdoptionSuggestion[] = [];
-        for (const serviceId of supportedServiceIds) {
-            const group = resolveReadyAutoSwitchPoolForProfile({
-                binding: bindingsByServiceId[serviceId],
-                groupOptions: accountGroupOptionsByServiceId[serviceId] ?? [],
-            });
-            if (!group) continue;
-            const key = `${props.agentId}:${serviceId}:${group.groupId}`;
-            if (props.dismissedPoolAdoptionSuggestionKeys?.[key] || locallyDismissedKeys[key]) continue;
-            suggestions.push({ key, serviceId, groupId: group.groupId, groupLabel: group.label });
-        }
-        return suggestions;
-    }, [
-        accountGroupOptionsByServiceId,
-        bindingsByServiceId,
-        locallyDismissedKeys,
-        props.agentId,
-        props.dismissedPoolAdoptionSuggestionKeys,
-        supportedServiceIds,
-    ]);
-
     const acceptPoolSuggestion = React.useCallback((suggestion: PoolAdoptionSuggestion) => {
         setBindingForService(suggestion.serviceId, {
             source: 'connected',
@@ -331,42 +310,92 @@ export function ConnectedServicesDefaultAuthRow(props: ConnectedServicesDefaultA
                 showChevron={true}
                 onPress={openPicker}
             />
-            {poolAdoptionSuggestions.map((suggestion) => (
-                <View
-                    key={suggestion.key}
-                    testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}`}
-                    style={styles.suggestion}
-                >
-                    <Text style={styles.suggestionText}>
-                        {t('connectedServices.defaultAuth.poolSuggestion.body', { pool: suggestion.groupLabel })}
-                    </Text>
-                    <View style={styles.suggestionActions}>
-                        <Pressable
-                            testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}-dismiss`}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('connectedServices.defaultAuth.poolSuggestion.dismiss')}
-                            onPress={() => dismissPoolSuggestion(suggestion)}
-                            style={styles.suggestionSecondaryButton}
-                        >
-                            <Text style={styles.suggestionSecondaryLabel}>
-                                {t('connectedServices.defaultAuth.poolSuggestion.dismiss')}
-                            </Text>
-                        </Pressable>
-                        <Pressable
-                            testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}-accept`}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('connectedServices.defaultAuth.poolSuggestion.accept')}
-                            onPress={() => acceptPoolSuggestion(suggestion)}
-                            style={styles.suggestionPrimaryButton}
-                        >
-                            <Text style={styles.suggestionPrimaryLabel}>
-                                {t('connectedServices.defaultAuth.poolSuggestion.accept')}
-                            </Text>
-                        </Pressable>
-                    </View>
-                </View>
-            ))}
+            {props.accountGroupsEnabled && supportedServiceIds.map((serviceId) => {
+                const binding = bindingsByServiceId[serviceId];
+                const projection = props.accountProfileConnectedServicesV2.find((entry) => entry.serviceId === serviceId);
+                if (binding?.source !== 'connected' || binding.selection !== 'profile' || !projection) return null;
+                if (!Array.isArray(projection.groups) || projection.groups.length === 0) return null;
+                return (
+                    <ConnectedServicesPoolAdoptionSuggestion
+                        key={serviceId}
+                        agentId={props.agentId}
+                        serviceId={serviceId}
+                        projection={projection}
+                        binding={binding}
+                        dismissedKeys={props.dismissedPoolAdoptionSuggestionKeys}
+                        locallyDismissedKeys={locallyDismissedKeys}
+                        onAccept={acceptPoolSuggestion}
+                        onDismiss={dismissPoolSuggestion}
+                    />
+                );
+            })}
         </>
+    );
+}
+
+// Policy is demanded only by the visible adoption candidate; pickers keep using the
+// lightweight profile projection and do not issue an extra group read.
+function ConnectedServicesPoolAdoptionSuggestion(props: Readonly<{
+    agentId: string;
+    serviceId: ConnectedServiceId;
+    projection: NewSessionConnectedServiceProjection;
+    binding: ConnectedServicesServiceBinding;
+    dismissedKeys?: Readonly<Record<string, boolean>>;
+    locallyDismissedKeys: Readonly<Record<string, boolean>>;
+    onAccept: (suggestion: PoolAdoptionSuggestion) => void;
+    onDismiss: (suggestion: PoolAdoptionSuggestion) => void;
+}>) {
+    const styles = stylesheet;
+    const { groups, loadStatus } = useConnectedServiceAuthGroupsQuery({
+        serviceId: props.serviceId,
+        enabled: true,
+        serviceProjectionSignature: JSON.stringify(props.projection.groups),
+    });
+    const options = React.useMemo(() => buildConnectedServiceAccountGroupOptionsByServiceId({
+        accountGroupsFeatureEnabled: true,
+        accountProfileConnectedServicesV2: [props.projection],
+        supportedConnectedServiceIds: [props.serviceId],
+        accountGroupsByServiceId: loadStatus === 'loaded' || loadStatus === 'refreshing'
+            ? { [props.serviceId]: groups }
+            : undefined,
+    }), [groups, loadStatus, props.projection, props.serviceId]);
+    const group = resolveReadyAutoSwitchPoolForProfile({
+        binding: props.binding,
+        groupOptions: options[props.serviceId] ?? [],
+    });
+    if (!group) return null;
+    const key = `${props.agentId}:${props.serviceId}:${group.groupId}`;
+    if (props.dismissedKeys?.[key] || props.locallyDismissedKeys[key]) return null;
+    const suggestion: PoolAdoptionSuggestion = {
+        key, serviceId: props.serviceId, groupId: group.groupId, groupLabel: group.label,
+    };
+    return (
+        <View
+            testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}`}
+            style={styles.suggestion}
+        >
+            <Text style={styles.suggestionText}>
+                {t('connectedServices.defaultAuth.poolSuggestion.body', { pool: suggestion.groupLabel })}
+            </Text>
+            <View style={styles.suggestionActions}>
+                <RoundButton
+                    testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}-dismiss`}
+                    accessibilityLabel={t('connectedServices.defaultAuth.poolSuggestion.dismiss')}
+                    title={t('connectedServices.defaultAuth.poolSuggestion.dismiss')}
+                    onPress={() => props.onDismiss(suggestion)}
+                    size="small"
+                    display="inverted"
+                />
+                <RoundButton
+                    testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}-accept`}
+                    accessibilityLabel={t('connectedServices.defaultAuth.poolSuggestion.accept')}
+                    title={t('connectedServices.defaultAuth.poolSuggestion.accept')}
+                    onPress={() => props.onAccept(suggestion)}
+                    size="small"
+                    display="contrast"
+                />
+            </View>
+        </View>
     );
 }
 
@@ -407,25 +436,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     suggestionActions: {
         flexDirection: 'row',
         justifyContent: 'flex-end',
+        alignItems: 'center',
         gap: 8,
-    },
-    suggestionSecondaryButton: {
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderRadius: 8,
-    },
-    suggestionSecondaryLabel: {
-        fontSize: 13,
-        color: theme.colors.text.secondary,
-    },
-    suggestionPrimaryButton: {
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderRadius: 8,
-        backgroundColor: theme.colors.accent.blue,
-    },
-    suggestionPrimaryLabel: {
-        fontSize: 13,
-        color: theme.colors.button.primary.tint,
     },
 }));

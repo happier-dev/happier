@@ -1335,20 +1335,79 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
-    it('authors a replay continuation through New Session with source context instead of the legacy creator', async () => {
-        settingsState.current = {
-            experiments: true,
-            featureToggles: {},
-            codexBackendMode: 'acp',
-            sessionReplayEnabled: true,
-            sessionReplayStrategy: 'recent_messages',
-            sessionReplayRecentMessagesCount: 100,
-            sessionReplayMaxSeedChars: 120000,
-            sessionReplaySummaryRunnerV1: null,
-        };
+    const replaySettings = {
+        experiments: true,
+        featureToggles: {},
+        codexBackendMode: 'acp',
+        sessionReplayEnabled: true,
+        sessionReplayStrategy: 'recent_messages',
+        sessionReplayRecentMessagesCount: 100,
+        sessionReplayMaxSeedChars: 120000,
+        sessionReplaySummaryRunnerV1: null,
+    };
+
+    function resumeConversationGoneResult(): ResumeSessionResult {
+        return {
+            type: 'error' as const,
+            errorCode: 'SPAWN_VALIDATION_FAILED' as const,
+            errorMessage: 'provider_session_state_unavailable_for_resume (failurePhase=continuity, agentId=codex, reason=codex_session_file_not_found)',
+            errorDetail: {
+                kind: 'connected_service_resume_unreachable',
+                continuityErrorCode: 'provider_session_state_unavailable_for_resume',
+                failurePhase: 'continuity',
+                agentId: 'codex',
+                reason: 'codex_session_file_not_found',
+                uxDiagnostic: {
+                    code: 'provider_session_state_unavailable_for_resume',
+                    failurePhase: 'continuity',
+                    source: 'spawn_resume',
+                    agentId: 'codex',
+                    retryable: false,
+                    suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account'],
+                    diagnostics: { reason: 'codex_session_file_not_found' },
+                },
+            },
+        } as ResumeSessionResult;
+    }
+
+    function shownForkStrategyModalProps(): Record<string, any> | null {
+        const calls = modalMockState.current?.spies.show.mock.calls ?? [];
+        const shown = calls.map((call) => call[0] as { props?: Record<string, any> })
+            .find((config) => config?.props && 'initialRoute' in config.props);
+        return shown?.props ?? null;
+    }
+
+    it('continues a non-resumable Session with history through the shared Replay fork flow', async () => {
+        settingsState.current = replaySettings;
         canResumeSessionWithOptionsSpy.mockReturnValue(false);
         modalMockState.current?.spies.confirm.mockResolvedValue(true);
         modalMockState.current?.spies.alert.mockClear();
+        modalMockState.current?.spies.show.mockClear();
+
+        const screen = await renderSessionView();
+
+        let resumed: boolean | null = null;
+        await act(async () => {
+            resumed = await emitSessionResumeRequest('s1');
+        });
+
+        expect(modalMockState.current?.spies.confirm).toHaveBeenCalledTimes(1);
+        expect(shownForkStrategyModalProps()).toMatchObject({
+            initialRoute: 'replay',
+            request: expect.objectContaining({ parentSessionId: 's1', forkPoint: { type: 'latest' } }),
+        });
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        // Opening the continuation did not resume this Session.
+        expect(resumed).toBe(false);
+
+        await screen.unmount();
+    });
+
+    it('shows only the resume failure when Replay resume is off', async () => {
+        resumeSessionSpy.mockImplementationOnce(async () => resumeConversationGoneResult());
+        modalMockState.current?.spies.alert.mockClear();
+        modalMockState.current?.spies.show.mockClear();
 
         const screen = await renderSessionView();
 
@@ -1356,13 +1415,49 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await emitSessionResumeRequest('s1');
         });
 
-        expect(resumeCapabilityMachineIds).toContain('m-target');
-        expect(modalMockState.current?.spies.confirm).toHaveBeenCalledTimes(1);
-        expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
-            pathname: '/new',
-            params: expect.objectContaining({ dataId: expect.any(String) }),
+        expect(modalMockState.current?.spies.confirm).not.toHaveBeenCalled();
+        expect(modalMockState.current?.spies.alert).toHaveBeenCalledTimes(1);
+        expect(shownForkStrategyModalProps()).toBeNull();
+
+        await screen.unmount();
+    });
+
+    it('offers Continue with history once when a resume proves the conversation gone, without holding the resume busy state', async () => {
+        settingsState.current = replaySettings;
+        resumeSessionSpy.mockImplementationOnce(async () => resumeConversationGoneResult());
+        let resolveConfirm: (value: boolean) => void = () => {};
+        modalMockState.current?.spies.confirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+            resolveConfirm = resolve;
         }));
+        modalMockState.current?.spies.alert.mockClear();
+        modalMockState.current?.spies.show.mockClear();
+
+        const screen = await renderSessionView();
+
+        let resumePromise: Promise<boolean> | null = null;
+        await act(async () => {
+            resumePromise = emitSessionResumeRequest('s1');
+            await Promise.resolve();
+        });
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+
+        expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
+        expect(modalMockState.current?.spies.confirm).toHaveBeenCalledTimes(1);
+        // The resume attempt is over while the reader decides; nothing keeps spinning behind the dialog.
+        expect(findAgentInput(screen).props.isSendDisabled).toBe(false);
+
+        let resumed: boolean | null = null;
+        await act(async () => {
+            resolveConfirm(false);
+            resumed = await resumePromise;
+        });
+
+        // Cancelling the dialog that already showed the error does not show it again.
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        expect(shownForkStrategyModalProps()).toBeNull();
+        expect(resumed).toBe(false);
 
         await screen.unmount();
     });

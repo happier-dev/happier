@@ -1213,11 +1213,12 @@ test('buildServerBinaryArtifactPayload packages the complete full-server migrate
     });
 
     assert.equal(result.migrationEntrypoint, 'happier-server-migrate');
+    const serverBuildRunner = join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildServerBunBinary.mjs');
     assert.deepEqual(
-      compileCalls.map(({ entrypoint, outfile }) => [entrypoint, outfile.slice(payloadDir.length + 1)]),
+      compileCalls.map(({ entrypoint, outfile, buildRunnerEntrypoint }) => [entrypoint, outfile.slice(payloadDir.length + 1), buildRunnerEntrypoint]),
       [
-        [join(serverSourcesDir, 'main.ts'), 'happier-server'],
-        [join(runtimeScriptsDir, 'migrateFullRuntime.ts'), 'happier-server-migrate'],
+        [join(serverSourcesDir, 'main.ts'), 'happier-server', serverBuildRunner],
+        [join(runtimeScriptsDir, 'migrateFullRuntime.ts'), 'happier-server-migrate', serverBuildRunner],
       ],
     );
     assert.match(readFileSync(join(payloadDir, 'happier-server-migrate'), 'utf8'), /migrateFullRuntime\.ts/);
@@ -1450,7 +1451,7 @@ test('buildServerBinaryArtifactPayload stages sharp native runtime sidecars for 
     assert.deepEqual(compileCalls[0]?.externals, ['redis']);
     assert.equal(
       compileCalls[0]?.buildRunnerEntrypoint,
-      join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildBunBinary.mjs'),
+      join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildServerBunBinary.mjs'),
     );
     assert.equal(JSON.parse(readFileSync(join(payloadDir, 'node_modules', 'sharp', 'package.json'), 'utf8')).version, '0.35.5');
     assert.equal(readFileSync(join(payloadDir, 'node_modules', 'sharp', 'dist', 'index.cjs'), 'utf8'), 'module.exports = require("@img/sharp-darwin-arm64/sharp.node");\n');

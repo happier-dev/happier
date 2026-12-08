@@ -15,7 +15,13 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 import { createCursorAcpRuntime } from './runtime';
 
-function writeCursorConfigStubAgent(params: { dir: string; callsPath: string; emptyOnUpdate?: boolean; proprietary?: boolean }): string {
+function writeCursorConfigStubAgent(params: {
+  dir: string;
+  callsPath: string;
+  emptyOnUpdate?: boolean;
+  emptyModelResponse?: boolean;
+  proprietary?: boolean;
+}): string {
   const source = `#!/usr/bin/env node
     import { writeFileSync } from 'node:fs';
 
@@ -103,7 +109,7 @@ function writeCursorConfigStubAgent(params: { dir: string; callsPath: string; em
           if (${params.emptyOnUpdate === true} && params.value === 'true') {
             configOptions = configOptions.map((option) => option.id === 'model' ? { ...option, options: [] } : option);
           }
-          ok(id, { configOptions });
+          ok(id, ${params.emptyModelResponse === true} && params.configId === 'model' ? {} : { configOptions });
           continue;
         }
 
@@ -122,10 +128,39 @@ function writeCursorConfigStubAgent(params: { dir: string; callsPath: string; em
 }
 
 describe('createCursorAcpRuntime', () => {
+  it('announces a projected model switch only after Cursor reports the selection', async () => {
+    await withTempDir('happier-cursor-runtime-model-readback-', async (dir) => {
+      const cursorPath = writeCursorConfigStubAgent({ dir, callsPath: join(dir, 'calls.json'), emptyModelResponse: true });
+      const notices: string[] = [];
+      const session = createMutableApiSessionClientFixture({
+        metadata: createTestMetadata(),
+        overrides: { sendSessionEvent(event) { if (event.type === 'message') notices.push(event.message); } },
+      });
+      const runtime = createCursorAcpRuntime({
+        directory: dir, machineId: 'machine-1', session, messageBuffer: new MessageBuffer(),
+        mcpServers: {}, permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {},
+        env: { HAPPIER_CURSOR_PATH: cursorPath },
+        providerInputConsumer: createSessionProviderInputConsumerFixture(),
+      });
+      try {
+        await runtime.startOrLoad({ resumeId: null });
+        await runtime.setSessionModel('gpt-5.1-codex-max');
+        expect(notices).toEqual([]);
+
+        await runtime.setSessionConfigOption('fast', 'true');
+        expect(notices).toEqual(['Model changed to GPT-5.1 Codex Max']);
+      } finally { await runtime.reset(); }
+    });
+  });
+
   it.each([false, true])('publishes only the merged catalog when standard choices become empty (proprietary %s)', async (proprietary) => {
     await withTempDir('happier-cursor-runtime-empty-', async (dir) => {
       const cursorPath = writeCursorConfigStubAgent({ dir, callsPath: join(dir, 'calls.json'), emptyOnUpdate: true, proprietary });
-      const session = createMutableApiSessionClientFixture({ metadata: createTestMetadata() });
+      const notices: string[] = [];
+      const session = createMutableApiSessionClientFixture({
+        metadata: createTestMetadata(),
+        overrides: { sendSessionEvent(event) { if (event.type === 'message') notices.push(event.message); } },
+      });
       const runtime = createCursorAcpRuntime({
         directory: dir, machineId: 'machine-1', session, messageBuffer: new MessageBuffer(),
         mcpServers: {}, permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {},
@@ -154,6 +189,7 @@ describe('createCursorAcpRuntime', () => {
         expect(publishedModels.length).toBeGreaterThan(0);
         expect(publishedModels.every((models) => JSON.stringify(models) === JSON.stringify(expected))).toBe(true);
         expect(session.getMetadataSnapshot()?.sessionModelsV1?.availableModels.map((model) => model.id)).toEqual(expected);
+        expect(notices).toEqual([]);
       } finally { await runtime.reset(); }
     });
   });

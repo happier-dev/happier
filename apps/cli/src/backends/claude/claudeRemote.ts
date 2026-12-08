@@ -36,6 +36,8 @@ import { normalizeCurrentHappierSessionId } from '@/agent/runtime/session/curren
 import type { ClaudeEffectiveModelObservation } from './sessionModels/effectiveModelUpdate';
 import { readClaudeMainChainAssistantModelId } from './sessionModels/readClaudeMainChainAssistantModelId';
 import { isLivePrimaryClaudeProviderMessage, isSidechainSessionHook } from './utils/sessionHookAttribution';
+import { completeClaudeRemoteClear } from './remote/localCommands';
+import type { ClaudeRemotePermissionOptions } from './utils/permissionHandler';
 
 function buildClaudeEffortArgs(params: Readonly<{
     modelId: unknown;
@@ -133,7 +135,7 @@ export async function claudeRemote(opts: {
         toolName: string,
         input: unknown,
         mode: EnhancedMode,
-        options: { signal: AbortSignal; toolUseId?: string | null; agentId?: string | null },
+        options: ClaudeRemotePermissionOptions,
     ) => Promise<PermissionResult>,
     /** Path to temporary settings file with SessionStart hook (required for session tracking) */
     hookSettingsPath: string,
@@ -150,6 +152,8 @@ export async function claudeRemote(opts: {
     // Callbacks
     onSessionFound: (id: string) => void,
     onThinkingChange?: (thinking: boolean) => void,
+    /** Called at a new provider submission, after input selection and before provider effects. */
+    onBeforeProviderPrompt?: () => void | Promise<void>,
     onMessage: (message: SDKMessage) => void,
     /** Live provider ingress, before transcript filtering or buffering. */
     onProviderEvent?: () => void,
@@ -158,6 +162,7 @@ export async function claudeRemote(opts: {
     onSessionReset?: () => void,
     setUserMessageSender?: (sender: ((message: SDKUserMessage) => void) | null) => void,
     onPromptAcceptedByProvider?: ClaudeRemoteProviderPromptAcceptedHandler | null,
+    onHostPromptSubmitted?: ((uuid: string) => void) | null,
     onPromptTransportFailure?: ClaudeRemoteProviderPromptTransportFailureHandler | null,
     onProviderActivityObservationLost?: (() => void) | null,
     runtimeActivityAdapter?: ReturnType<typeof createClaudeProviderRuntimeActivityAdapter> | null,
@@ -205,6 +210,7 @@ export async function claudeRemote(opts: {
 
     const promptSettlements = createClaudeRemotePromptSettlementTracker({
         onAccepted: opts.onPromptAcceptedByProvider,
+        onHostPromptSubmitted: opts.onHostPromptSubmitted,
         onTransportFailure: opts.onPromptTransportFailure,
     });
     promptSettlements.track(initial);
@@ -216,13 +222,7 @@ export async function claudeRemote(opts: {
 
     // Handle /clear command
     if (specialCommand.type === 'clear') {
-        if (opts.onCompletionEvent) {
-            opts.onCompletionEvent('Context was reset');
-        }
-        if (opts.onSessionReset) {
-            opts.onSessionReset();
-        }
-        promptSettlements.accept(initial);
+        await completeClaudeRemoteClear(opts, () => promptSettlements.accept(initial));
         return;
     }
 
@@ -269,6 +269,7 @@ export async function claudeRemote(opts: {
             claudeCodeIncludeInNativeHistory: mode.claudeCodeIncludeInNativeHistory,
         }),
         ...resolveClaudeConfigDirEnvOverlay(process.env),
+        HAPPIER_CLAUDE_NATIVE_PERMISSION_PROMPT: '1',
         ...(happierSessionId ? { HAPPIER_SESSION_ID: happierSessionId } : {}),
     };
     if (!launcherEnv.HAPPIER_CLAUDE_PATH && !launcherEnv.HAPPY_CLAUDE_PATH) {
@@ -297,14 +298,10 @@ export async function claudeRemote(opts: {
         extraArgs: materializedMcpConfig.args.length > 0 ? materializedMcpConfig.args : undefined,
         strictMcpConfig: argOverrides.strictMcpConfig,
         includeHookEvents: true,
-        // The authenticated hook plugin is the canonical permission bridge. Register the legacy
-        // stdio prompt tool only as a fallback when hook installation was explicitly unavailable.
-        ...(opts.hookPluginDir ? {} : {
-            canCallTool: (toolName: string, input: unknown, options: { signal: AbortSignal; toolUseId?: string | null; agentId?: string | null }) => {
-                if (!isSidechainSessionHook({ agentId: options.agentId })) opts.onProviderEvent?.();
-                return opts.canCallTool(toolName, input, mode, options);
-            },
-        }),
+        canCallTool: (toolName, input, options) => {
+            if (!isSidechainSessionHook({ agentId: options.agentId })) opts.onProviderEvent?.();
+            return opts.canCallTool(toolName, input, mode, { ...options, nativePrompt: true });
+        },
         executable: runtimeExecutable,
         abort: opts.signal,
         pathToClaudeCodeExecutable: resolveCliRuntimeAssetPath('scripts', 'claude_remote_launcher.cjs'),
@@ -329,6 +326,7 @@ export async function claudeRemote(opts: {
     let currentProviderSessionId = startFrom;
     let unpublishedLaunchEffort: string | undefined = effortArgs[1];
     // Start the loop
+    if (initial.pendingProviderAction !== 'steer' && opts.onBeforeProviderPrompt) await opts.onBeforeProviderPrompt();
     const response = query({
         prompt: messages,
         options: sdkOptions,
@@ -448,6 +446,7 @@ export async function claudeRemote(opts: {
                 }
                 promptSettlements.track(next);
                 mode = next.mode;
+                if (next.pendingProviderAction !== 'steer' && opts.onBeforeProviderPrompt) await opts.onBeforeProviderPrompt();
                 messages.push({ type: 'user', uuid: promptSettlements.submit(next), message: { role: 'user', content: next.message } });
             }
 

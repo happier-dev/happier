@@ -171,8 +171,39 @@ describe('SessionListSelectionActionBarHost', () => {
         expect(result.props['data-failed-count']).toBe(0);
         expect(result.props['data-skipped-count']).toBe(0);
 
-        await pressByTestId(screen, 'session-list-selection-result-dismiss');
+        await pressByTestId(screen, 'session-list-selection-cancel');
         expect(screen.findByTestId('session-list-selection-action-bar')).toBeNull();
+    });
+
+    it('keeps the selection after a successful action so the next action can run on the same sessions', async () => {
+        function StatefulHarness() {
+            const [pinned, setPinned] = React.useState(false);
+            const targetsByKey = React.useMemo(() => new Map<string, SessionBulkActionTarget>([
+                ['session-a', { key: 'session-a', sessionId: 'session-a', serverId: 'server-a', pinned, standing: true }],
+            ]), [pinned]);
+            return (
+                <SessionListSelectionProvider scopeKey="scope-a" visibleOrderedKeys={['session-a']}>
+                    <SelectionControls />
+                    <SessionListSelectionActionBarHost
+                        targetsByKey={targetsByKey}
+                        bulkActionContext={{
+                            setSessionPin: async ({ pinned: next }) => { setPinned(next); },
+                            setSessionAttentionStanding: async () => undefined,
+                        }}
+                    />
+                </SessionListSelectionProvider>
+            );
+        }
+        const screen = await renderScreen(<StatefulHarness />);
+        await pressByTestId(screen, 'select-session-a');
+        await pressByTestId(screen, 'session-list-selection-action-session-pin');
+
+        expect(screen.findByProps({ testID: 'session-list-selection-count' }).props['data-selected-count']).toBe(1);
+        expect(screen.findByTestId('session-list-selection-result')).toBeTruthy();
+        // The verbs re-derive from the new state and stay available for a second action.
+        expect(screen.findByTestId('session-list-selection-action-session-unpin')).toBeTruthy();
+        expect(screen.findByTestId('session-list-selection-action-session-pin')).toBeNull();
+        expect(screen.findByTestId('session-list-selection-action-session-clear-attention-standing')).toBeTruthy();
     });
 
     it('executes a bulk attention-standing action through the injected operation', async () => {
@@ -210,7 +241,7 @@ describe('SessionListSelectionActionBarHost', () => {
         expect(result.props['data-succeeded-count']).toBe(1);
     });
 
-    it('keeps failed targets selected after a partial bulk result', async () => {
+    it('keeps the whole selection after a partial result and narrows to the failures on request', async () => {
         const screen = await renderScreen(<ActionBarHarness />);
 
         await pressByTestId(screen, 'select-all-sessions');
@@ -221,9 +252,11 @@ describe('SessionListSelectionActionBarHost', () => {
         expect(result.props['data-succeeded-count']).toBe(1);
         expect(result.props['data-failed-count']).toBe(1);
         expect(result.props['data-skipped-count']).toBe(0);
+        expect(screen.findByProps({ testID: 'session-list-selection-count' }).props['data-selected-count']).toBe(2);
 
-        const count = screen.findByProps({ testID: 'session-list-selection-count' });
-        expect(count.props['data-selected-count']).toBe(1);
+        await pressByTestId(screen, 'session-list-selection-select-failed');
+        expect(screen.findByProps({ testID: 'session-list-selection-count' }).props['data-selected-count']).toBe(1);
+        expect(screen.findByTestId('session-list-selection-select-failed')).toBeNull();
     });
 
     it('reports destination lookup failures and keeps the selection for retry', async () => {
@@ -344,6 +377,10 @@ describe('SessionListSelectionActionBarHost', () => {
 
         const progress = screen.findByProps({ testID: 'session-list-selection-progress' });
         expect(progress.props['data-action-id']).toBe(SESSION_BULK_ACTION_IDS.stop);
+        // One way out while running: Stop. Select all and Cancel step aside.
+        expect(screen.findByTestId('session-list-selection-cancel-running')).toBeTruthy();
+        expect(screen.findByTestId('session-list-selection-cancel')).toBeNull();
+        expect(screen.findByTestId('session-list-selection-select-all-visible')).toBeNull();
 
         await act(async () => {
             resolveStop?.();
@@ -353,6 +390,27 @@ describe('SessionListSelectionActionBarHost', () => {
 
         const result = screen.findByProps({ testID: 'session-list-selection-result' });
         expect(result.props['data-succeeded-count']).toBe(1);
+        expect(screen.findByProps({ testID: 'session-list-selection-count' }).props['data-selected-count']).toBe(1);
+    });
+
+    it('draws the bar on an opaque surface so list rows never read through it', async () => {
+        const screen = await renderScreen(<ActionBarHarness />);
+        await pressByTestId(screen, 'select-session-a');
+
+        const style = flattenStyle(screen.findByTestId('session-list-selection-action-bar')!.props.style);
+        expect(style.backgroundColor).toBeTruthy();
+        expect(style).not.toHaveProperty('backdropFilter');
+        expect(style).not.toHaveProperty('WebkitBackdropFilter');
+    });
+
+    it('keeps the actions on one scrollable row on tall phones', async () => {
+        Platform.OS = 'ios';
+        vi.mocked(useWindowDimensions).mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+        const screen = await renderScreen(<ActionBarHarness />);
+
+        await pressByTestId(screen, 'select-session-a');
+
+        expect(screen.findByProps({ testID: 'session-list-selection-actions-scroll' })).toBeTruthy();
     });
 
     it('floats above the measured bottom chrome so its actions are not hidden behind the tab bar', async () => {

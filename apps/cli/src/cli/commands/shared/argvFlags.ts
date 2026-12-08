@@ -38,13 +38,18 @@ export function readCommandPositionals(
   return positionals;
 }
 
-export function readFlagValue(argv: readonly string[], flag: string): string | null {
+export function readFlagValue(
+  argv: readonly string[],
+  flag: string,
+  options?: Readonly<{ preserveWhitespace?: boolean }>,
+): string | null {
   const idx = argv.findIndex((value) => value === flag);
   if (idx < 0) return null;
   const raw = argv[idx + 1];
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (!trimmed) return null;
+  return options?.preserveWhitespace ? raw : trimmed;
 }
 
 export function readIntFlagValue(

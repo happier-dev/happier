@@ -30,6 +30,7 @@ const HEADER_HORIZONTAL_PADDING_PX = 8;
 
 interface ChatHeaderViewProps {
     title: string;
+    onTitlePress?: () => void;
     subtitle?: string;
     subtitleEllipsizeMode?: 'head' | 'tail';
     badges?: ReadonlyArray<string>;
@@ -62,6 +63,7 @@ interface ChatHeaderViewProps {
 
 export const ChatHeaderView = React.memo(function ChatHeaderView({
     title,
+    onTitlePress,
     subtitle,
     subtitleEllipsizeMode = 'tail',
     badges,
@@ -85,6 +87,7 @@ export const ChatHeaderView = React.memo(function ChatHeaderView({
     const sessionScreenTestIdsEnabled = useSessionScreenTestIdsEnabled();
     const backButtonTestId = resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-header-back');
     const avatarButtonTestId = resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-header-avatar');
+    const renameTitleTestId = resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-header-rename-title');
     const shouldUseWebSubtitleStartEllipsis = subtitleEllipsizeMode === 'head' && Platform.OS === 'web';
     const identityMode = useSetting('sessionHeaderIdentityDisplay');
 
@@ -129,6 +132,17 @@ export const ChatHeaderView = React.memo(function ChatHeaderView({
             navigation.goBack();
         }
     };
+
+    const titleText = (
+        <Text
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            accessibilityRole={onTitlePress ? undefined : 'header'}
+            style={[styles.title, { color: theme.colors.chrome.header.foreground, ...Typography.default('semiBold') }]}
+        >
+            {title}
+        </Text>
+    );
 
     return (
         <View style={[styles.container, { paddingTop: includeTopInset ? insets.top : 0, backgroundColor: theme.colors.surface.base }]}>
@@ -175,20 +189,20 @@ export const ChatHeaderView = React.memo(function ChatHeaderView({
                 ) : null}
 
                 <View style={styles.titleContainer}>
-                    <Text
-                        numberOfLines={1}
-                        ellipsizeMode="tail"
-                        accessibilityRole="header"
-                        style={[
-                            styles.title,
-                            {
-                                color: theme.colors.chrome.header.foreground,
-                                ...Typography.default('semiBold'),
-                            },
-                        ]}
-                    >
-                        {title}
-                    </Text>
+                    {onTitlePress ? (
+                        <View accessibilityRole="header" style={styles.titleRow}>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={title}
+                                accessibilityHint={t('sessionInfo.renameSession')}
+                                onPress={onTitlePress}
+                                testID={renameTitleTestId}
+                                style={({ pressed }) => (pressed ? styles.titlePressed : undefined)}
+                            >
+                                {titleText}
+                            </Pressable>
+                        </View>
+                    ) : titleText}
                     {badges?.length || subtitle ? (
                         <View style={styles.metadataRow}>
                             {subtitle ? (
@@ -297,6 +311,12 @@ const styles = StyleSheet.create(() => ({
         justifyContent: 'center',
         alignItems: 'flex-start',
         minWidth: 0,
+    },
+    titleRow: {
+        width: '100%',
+    },
+    titlePressed: {
+        opacity: 0.7,
     },
     metadataRow: {
         flexDirection: 'row',

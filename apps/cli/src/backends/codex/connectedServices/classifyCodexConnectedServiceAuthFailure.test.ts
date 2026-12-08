@@ -70,6 +70,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
     let acceptedIssue: SessionRuntimeIssueV1 | null = null;
     let notifiedClassification: unknown = null;
     let failureSettled = false;
+    let reporting: ReturnType<typeof reportConnectedServiceRuntimeAuthFailureToDaemon> | null = null;
     const lifecycle = createSessionTurnLifecycle({
       sessionId: 'codex-blocked-failure-write',
       enqueueSessionTurn: async (mutation) => {
@@ -97,7 +98,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
       ensureBackend: async () => backend,
       hooks: {
         onTurnFailure: createCodexRuntimeAuthFailureTurnHook(async (acceptedClassification) => {
-          await reportConnectedServiceRuntimeAuthFailureToDaemon({
+          reporting = reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId: 'codex-blocked-failure-write', classification: acceptedClassification,
             reportOutboxDir: outboxDir,
             notify: async (body) => {
@@ -107,6 +108,7 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
               } };
             },
           });
+          await reporting;
         }),
       },
     });
@@ -126,6 +128,9 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
       releaseWrite();
       await failure;
       await runtime.reset();
+      // The accepted-failure hook runs independently of the durable turn write.
+      // Its outbox work must finish before this fixture removes the directory.
+      await reporting;
       resetConnectedServiceRuntimeAuthFailureReportDedupeForTests();
       await removeTempDir(outboxDir);
     }
@@ -454,6 +459,22 @@ describe('classifyCodexConnectedServiceAuthFailure', () => {
       kind: 'usage_limit',
       source: 'structured_provider_error',
     });
+  });
+
+  it('classifies Codex API spend limits as usage limits with their spend scope', () => {
+    // codex app-server-protocol v2 `CodexErrorInfo` (shared.rs) and core `protocol/src/error.rs`
+    // `APISpendLimitExceeded(SpendLimitScope::{ApiKey,Project,Organization})` (sol S2 Codex #2).
+    const classify = (codexErrorInfo: string) => classifyCodexConnectedServiceAuthFailure({
+      providerErrorPath: true,
+      error: { error: { codexErrorInfo, message: 'request failed' } },
+      serviceId: 'openai',
+      profileId: 'work',
+      groupId: 'pool',
+    });
+
+    expect(classify('apiKeySpendLimitExceeded')).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' });
+    expect(classify('organizationSpendLimitExceeded')).toMatchObject({ kind: 'usage_limit', quotaScope: 'organization' });
+    expect(classify('project_spend_limit_exceeded')).toMatchObject({ kind: 'usage_limit', quotaScope: 'unknown' });
   });
 
   it('recognizes the observed Codex usage-limit message only on provider error paths', () => {

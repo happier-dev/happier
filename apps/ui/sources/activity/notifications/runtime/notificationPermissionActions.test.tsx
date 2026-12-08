@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AppState, Platform } from 'react-native';
 import { AccountProfileSchema, PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol';
-import { createOkFetchResponse, createReactNativeAppStateEmitter, createServerFetchWithReachabilityProbe, getServerFetchUrl, renderHook, flushHookEffects } from '@/dev/testkit';
+import { createDeferred, createOkFetchResponse, createReactNativeAppStateEmitter, createServerFetchWithReachabilityProbe, getServerFetchUrl, renderHook, flushHookEffects } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import * as profiles from '@/sync/domains/server/serverProfiles';
 import { parseNotificationTap } from '../notificationRouting';
@@ -27,6 +27,8 @@ const boundary = vi.hoisted(() => ({
     completeConnection: null as null | (() => void),
     listener: null as null | ((response: unknown) => void),
     lastResponse: null as unknown,
+    presented: vi.fn<() => Promise<unknown[]>>(),
+    dismiss: vi.fn<(id: string) => Promise<void>>(),
     nativeListeners: new Map<string, (event: unknown) => void>(),
     nativePending: vi.fn<() => Promise<unknown[]>>(),
     nativeClaim: vi.fn<(deliveryId: string) => Promise<boolean>>(),
@@ -59,6 +61,8 @@ vi.mock('expo-notifications', () => ({
     DEFAULT_ACTION_IDENTIFIER: 'expo.modules.notifications.actions.DEFAULT',
     getLastNotificationResponseAsync: async () => boundary.lastResponse,
     clearLastNotificationResponseAsync: async () => { boundary.lastResponse = null; },
+    getPresentedNotificationsAsync: () => boundary.presented(),
+    dismissNotificationAsync: (id: string) => boundary.dismiss(id),
     addNotificationResponseReceivedListener: (listener: (response: unknown) => void) => {
         boundary.listener = listener;
         return { remove: () => { boundary.listener = null; } };
@@ -132,6 +136,8 @@ describe('Native notification permission entry points', () => {
         boundary.connect.mockClear();
         boundary.completeConnection = null;
         boundary.lastResponse = null;
+        boundary.presented.mockReset().mockResolvedValue([]);
+        boundary.dismiss.mockReset().mockResolvedValue(undefined);
         boundary.nativeListeners.clear();
         boundary.nativePending.mockReset().mockResolvedValue([]);
         boundary.nativeClaim.mockReset().mockResolvedValue(true);
@@ -168,6 +174,42 @@ describe('Native notification permission entry points', () => {
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
+    });
+
+    it.each(['permission', 'question'] as const)('dismisses the confirmed background %s notification without loaded session state and preserves a newer occurrence', async (kind) => {
+        const current = response(kind === 'permission' ? PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1 : PUSH_NOTIFICATION_ACTION_IDS.questionChoice1V1);
+        const data = { ...current.notification.request.content.data, accountId: 'account', kind: kind === 'permission' ? 'permission' : 'user_action',
+            ...(kind === 'question' ? { questionAnswerV1: { kind: 'choices', questionKey: 'Which?', values: ['main'] } } : {}) };
+        const pressed = { ...current, notification: { request: { ...current.notification.request, content: { data: { ...data, accountId: kind === 'permission' ? undefined : data.accountId } } } } };
+        boundary.presented.mockResolvedValue([
+            { request: { identifier: 'settled-copy', content: { data } } },
+            { request: { identifier: current.notification.request.identifier, content: { data: { ...data, occurrenceId: 'newer-occurrence' } } } },
+            { request: { identifier: 'foreign', content: { data: { ...data, accountId: 'another-account' } } } },
+        ]);
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ sessions: {} });
+        let acknowledge!: (result: unknown) => void;
+        boundary.rpc.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve; }));
+        const execution = handleNotificationBackgroundTask({ data: pressed });
+        await vi.waitFor(() => expect(boundary.rpc).toHaveBeenCalledTimes(1));
+        expect(boundary.dismiss).not.toHaveBeenCalled();
+        acknowledge({ ok: true, result: { ok: true } });
+        await expect(execution).resolves.toMatchObject({ status: 'confirmed' });
+        expect(boundary.dismiss.mock.calls.map(([id]) => id)).toEqual(['settled-copy']);
+        boundary.dismiss.mockClear();
+        boundary.dismiss.mockRejectedValueOnce(new Error('native cleanup unavailable'));
+        await expect(executeNotificationPermissionAction(parsed(pressed))).resolves.toMatchObject({ status: 'confirmed' });
+        expect(boundary.rpc).toHaveBeenCalledTimes(1);
+    });
+
+    it('retains a notification when its permission action is rejected by the agent', async () => {
+        const current = response();
+        const data = { ...current.notification.request.content.data, accountId: 'account', kind: 'permission' };
+        const pressed = { ...current, notification: { request: { ...current.notification.request, content: { data } } } };
+        boundary.presented.mockResolvedValue([pressed.notification]);
+        boundary.rpc.mockResolvedValue({ ok: true, result: { ok: false, errorCode: 'permission_request_expired' } });
+        await expect(handleNotificationBackgroundTask({ data: pressed })).resolves.toMatchObject({ status: 'rejected' });
+        expect(boundary.dismiss).not.toHaveBeenCalled();
     });
 
     it('executes a foreground press even with task registration and coalesces the task race', async () => {
@@ -730,6 +772,61 @@ describe('Native notification permission entry points', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('refuses an explicit session URL for a replaced Account before changing Home', async () => {
+        const current = response('expo.modules.notifications.actions.DEFAULT');
+        const hinted = { ...current, notification: { request: { ...current.notification.request,
+            content: { data: { ...current.notification.request.content.data,
+                accountId: 'account', url: '/session/session/info?jumpSeq=3' } } } } };
+        await TokenStorage.setCredentials({ token: token('replacement-account') });
+        const other = profiles.upsertServerProfile({ serverUrl: 'https://other.example.test', name: 'Other' });
+        profiles.setActiveServerId(other.id, { scope: 'device' });
+        await TokenStorage.setCredentials({ token: token('other-account') });
+        const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }));
+        try {
+            await act(async () => { boundary.listener?.(hinted); });
+            await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledTimes(1));
+            expect(profiles.getActiveServerSnapshot().serverId).toBe(other.id);
+            expect(boundary.push).not.toHaveBeenCalled();
+            expect(boundary.navigate).not.toHaveBeenCalled();
+            expect(boundary.rpc).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([true, false])('keeps a newer Expo session click after an older explicit URL Home switch finishes (Account-bound: %s)', async (accountBound) => {
+        const { getPendingNotificationNav } = await import('@/sync/domains/pending/pendingNotificationNav');
+        const current = response('expo.modules.notifications.actions.DEFAULT', 'older-explicit-session');
+        const explicitRoute = '/session/older/info?jumpSeq=3';
+        const older = { ...current, notification: { request: { ...current.notification.request,
+            content: { data: { ...current.notification.request.content.data,
+                ...(accountBound ? { accountId: 'account' } : {}), url: explicitRoute } } } } };
+        const newer = response('expo.modules.notifications.actions.DEFAULT', 'newer-generated-session');
+        const newerSession = { ...newer, notification: { request: { ...newer.notification.request,
+            content: { data: { ...newer.notification.request.content.data, sessionId: 'newer', accountId: 'account' } } } } };
+        const other = profiles.upsertServerProfile({ serverUrl: 'https://other.example.test', name: 'Other' });
+        profiles.setActiveServerId(other.id, { scope: 'device' });
+        await TokenStorage.setCredentials({ token: token('other-account') });
+        const refreshStarted = createDeferred<void>();
+        const releaseRefresh = createDeferred<void>();
+        const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true,
+            refreshAuth: async () => { refreshStarted.resolve(); await releaseRefresh.promise; },
+        }));
+        try {
+            await act(async () => { boundary.listener?.(older); });
+            await refreshStarted.promise;
+            await act(async () => { boundary.listener?.(newerSession); });
+            await vi.waitFor(() => expect(boundary.navigate).toHaveBeenCalledTimes(1));
+            expect(String(boundary.navigate.mock.calls[0]?.[0])).toContain('/session/newer?');
+            expect(getPendingNotificationNav()).toBeNull();
+            await act(async () => { releaseRefresh.resolve(); });
+            await flushHookEffects();
+            expect(boundary.push).not.toHaveBeenCalled();
+            expect(boundary.navigate).toHaveBeenCalledTimes(1);
+        } finally {
+            releaseRefresh.resolve();
+            await hook.unmount();
+        }
+    });
+
     it('keeps Add Home presentation for supplied Account session notifications without admitting session content', async () => {
         const current = response('expo.modules.notifications.actions.DEFAULT');
         const unknownHome = 'https://unsaved.example.test';
@@ -742,6 +839,19 @@ describe('Native notification permission entry points', () => {
             expect(boundary.navigate).not.toHaveBeenCalled();
             expect(boundary.rpc).not.toHaveBeenCalled();
         } finally { await hook.unmount(); }
+    });
+
+    it('keeps live taps and permission actions working after restoring pending navigation', async () => {
+        const { setPendingNotificationNav, clearPendingNotificationNav } = await import('@/sync/domains/pending/pendingNotificationNav');
+        setPendingNotificationNav({ serverUrl, route: '/session/previous', accountId: 'account' });
+        const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }));
+        try {
+            await vi.waitFor(() => expect(boundary.push).toHaveBeenCalledWith('/session/previous'));
+            await act(async () => { boundary.listener?.(response('expo.modules.notifications.actions.DEFAULT')); });
+            expectSessionNavigationToServer(profiles.getActiveServerSnapshot().serverId);
+            await act(async () => { boundary.listener?.(response()); });
+            await vi.waitFor(() => expect(boundary.rpc).toHaveBeenCalledTimes(1));
+        } finally { await hook.unmount(); clearPendingNotificationNav(); }
     });
 
     it('navigates to the session for a saved cold-start response without executing it', async () => {
@@ -891,6 +1001,8 @@ describe('Native notification permission entry points', () => {
         Platform.OS = 'ios';
         const { setPendingNotificationAction, getPendingNotificationAction } = await import('@/sync/domains/pending/pendingNotificationAction');
         setPendingNotificationAction({ serverUrl, sessionId: 'session', requestId: 'request', action: 'allow' });
+        const { setPendingNotificationNav, clearPendingNotificationNav } = await import('@/sync/domains/pending/pendingNotificationNav');
+        setPendingNotificationNav({ serverUrl, route: '/session/other-saved-session' });
         boundary.navigate.mockImplementationOnce(() => { throw new Error('navigation unavailable'); });
         const error = vi.spyOn(console, 'error').mockImplementation(() => {});
         const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }));
@@ -898,12 +1010,15 @@ describe('Native notification permission entry points', () => {
             await flushHookEffects();
             expectSessionNavigationToServer(profiles.getActiveServerSnapshot().serverId);
             expect(error).toHaveBeenCalled();
+            expect(boundary.push).not.toHaveBeenCalledWith('/session/other-saved-session');
+            expect(boundary.listener).toEqual(expect.any(Function));
+            clearPendingNotificationNav();
             expect(getPendingNotificationAction()).toBeNull();
             expect(boundary.rpc).not.toHaveBeenCalled();
         } finally { await hook.unmount(); }
     });
 
-    it('offers pending-request review only after foregrounding a legacy unknown recovery notice', async () => {
+    it.each([false, true])('offers pending-request review only after foregrounding a legacy unknown recovery notice (navigation failure: %s)', async (navigationFails) => {
         const emitter = createReactNativeAppStateEmitter('background');
         const restoreAppState = emitter.install(AppState);
         const { MMKV } = await import('react-native-mmkv');
@@ -921,8 +1036,10 @@ describe('Native notification permission entry points', () => {
             const review = boundary.alert.mock.calls[0]?.[2]?.find((button) => button.onPress);
             expect(review?.onPress).toEqual(expect.any(Function));
             expect(boundary.push).not.toHaveBeenCalled();
+            if (navigationFails) boundary.push.mockImplementationOnce(() => { throw new Error('Inbox navigation unavailable'); });
             await act(async () => { review?.onPress?.(); });
             await vi.waitFor(() => expect(boundary.push).toHaveBeenCalledWith('/(app)/inbox'));
+            await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledTimes(navigationFails ? 2 : 1));
             expect(boundary.rpc).not.toHaveBeenCalled();
             expect(consumeNotificationPermissionRecoveryNeeded()).toBe(false);
         } finally { await hook.unmount(); restoreAppState(); }
@@ -951,16 +1068,58 @@ describe('Native notification permission entry points', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('refuses known recovery after its saved Home credentials change Account before review', async () => {
+    it('keeps a newer Expo session click after an older recovery Review Home switch finishes', async () => {
         const target = await resolveNotificationPermissionTarget(serverUrl);
-        expect(target).not.toBeNull();
+        if (!target) throw new Error('Fixture recovery target unavailable');
+        markNotificationPermissionRecoveryNeeded(target);
+        const other = profiles.upsertServerProfile({ serverUrl: 'https://other.example.test', name: 'Other' });
+        profiles.setActiveServerId(other.id, { scope: 'device' });
+        await TokenStorage.setCredentials({ token: token('other-account') });
+        const refreshStarted = createDeferred<void>();
+        const releaseRefresh = createDeferred<void>();
+        const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true,
+            refreshAuth: async () => { refreshStarted.resolve(); await releaseRefresh.promise; },
+        }));
+        try {
+            await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledTimes(1));
+            const review = boundary.alert.mock.calls[0]?.[2]?.find((button) => button.onPress);
+            expect(review?.onPress).toEqual(expect.any(Function));
+            await act(async () => { review?.onPress?.(); });
+            await refreshStarted.promise;
+            const current = response('expo.modules.notifications.actions.DEFAULT', 'newer-after-recovery');
+            const newer = { ...current, notification: { request: { ...current.notification.request,
+                content: { data: { ...current.notification.request.content.data, accountId: target.accountId, sessionId: 'newer' } } } } };
+            await act(async () => { boundary.listener?.(newer); });
+            await vi.waitFor(() => expect(boundary.navigate).toHaveBeenCalledTimes(1));
+            expect(String(boundary.navigate.mock.calls[0]?.[0])).toContain('/session/newer?');
+            await act(async () => { releaseRefresh.resolve(); });
+            await flushHookEffects();
+            expect(boundary.push).not.toHaveBeenCalled();
+            expect(boundary.navigate).toHaveBeenCalledTimes(1);
+            expect(boundary.alert).toHaveBeenCalledTimes(1);
+            expect(boundary.rpc).not.toHaveBeenCalled();
+        } finally {
+            releaseRefresh.resolve();
+            await hook.unmount();
+        }
+    });
+
+    it.each(['Account', 'Home identity'] as const)('refuses known recovery after its saved %s changes before review', async (changedScope) => {
+        const target = await resolveNotificationPermissionTarget(serverUrl);
+        if (!target) throw new Error('Fixture recovery target unavailable');
         markNotificationPermissionRecoveryNeeded(target);
         const hook = await renderHook(() => useNotificationResponseRouting({ enabled: true, refreshAuth: async () => {} }));
         try {
             await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledTimes(1));
             const review = boundary.alert.mock.calls[0]?.[2]?.find((button) => button.onPress);
             expect(review?.onPress).toEqual(expect.any(Function));
-            await TokenStorage.setCredentials({ token: token('replacement-account') });
+            if (changedScope === 'Account') {
+                await TokenStorage.setCredentials({ token: token('replacement-account') });
+            } else {
+                const changed = profiles.setServerProfileIdentityForUrl(serverUrl, 'srv_replacement_notification_identity');
+                expect(changed?.serverIdentityId).toBe('srv_replacement_notification_identity');
+                expect(profiles.getServerProfileById(target.serverId)?.serverUrl).toBe(serverUrl);
+            }
             await act(async () => { review?.onPress?.(); });
             await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledTimes(2));
             expect(boundary.push).not.toHaveBeenCalled();

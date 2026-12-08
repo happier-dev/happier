@@ -1,3 +1,4 @@
+import { getSessionListViewportDemandedIds } from '@/sync/domains/session/listing/sessionListViewportDemand';
 import {
     V2SessionListResponseSchema,
     isSessionEncryptionModeAllowedByClientRequirement,
@@ -17,12 +18,11 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import {
     buildSessionListRenderableFromSession,
     readRollbackEligibleTurnStarts,
-    type SessionListRenderableMetadata,
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resolveSessionRuntimePresenceFields } from '@/sync/domains/session/attention/deriveSessionRuntimePresentationState';
 import { resolveSessionPresence } from '@/sync/domains/session/sessionLifecycleProjection';
 import type { SessionListCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
-import { isSessionListCacheEntryMetadataUsable } from '@/sync/domains/state/warmCacheAdapters';
+import { readSessionListRenderableMetadataFromCacheEntry } from '@/sync/domains/state/warmCacheAdapters';
 import {
     createSessionDataKeyHydrationPlan,
     hydrateSessionDataKeys,
@@ -64,6 +64,8 @@ type HydratedSession = Omit<Session, 'presence'> & {
     metadataUnavailable?: boolean;
 };
 export type SessionListFetchResult = Readonly<{
+    /** Recheck immediately before using the result after another await. */
+    current: boolean;
     sessionIds: string[];
     nextCursor: string | null;
     hasNext: boolean;
@@ -104,20 +106,20 @@ const DEFAULT_SESSION_LIST_PATH = '/v2/sessions';
 const NO_SERVER_ID_ABORT_KEY = '__default__';
 const DEFAULT_BACKGROUND_HYDRATION_APPLY_BATCH_SIZE = 4;
 const DEFAULT_BACKGROUND_HYDRATION_APPLY_FLUSH_DELAY_MS = 64;
-const activeSessionListDataKeyHydrationControllers = new WeakMap<SessionDataKeyHydrationEncryption, Map<string, AbortController>>();
+type ActiveSessionListFetch = { cursor: string; controller: AbortController; acquired: boolean };
+type SessionListFetchScope = {
+    latestAcquisition: ActiveSessionListFetch | null;
+    activePages: Map<string, ActiveSessionListFetch>;
+};
+const sessionListFetchScopes = new WeakMap<SessionDataKeyHydrationEncryption, Map<string, SessionListFetchScope>>();
 
-function normalizeSessionListAbortKey(params: Readonly<{
+function normalizeSessionListAbortScope(params: Readonly<{
     serverId?: string | null;
     sessionListPath?: string;
-    sessionListCursor?: string | null;
-    sessionListPageSize?: number;
-    sessionListMaxPages?: number;
-    includeActiveSessionRows?: boolean;
-    sessionListScope?: 'account' | 'required';
 }>): string {
     const serverId = String(params.serverId ?? '').trim() || NO_SERVER_ID_ABORT_KEY;
     const sessionListPath = String(params.sessionListPath ?? '').trim() || DEFAULT_SESSION_LIST_PATH;
-    return `${serverId}\u0000${sessionListPath}\u0000${params.sessionListScope ?? 'account'}`;
+    return `${serverId}\u0000${sessionListPath}`;
 }
 
 function createSessionListDataKeyHydrationAbortController(params: Readonly<{
@@ -125,19 +127,62 @@ function createSessionListDataKeyHydrationAbortController(params: Readonly<{
     serverId?: string | null;
     sessionListPath?: string;
     sessionListScope?: 'account' | 'required';
-}>): AbortController {
-    let controllers = activeSessionListDataKeyHydrationControllers.get(params.encryption);
-    if (!controllers) {
-        controllers = new Map();
-        activeSessionListDataKeyHydrationControllers.set(params.encryption, controllers);
+    sessionListCursor?: string | null;
+}>): SessionListDataKeyHydrationLease {
+    // Required-only reads may prove different rows for different callers. A later
+    // read of one row cannot supersede the earlier caller's other required rows.
+    if (params.sessionListScope === 'required') {
+        return { controller: new AbortController(), isLatest: () => true, finishAcquisition: () => {}, release: () => {} };
     }
-
-    const key = normalizeSessionListAbortKey(params);
-    controllers.get(key)?.abort();
-    const controller = new AbortController();
-    controllers.set(key, controller);
-    return controller;
+    let scopes = sessionListFetchScopes.get(params.encryption);
+    if (!scopes) {
+        scopes = new Map();
+        sessionListFetchScopes.set(params.encryption, scopes);
+    }
+    const scopeKey = normalizeSessionListAbortScope(params);
+    let scope = scopes.get(scopeKey);
+    if (!scope) {
+        scope = { latestAcquisition: null, activePages: new Map() };
+        scopes.set(scopeKey, scope);
+    }
+    const fetchScope = scope;
+    const cursor = String(params.sessionListCursor ?? '').trim();
+    const previousAcquisition = fetchScope.latestAcquisition;
+    const previousPage = fetchScope.activePages.get(cursor);
+    const fetch = { cursor, controller: new AbortController(), acquired: false };
+    fetchScope.latestAcquisition = fetch;
+    fetchScope.activePages.set(cursor, fetch);
+    const release = (attempt: ActiveSessionListFetch) => {
+        if (fetchScope.activePages.get(attempt.cursor) === attempt) {
+            fetchScope.activePages.delete(attempt.cursor);
+        }
+    };
+    // Keep superseding in-flight reads and same-page retries. An acquired page's
+    // deferred rows still need to finish when a different page is read.
+    if (previousAcquisition && !previousAcquisition.acquired) {
+        release(previousAcquisition);
+        previousAcquisition.controller.abort();
+    }
+    previousPage?.controller.abort();
+    return {
+        controller: fetch.controller,
+        isLatest: () => fetchScope.latestAcquisition === fetch,
+        finishAcquisition: () => { fetch.acquired = true; },
+        release: () => release(fetch),
+    };
 }
+
+type SessionListDataKeyHydrationLease = Readonly<{
+    controller: AbortController;
+    isLatest: () => boolean;
+    finishAcquisition: () => void;
+    release: () => void;
+}>;
+
+type SessionListFetchLifetime = {
+    lease: SessionListDataKeyHydrationLease | null;
+    backgroundHydration: Promise<unknown> | null;
+};
 
 function buildSessionListInitialPath(params: {
     includeActiveRows: boolean;
@@ -244,19 +289,7 @@ function buildRenderableFromRowAndCache(
         && currentRenderable.metadata != null;
     const currentAgentStateMatches = row.encryptionMode === 'plain'
         && currentRenderable?.agentStateVersion === row.agentStateVersion;
-    const metadataFromCache: SessionListRenderableMetadata | null = isSessionListCacheEntryMetadataUsable(cachedEntry)
-        ? {
-            name: cachedEntry.name,
-            summaryText: cachedEntry.summaryText ?? null,
-            path: cachedEntry.path,
-            homeDir: cachedEntry.homeDir ?? null,
-            host: cachedEntry.host ?? null,
-            machineId: cachedEntry.machineId ?? null,
-            flavor: cachedEntry.flavor ?? null,
-            directSessionV1: cachedEntry.directSessionV1 ?? null,
-            hiddenSystemSession: cachedEntry.hiddenSystemSession === true,
-        }
-        : null;
+    const metadataFromCache = readSessionListRenderableMetadataFromCacheEntry(cachedEntry);
     // A compact cache may predate canonical identity projection even at the same
     // metadata version. Prefer full metadata, which retains the runtime evidence.
     const useExistingSessionMetadata = existingMetadataMatches;
@@ -370,6 +403,7 @@ function buildRenderableFromRowAndCache(
         active: row.active,
         activeAt: row.activeAt,
         archivedAt: row.archivedAt ?? null,
+        cloudCopyLeftAt: row.cloudCopyLeftAt ?? null,
         pendingCount: row.pendingCount,
         pendingBlockedCount: row.pendingBlockedCount,
         pendingVersion: row.pendingVersion,
@@ -420,6 +454,7 @@ function isCurrentRenderableCompleteForWarmHydration(
     if (currentRenderable.metadataVersion < row.metadataVersion) return false;
     if (currentRenderable.agentStateVersion < row.agentStateVersion) return false;
     if ((currentRenderable.archivedAt ?? null) !== (row.archivedAt ?? null)) return false;
+    if ((currentRenderable.cloudCopyLeftAt ?? null) !== (row.cloudCopyLeftAt ?? null)) return false;
     if ((currentRenderable.runtimeActivityState ?? null) !== (row.runtimeActivityState ?? null)) return false;
     if ((currentRenderable.runtimeActivityActiveCount ?? null) !== (row.runtimeActivityActiveCount ?? null)) return false;
     if ((currentRenderable.runtimeActivityObservedAt ?? null) !== (row.runtimeActivityObservedAt ?? null)) return false;
@@ -1264,7 +1299,41 @@ function scheduleReadStateRepair(params: {
     });
 }
 
-export async function fetchAndApplySessions(params: {
+export async function fetchAndApplySessions(
+    params: Parameters<typeof fetchAndApplySessionsOnce>[0],
+): Promise<SessionListFetchResult> {
+    const lifetime: SessionListFetchLifetime = { lease: null, backgroundHydration: null };
+    let fetchFailed = true;
+    try {
+        const result = await fetchAndApplySessionsOnce(params, lifetime);
+        fetchFailed = false;
+        return result;
+    } finally {
+        const lease = lifetime.lease;
+        if (lease) {
+            // A failed run can leave hydration workers suspended (the task runner rejects on the
+            // first failure). Abort before releasing so those workers stop and a retry of the same
+            // page is not raced by them.
+            const abortAndRelease = () => {
+                lease.controller.abort();
+                lease.release();
+            };
+            const background = lifetime.backgroundHydration;
+            if (fetchFailed) {
+                abortAndRelease();
+            } else {
+                lease.finishAcquisition();
+                if (background) {
+                    void background.then(lease.release, abortAndRelease);
+                } else {
+                    lease.release();
+                }
+            }
+        }
+    }
+}
+
+async function fetchAndApplySessionsOnce(params: {
     sessionListPath?: string;
     serverUrl?: string;
     sessionListScope?: 'account' | 'required';
@@ -1309,7 +1378,7 @@ export async function fetchAndApplySessions(params: {
     repairInvalidReadStateV1: (params: { sessionId: string; sessionSeqUpperBound: number }) => Promise<void>;
     log: { log: (message: string) => void };
     clientEncryptionRequirement?: ClientEncryptionRequirement;
-}): Promise<SessionListFetchResult> {
+}, lifetime: SessionListFetchLifetime): Promise<SessionListFetchResult> {
     const { credentials, encryption, sessionDataKeys, applySessions, repairInvalidReadStateV1 } = params;
     const requiredOnly = params.sessionListScope === 'required';
     const awaitSessionListHydration = requiredOnly || params.awaitSessionListHydration === true;
@@ -1333,12 +1402,15 @@ export async function fetchAndApplySessions(params: {
     ));
     const backgroundHydrationYield = params.sessionListBackgroundHydrationYield
         ?? (() => yieldToSessionListBackgroundHydration(params.sessionListBackgroundHydrationYieldDelayMs ?? 0));
-    const dataKeyHydrationAbortController = createSessionListDataKeyHydrationAbortController({
+    const dataKeyHydrationLease = createSessionListDataKeyHydrationAbortController({
         encryption,
         serverId: params.serverId,
         sessionListPath: params.sessionListPath,
         sessionListScope: params.sessionListScope,
+        sessionListCursor: requiredOnly ? null : params.sessionListCursor ?? null,
     });
+    lifetime.lease = dataKeyHydrationLease;
+    const dataKeyHydrationAbortController = dataKeyHydrationLease.controller;
     const rawShouldContinue = params.shouldContinue ?? (() => true);
     const shouldContinue = () => {
         if (dataKeyHydrationAbortController.signal.aborted) return false;
@@ -1361,7 +1433,8 @@ export async function fetchAndApplySessions(params: {
     // further page. Anything unproven fails closed and retains omitted rows.
     let serverReportedListEnd = false;
     let source: 'v2' | 'v1' = 'v2';
-    const buildFetchResult = (): SessionListFetchResult => ({
+    const buildFetchResult = (current = shouldContinue()): SessionListFetchResult => ({
+        get current() { return current && dataKeyHydrationLease.isLatest() && rawShouldContinue(); },
         sessionIds: sessions.map((session) => session.id),
         nextCursor: nextCursorForMore,
         hasNext: hasNextForMore,
@@ -1601,7 +1674,7 @@ export async function fetchAndApplySessions(params: {
         }),
     );
     if (keyHydration.stale) {
-        return buildFetchResult();
+        return buildFetchResult(false);
     }
     const { sessionKeys, sessionEncryptionClears } = keyHydration;
     for (const sessionId of sessionEncryptionClears) {
@@ -1632,6 +1705,7 @@ export async function fetchAndApplySessions(params: {
     if (shouldApplyRenderables) {
         const priorityHydrationSessionIds = new Set([
             ...normalizeSessionListHydrationSessionIds(params.priorityHydrationSessionIds),
+            ...getSessionListViewportDemandedIds(params.serverId),
         ]);
         for (const row of sessions) {
             if (isSessionListRowAttentionHydrationPriority(row)) {
@@ -1949,6 +2023,7 @@ export async function fetchAndApplySessions(params: {
                     return results;
                 },
             );
+            lifetime.backgroundHydration = hydrationPromise;
             const logBackgroundHydrationError = (error: unknown): void => {
                 console.error('[sessionsSnapshot] Background hydration failed', error);
             };
@@ -1997,11 +2072,10 @@ export async function fetchAndApplySessions(params: {
         ),
     );
     const decryptedSessions = decryptedResults.filter((session): session is NonNullable<typeof session> => Boolean(session));
-    if (shouldContinue()) {
-        const decryptedSessionsById = new Map(decryptedSessions.map((session) => [session.id, session]));
-        for (const row of sessions) {
-            assertRequiredRowHydrated(row, decryptedSessionsById.get(row.id) ?? null);
-        }
+    if (!shouldContinue()) return buildFetchResult(false);
+    const decryptedSessionsById = new Map(decryptedSessions.map((session) => [session.id, session]));
+    for (const row of sessions) {
+        assertRequiredRowHydrated(row, decryptedSessionsById.get(row.id) ?? null);
     }
 
     const appliedSessions = applyHydratedSessions({

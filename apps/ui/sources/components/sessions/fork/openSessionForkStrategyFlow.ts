@@ -6,6 +6,7 @@ import {
     resolveSessionForkStrategyAvailability,
     type SessionForkSupportSource,
 } from '@/sync/domains/sessionFork/forkUiSupport';
+import type { SessionForkOperationRoute } from '@/sync/domains/sessionFork/sessionForkStrategy';
 import {
     resolveSessionForkReplayOptions,
     type SessionForkReplaySettingsSource,
@@ -37,6 +38,8 @@ export type OpenSessionForkStrategyFlowParams = Readonly<{
     sourceMessageId?: string | null;
     sourcePreview?: string | null;
     writeForkInitialPrompt?: boolean;
+    /** A route already chosen by the tap that opened the flow (a notice's one-tap action). */
+    initialRoute?: SessionForkOperationRoute | null;
     navigateToSession: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
     navigateToNewSession: (
         route: Readonly<{ pathname: '/new'; params: Readonly<Record<string, string>> }>,
@@ -82,6 +85,7 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
             ...replayOptions,
         },
         navigate: params.navigateToSession,
+        initialRoute: params.initialRoute ?? null,
         // Configure new Session is the one route here that continues this
         // conversation with another Agent. The decision is not re-derived here:
         // `availability.configure` IS the caller's `sessions.agentSwitching`

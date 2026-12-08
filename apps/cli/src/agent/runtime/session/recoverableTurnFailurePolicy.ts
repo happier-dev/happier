@@ -34,7 +34,8 @@ export type RecoverableTurnFailureSecondFailureDecision = Readonly<{
 
 export function resolveRecoverableTurnFailureRetryDecision(input: Readonly<{
     attemptCount: number;
-    maxRetries: number;
+    /** null delegates the bound to the containing operation's lifecycle/deadline. */
+    maxRetries: number | null;
     providerWillRetry?: boolean | null;
     failureRetryAfterMs?: number | null;
     failedTurnHadMeaningfulActivity: boolean;
@@ -60,7 +61,7 @@ export function resolveRecoverableTurnFailureRetryDecision(input: Readonly<{
         };
     }
 
-    if (normalizeAttemptCount(input.attemptCount) >= normalizeMaxRetries(input.maxRetries)) {
+    if (input.maxRetries !== null && normalizeAttemptCount(input.attemptCount) >= normalizeMaxRetries(input.maxRetries)) {
         return {
             action: 'budget_exhausted',
             suppressBackendError: false,
@@ -113,4 +114,20 @@ function normalizeMaxRetries(value: number): number {
 
 function normalizeRetryAfterMs(value: number | null | undefined): number | null {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null;
+}
+
+/**
+ * A provider's classification that its failed turn may be finished by one continuation prompt to the
+ * same session: the failure is transient and the model had already answered in that turn. `notice`
+ * is the provider-owned line the transcript shows when Happier continues.
+ */
+export type TurnFailureContinuation = Readonly<{ notice: string }>;
+
+/** The continuation a provider attached to a turn failure as `turnFailureContinuation`, if any. */
+export function readTurnFailureContinuation(error: unknown): TurnFailureContinuation | null {
+    if (!(error instanceof Error)) return null;
+    const continuation = (error as Error & { turnFailureContinuation?: unknown }).turnFailureContinuation;
+    if (!continuation || typeof continuation !== 'object') return null;
+    const notice = (continuation as { notice?: unknown }).notice;
+    return typeof notice === 'string' && notice.trim() ? { notice: notice.trim() } : null;
 }

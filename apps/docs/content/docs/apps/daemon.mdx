@@ -3,6 +3,8 @@ title: Daemon
 description: Run Happier in the background (sessions, remote control, headless servers).
 ---
 
+The preview channel no longer receives updates. For an existing `hprev` installation, [switch to stable or dev](/releases#switching-from-preview) before following its update examples.
+
 ## What is the daemon?
 
 The Happier **daemon** is a small background process that keeps Happier “available” on your machine.
@@ -86,14 +88,13 @@ happier daemon logs
 The daemon follows the CLI/runtime lane you installed on that machine:
 
 - `stable` CLI install -> stable daemon/runtime
-- `preview` CLI install -> preview daemon/runtime
+- Existing `preview` CLI installs keep their preview daemon/runtime until you switch channels; preview receives no updates.
 - `dev` CLI install -> dev daemon/runtime
 
 That means the public lane commands are:
 
 ```bash
 happier daemon install
-hprev daemon install
 hdev daemon install
 ```
 
@@ -133,13 +134,17 @@ are mid-turn or running background work are skipped, as are runners whose backgr
 from the server; restart them later with `hdev daemon restart-session-runners`. The setting is off by default, is read
 when the daemon starts, and is turned off again with `--on-update off`.
 
-Turn checks use the daemon's observed turn state. A turn that starts while the daemon is down, or whose turn
-notification fails, can be missed and interrupted by the automatic restart. Leave the setting off and restart runners
-manually when you are ready if you want to avoid this unattended interruption risk.
+In development source, runner restart commands and previews also honor an active turn restored from the runner's
+persisted session marker after daemon restart. This protection applies even with `--force-current-cli`, which selects
+the CLI version rather than overriding turn safety. A matching turn completion releases the protection.
+
+Turn checks still depend on the daemon's observed state and persisted marker. A turn that starts while the daemon is
+down, or whose turn notification fails, can be missed. Leave automatic runner restarts off if you need to avoid that
+unattended interruption risk.
 
 ### Side-by-side installs (stable vs preview vs dev)
 
-You can install all three public lanes side-by-side (`happier`, `hprev`, `hdev`) without them overwriting each other.
+Stable and dev install side by side (`happier`, `hdev`); existing retired preview installations (`hprev`) remain separate.
 
 The unsuffixed `happier` command belongs to the lane you installed first, or the one you last picked with the
 installer's `--channel`. Installing or updating another lane — including a desktop app of another lane — adds only
@@ -216,6 +221,25 @@ happier daemon uninstall
 ```
 
 On Windows, `happier daemon service paths` prints the Scheduled Task name and wrapper path.
+
+## Forward machine environment variables
+
+Starting with CLI 0.2.22, new sessions use `PLAYWRIGHT_BROWSERS_PATH` from the
+daemon's environment when it is set. To share a custom cache, configure the
+same path when installing the browsers and starting the daemon. Use an
+absolute path writable by the account running Playwright.
+
+For additional variables, set `HAPPIER_SESSION_FORWARD_ENV` to a
+comma-separated list of names and set their values in the daemon's environment.
+Explicit Profile and session values take precedence.
+
+```dotenv
+HAPPIER_SESSION_FORWARD_ENV=MY_TOOL_CACHE_DIR
+MY_TOOL_CACHE_DIR=/home/your-user/.cache/my-tool
+```
+
+Restart the daemon after changing its environment. New sessions and their tools
+can read the values you forward.
 
 ## Headless authentication (no TTY)
 

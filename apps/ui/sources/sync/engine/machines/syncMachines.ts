@@ -19,6 +19,18 @@ type SyncEncryption = {
     getMachineEncryption: (machineId: string) => MachineEncryption | null;
 };
 
+type OpenedDaemonState = Pick<Machine, 'daemonState' | 'daemonStateVersion'>;
+
+async function openDaemonState(
+    encryption: MachineEncryption,
+    version: number,
+    value: string | null | undefined,
+): Promise<OpenedDaemonState | null> {
+    if (value == null) return { daemonState: null, daemonStateVersion: version };
+    const daemonState = await encryption.decryptDaemonState(version, value);
+    return daemonState == null ? null : { daemonState, daemonStateVersion: version };
+}
+
 const warnedMachineDataEncryptionKeyFailuresByEncryption = new WeakMap<SyncEncryption, Set<string>>();
 
 /**
@@ -178,9 +190,8 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
             // Ignore stale/out-of-order update
         } else {
             try {
-                const daemonState = await machineEncryption.decryptDaemonState(daemonStateUpdate.version, daemonStateUpdate.value);
-                updatedMachine.daemonState = daemonState;
-                updatedMachine.daemonStateVersion = daemonStateUpdate.version;
+                const opened = await openDaemonState(machineEncryption, daemonStateUpdate.version, daemonStateUpdate.value);
+                if (opened) Object.assign(updatedMachine, opened);
             } catch (error) {
                 console.error(`Failed to decrypt machine daemonState for ${machineId}:`, error);
             }
@@ -420,6 +431,8 @@ export async function fetchAndApplyMachines(params: {
         }
     }
 
+    const previousMachineEncryptions = new Map(machines.map(({ id }) => [id, encryption.getMachineEncryption(id)]));
+
     // Initialize machine encryptions
     let machineEncryptionReady = true;
     try {
@@ -435,6 +448,15 @@ export async function fetchAndApplyMachines(params: {
 
     const cachedMachineDisplayEntries = params.cachedMachineDisplayEntries ?? {};
     const shouldApplyMachineDisplays = typeof params.applyMachineDisplayEntries === 'function';
+    const readUnopenedDaemonState = (machine: typeof machines[number], existing: Machine | null | undefined): OpenedDaemonState => {
+        if (machine.daemonState == null) return { daemonState: null, daemonStateVersion: machine.daemonStateVersion || 0 };
+        const previousEncryption = previousMachineEncryptions.get(machine.id);
+        if (existing && previousEncryption && !unavailableMachineIds.has(machine.id)
+            && previousEncryption === encryption.getMachineEncryption(machine.id)) {
+            return { daemonState: existing.daemonState, daemonStateVersion: existing.daemonStateVersion };
+        }
+        return { daemonState: null, daemonStateVersion: 0 };
+    };
     const needsMachineWarmHydration = (machine: typeof machines[number]): boolean => {
         const existingMachine = params.getExistingMachine?.(machine.id);
         if (!existingMachine?.metadata || existingMachine.metadataVersion !== machine.metadataVersion) {
@@ -443,7 +465,7 @@ export async function fetchAndApplyMachines(params: {
         if (cachedMachineDisplayEntries[machine.id]?.metadataVersion !== machine.metadataVersion) {
             return true;
         }
-        return typeof machine.daemonState === 'string' && machine.daemonState.length > 0;
+        return typeof machine.daemonState === 'string';
     };
 
     const buildDisplayFromRowAndCache = (machine: typeof machines[number], cachedEntry: MachineDisplayCacheEntryV1 | undefined): MachineDisplayRenderable => ({
@@ -467,8 +489,6 @@ export async function fetchAndApplyMachines(params: {
         machine: typeof machines[number],
         existingMachine: Machine | null | undefined,
     ): Machine => {
-        const hasEncryptedDaemonState = typeof machine.daemonState === 'string' && machine.daemonState.length > 0;
-        const canReadMachine = !unavailableMachineIds.has(machine.id);
         // Refresh placeholders must not erase capabilities that have already been decrypted.
         // Keep the payload's own version so socket updates can still deliver the newer envelope.
         const metadata = machine.metadata && machineEncryptionReady && !unavailableMachineIds.has(machine.id) && encryption.getMachineEncryption(machine.id)
@@ -485,10 +505,7 @@ export async function fetchAndApplyMachines(params: {
             ...readReplacementFieldsFromMachineRow(machine),
             metadataVersion: metadata && existingMachine ? existingMachine.metadataVersion : machine.metadataVersion,
             metadata,
-            daemonState: hasEncryptedDaemonState && canReadMachine ? existingMachine?.daemonState ?? null : null,
-            daemonStateVersion: hasEncryptedDaemonState && canReadMachine
-                ? existingMachine?.daemonStateVersion ?? (machine.daemonStateVersion || 0)
-                : (machine.daemonStateVersion || 0),
+            ...readUnopenedDaemonState(machine, existingMachine),
         });
     };
 
@@ -509,8 +526,7 @@ export async function fetchAndApplyMachines(params: {
                 ...readReplacementFieldsFromMachineRow(machine),
                 metadata: null,
                 metadataVersion: machine.metadataVersion,
-                daemonState: null,
-                daemonStateVersion: machine.daemonStateVersion || 0,
+                ...readUnopenedDaemonState(machine, null),
             };
         }
 
@@ -518,9 +534,8 @@ export async function fetchAndApplyMachines(params: {
             const metadata = machine.metadata
                 ? await machineEncryption.decryptMetadata(machine.metadataVersion, machine.metadata)
                 : null;
-            const daemonState = machine.daemonState
-                ? await machineEncryption.decryptDaemonState(machine.daemonStateVersion || 0, machine.daemonState)
-                : null;
+            const opened = await openDaemonState(machineEncryption, machine.daemonStateVersion || 0, machine.daemonState);
+            const retained = readUnopenedDaemonState(machine, params.getExistingMachine?.(machine.id));
 
             return {
                 id: machine.id,
@@ -533,8 +548,7 @@ export async function fetchAndApplyMachines(params: {
                 ...readReplacementFieldsFromMachineRow(machine),
                 metadata,
                 metadataVersion: machine.metadataVersion,
-                daemonState,
-                daemonStateVersion: machine.daemonStateVersion || 0,
+                ...(opened && opened.daemonStateVersion >= retained.daemonStateVersion ? opened : retained),
             };
         } catch (error) {
             console.error(`Failed to decrypt machine ${machine.id}:`, error);
@@ -549,8 +563,7 @@ export async function fetchAndApplyMachines(params: {
                 ...readReplacementFieldsFromMachineRow(machine),
                 metadata: null,
                 metadataVersion: machine.metadataVersion,
-                daemonState: null,
-                daemonStateVersion: 0,
+                ...readUnopenedDaemonState(machine, params.getExistingMachine?.(machine.id)),
             };
         }
     };
@@ -602,6 +615,7 @@ export async function fetchAndApplyMachines(params: {
         machines.map((machine) => async () => decryptMachine(machine)),
         concurrencyLimit,
     );
+    if (!shouldContinue()) return;
     const decryptedMachines = decryptedResults.filter((machine): machine is Machine => Boolean(machine));
 
     // Prefer SWR-style merges by default: do not drop machines that are missing from a

@@ -63,21 +63,23 @@ describe('admitSessionUserMessageToPendingQueue', () => {
     };
   }
 
-  it('re-seals an Agent-transition retry byte-identically for the same local id and text', async () => {
+  it.each(['dataKey', 'legacy'] as const)('re-seals an Agent-transition retry byte-identically with %s', async (encryptionVariant) => {
     const { admit, bodies } = await loadAdmit();
+    const input = { ...transitionAdmission(), ctx: { ...ctx, encryptionVariant } };
 
     // The same-Session Agent transition admits the user's own prompt and asks
     // for no delivery condition. A lost acknowledgement makes it retry with the
     // identical localId and text.
-    await expect(admit(transitionAdmission())).resolves.toEqual({ status: 'admitted' });
-    await expect(admit(transitionAdmission())).resolves.toEqual({ status: 'admitted' });
+    await expect(admit(input)).resolves.toEqual({ status: 'admitted' });
+    await expect(admit(input)).resolves.toEqual({ status: 'admitted' });
 
     const [first, retry] = bodies();
     expect(first?.ciphertext).toEqual(expect.any(String));
     expect(retry?.ciphertext).toBe(first?.ciphertext);
-    expect(decryptSessionPayload({ ctx, ciphertextBase64: String(first?.ciphertext) })).toMatchObject({
+    expect(decryptSessionPayload({ ctx: input.ctx, ciphertextBase64: String(first?.ciphertext) })).toMatchObject({
       role: 'user',
       content: { type: 'text', text: 'switch agent and continue' },
+      meta: { permissionMode: 'default', source: 'ui', sentFrom: 'cli' },
     });
   });
 

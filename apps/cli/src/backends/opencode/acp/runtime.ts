@@ -19,7 +19,6 @@ export function createOpenCodeAcpRuntime(params: {
   permissionHandler: AcpPermissionHandler;
   onThinkingChange: (thinking: boolean) => void;
   memoryRecallGuidanceEnabled?: boolean;
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
   /**
    * Return the latest permission mode intent so the next backend spawn can apply it.
@@ -49,7 +48,6 @@ export function createOpenCodeAcpRuntime(params: {
     },
     getPermissionMode: params.getPermissionMode,
     processEnv: params.processEnv,
-    pendingQueueDrainMaxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: params.providerInputConsumer,
     hooks: {
       onBeginTurn: () => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readReactNativeMmkvStubValues } from '@/dev/testkit/mocks/mmkv';
 
 type FetchChanges = typeof import('./api/session/apiChanges').fetchChanges;
@@ -161,7 +162,7 @@ function emptySessionOrganizationSnapshotResponse(): Response {
   );
 }
 
-function stubSnapshotRefreshFetch(): ReturnType<typeof vi.fn> {
+function stubSnapshotRefreshFetch(sessionListResponse?: (url: URL) => Response | Promise<Response>): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url: string =
       typeof input === 'string'
@@ -178,6 +179,7 @@ function stubSnapshotRefreshFetch(): ReturnType<typeof vi.fn> {
     if (url.includes('/v2/account/settings')) return Response.json({ content: null, version: 0 });
     if (url.includes('/v1/kv')) return Response.json({ items: [] });
     if (url.includes('/v2/sessions')) {
+      if (sessionListResponse) return sessionListResponse(new URL(url));
       return new Response(
         JSON.stringify({ sessions: [], nextCursor: null, hasNext: false }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -419,6 +421,59 @@ describe('sync socket offline tracking', () => {
     expect(runtime.changesCursor).toBe('10');
     expect(storage.getState().sessions[original.id]).toBeDefined();
     expect(storage.getState().sessionListRenderables[original.id]).toBeDefined();
+  });
+
+  it.each(['list', 'exact'] as const)('leaves superseded catch-up retryable when its %s read was pending', async (pendingRead) => {
+    upsertAndActivateServer({ serverUrl: 'http://localhost:53288', scope: 'tab' });
+    const releaseOldRead = createDeferred<void>();
+    let oldReadPending = false;
+    let listReads = 0;
+    stubSnapshotRefreshFetch(async () => {
+      const isOldRead = ++listReads === 1;
+      if (isOldRead && pendingRead === 'list') {
+        oldReadPending = true;
+        await releaseOldRead.promise;
+      }
+      return Response.json({
+        sessions: [], nextCursor: isOldRead ? 'old-next-page' : 'fresh-next-page', hasNext: true, includedActive: true,
+      });
+    });
+    apiSocketRequestMock.mockImplementation(async (path) => {
+      if (path !== '/v2/sessions/changed-row') return Response.json({}, { status: 404 });
+      oldReadPending = true;
+      await releaseOldRead.promise;
+      return Response.json({ session: {
+        id: 'changed-row', seq: 5, createdAt: 1, updatedAt: 5, active: false, activeAt: 1,
+        archivedAt: null, encryptionMode: 'plain', metadata: JSON.stringify({ path: '/workspace', host: 'localhost' }),
+        metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null, share: null,
+      } });
+    });
+    fetchChangesMock.mockResolvedValueOnce({
+      status: 'ok', changes: [{ cursor: 11, kind: 'share', entityId: 'changed-row', changedAt: 5 }], nextCursor: '11',
+    });
+    const runtime = sync as unknown as {
+      credentials: { token: string; secret: string };
+      encryption: Encryption;
+      serverID: string; changesCursor: string | null; sessionListNextCursor: string | null;
+      resumeViaChanges: (options: { accountId: string }) => Promise<unknown>;
+    };
+    runtime.credentials = { token: 'hdr.eyJzdWIiOiJ0ZXN0In0.sig', secret: 'secret' };
+    runtime.encryption = Encryption.createWithoutKeyMaterial();
+    runtime.serverID = 'test-account';
+    runtime.changesCursor = '10';
+
+    const resumed = runtime.resumeViaChanges({ accountId: 'test-account' });
+    try {
+      await expect.poll(() => oldReadPending).toBe(true);
+      await sync.refreshSessions({ awaitSessionListHydration: true });
+      expect(runtime.sessionListNextCursor).toBe('fresh-next-page');
+    } finally {
+      releaseOldRead.resolve();
+      await resumed;
+    }
+
+    expect(runtime.sessionListNextCursor).toBe('fresh-next-page');
+    expect(runtime.changesCursor).toBe('10');
   });
 
   it('paints the warm list before organization settles but completes only after newly required rows materialize', async () => {
@@ -1028,12 +1083,12 @@ describe('sync socket offline tracking', () => {
       getSessionEncryption: () => null,
     };
 
-    await expect((sync as any).fetchSessions({
+    await (sync as any).fetchSessions({
       requiredHydrationSessionIds: ['s_deleted_while_offline'],
       prioritizeSessionIds: ['s_deleted_while_offline'],
       awaitSessionListHydration: true,
       hydrationTelemetrySource: 'changesCatchUp',
-    })).resolves.toBeUndefined();
+    });
 
     expect(apiSocketRequestMock).toHaveBeenCalledWith(
       '/v2/sessions/s_deleted_while_offline',
@@ -1531,6 +1586,92 @@ describe('sync socket offline tracking', () => {
     expect(readReactNativeMmkvStubValues()).toContain('12');
     expect(readReactNativeMmkvStubValues()).not.toContain('9');
   }, 60_000);
+
+  it.each(['missing', 'cursor-gone', 'long-offline', 'ambiguous-absence', 'overlapping-required-read'] as const)(
+    'reconciles retained older list rows during %s snapshot repair before checkpointing', async (basis) => {
+      const { id: serverId } = upsertAndActivateServer({ serverUrl: 'http://localhost:53288', scope: 'tab' });
+      const session = (id: string, updatedAt: number): Session => ({
+        id, serverId, seq: 1, createdAt: updatedAt, updatedAt, meaningfulActivityAt: updatedAt,
+        active: false, activeAt: 1, archivedAt: null, encryptionMode: 'plain',
+        metadata: { path: '/workspace', host: 'localhost', name: id }, metadataVersion: 1,
+        agentState: null, agentStateVersion: 0, thinking: false, thinkingAt: 0, presence: 1,
+      });
+      const deleted = session('deleted-older-row', 10);
+      const kept = session('kept-older-row', 20);
+      const newest = session('first-page-row', 100);
+      const keptArchivedAt = basis === 'overlapping-required-read' ? 30 : null;
+      const asWireRow = (row: Session) => ({
+        ...row, metadata: JSON.stringify(row.metadata), dataEncryptionKey: null, share: null,
+      });
+      storage.getState().applySessions([deleted, kept, newest]);
+      const batches: string[][] = [];
+      const reconciliationStarted = createDeferred<void>();
+      const releaseReconciliation = createDeferred<void>();
+      stubSnapshotRefreshFetch(async (url) => {
+        if (url.searchParams.get('requiredOnly') === 'true') {
+          const ids: string[] = JSON.parse(url.searchParams.get('requiredSessionIds') ?? '[]');
+          batches.push(ids);
+          if (ids.includes(newest.id)) {
+            return Response.json({ sessions: [asWireRow(newest)], hasNext: false, nextCursor: null });
+          }
+          if (basis === 'overlapping-required-read') {
+            reconciliationStarted.resolve();
+            await releaseReconciliation.promise;
+          }
+          return Response.json({ sessions: [asWireRow({ ...kept, archivedAt: keptArchivedAt })], hasNext: false, nextCursor: null });
+        }
+        return Response.json({ sessions: [asWireRow(newest)], hasNext: true, nextCursor: 'next-page', includedActive: true });
+      });
+      if (basis === 'cursor-gone') {
+        fetchChangesMock.mockResolvedValueOnce({ status: 'cursor-gone', currentCursor: '41' });
+      }
+      fetchChangesMock.mockResolvedValue({ status: 'ok', changes: [], nextCursor: '42' });
+      fetchCurrentChangesCursorMock.mockResolvedValue({ status: 'ok', cursor: '42' });
+      apiSocketRequestMock.mockImplementation(async (path) => {
+        expect(path).toBe(`/v2/sessions/${deleted.id}`);
+        expect(runtime.changesCursor).toBe(initialCursor);
+        return Response.json({ error: basis === 'ambiguous-absence' ? 'Route not found' : 'Session not found' }, { status: 404 });
+      });
+      const runtime = sync as unknown as {
+        credentials: { token: string; secret: string };
+        encryption: Encryption;
+        serverID: string;
+        changesCursor: string | null;
+        lastSocketDisconnectedAtMs: number;
+        sessionListNextCursor: string | null;
+        resumeViaChanges: (options: { accountId: string }) => Promise<unknown>;
+        fetchSessions: (options: { sessionListScope: 'required'; requiredHydrationSessionIds: string[] }) => Promise<unknown>;
+      };
+      const initialCursor = basis === 'cursor-gone' || basis === 'long-offline' ? '40' : null;
+      runtime.credentials = { token: 'hdr.eyJzdWIiOiJ0ZXN0In0.sig', secret: 'secret' };
+      runtime.encryption = Encryption.createWithoutKeyMaterial();
+      runtime.serverID = 'test-account';
+      runtime.changesCursor = initialCursor;
+      runtime.lastSocketDisconnectedAtMs = basis === 'long-offline'
+        ? Date.now() - loadSyncTuning().messageForceSnapshotOfflineMs - 1
+        : Date.now() - 1;
+
+      const resume = runtime.resumeViaChanges({ accountId: 'test-account' });
+      if (basis === 'overlapping-required-read') {
+        await reconciliationStarted.promise;
+        try {
+          await runtime.fetchSessions({ sessionListScope: 'required', requiredHydrationSessionIds: [newest.id] });
+        } finally {
+          releaseReconciliation.resolve();
+        }
+      }
+      const result = await resume;
+
+      expect(Object.keys(storage.getState().sessionListRenderables).sort()).toEqual(
+        (basis === 'ambiguous-absence' ? [deleted.id, kept.id, newest.id] : [kept.id, newest.id]).sort(),
+      );
+      expect(storage.getState().sessionListRenderables[kept.id]?.archivedAt).toBe(keptArchivedAt);
+      expect(batches).toEqual(basis === 'overlapping-required-read' ? [[deleted.id, kept.id], [newest.id]] : [[deleted.id, kept.id]]);
+      expect(runtime.sessionListNextCursor).toBe('next-page');
+      expect(result).toMatchObject({ status: basis === 'ambiguous-absence' ? 'fallback' : 'ok' });
+      expect(runtime.changesCursor).toBe(basis === 'ambiguous-absence' ? initialCursor : '42');
+    }, 60_000,
+  );
 
   it('persists snapshot-base cursor fetch failure telemetry when cursor-gone repair cannot capture /v2/cursor', async () => {
     upsertAndActivateServer({ serverUrl: 'http://localhost:53288', scope: 'tab' });

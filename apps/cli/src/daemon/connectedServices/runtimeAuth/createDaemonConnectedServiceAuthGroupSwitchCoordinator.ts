@@ -1,9 +1,8 @@
+import type { ConnectedServiceProfileHealth } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import {
   ConnectedServiceIdSchema,
-  isConnectedServiceCredentialHealthStatusReconnectRequired,
   type ConnectedServiceAuthGroupV1,
   type ConnectedServiceAuthGroupMemberStateV1,
-  type ConnectedServiceCredentialHealthStatusV1,
   type ConnectedServiceCredentialRevisionV1,
   type ConnectedServiceId,
 } from '@happier-dev/protocol';
@@ -31,6 +30,7 @@ import type { ConnectedServiceSessionAuthSwitchReason } from './connectedService
 import { ConnectedServiceAuthGroupRuntimeStateRevisionConflictError } from '@/api/connectedServices/connectedServiceCredentialApi';
 import type { ConnectedServiceAuthGroupCandidatePreparationResult } from '../refresh/prepareConnectedServiceAuthGroupCandidateForSwitch';
 import type { AutomaticQuotaResetContext, ConnectedServiceGroupQuotaProbeResult, ConnectedServiceQuotaRecoveryCreditConsumeResult } from '../quotas/ConnectedServiceQuotasCoordinator';
+import { logger } from '@/ui/logger';
 
 type AuthGroupApi = Readonly<{
   getConnectedServiceAuthGroup(input: Readonly<{
@@ -64,13 +64,6 @@ type AuthGroupApi = Readonly<{
     expectedGeneration: number;
     expectedRuntimeStateRevision?: number;
   }>): Promise<ConnectedServiceAuthGroupV1>;
-  listConnectedServiceProfiles?(input: Readonly<{ serviceId: ConnectedServiceId }>): Promise<Readonly<{
-    serviceId: ConnectedServiceId;
-    profiles: ReadonlyArray<Readonly<{
-      profileId: string;
-      status: ConnectedServiceCredentialHealthStatusV1;
-    }>>;
-  }>>;
 }>;
 
 function readNonNegativeNumber(value: unknown): number | null {
@@ -98,15 +91,6 @@ function assertPredictiveSoftSwitchSessionApplyAllowed(input: Readonly<{
   });
 }
 
-function assertExactConnectedServiceCredentialRevision(
-  credentialRevision: ConnectedServiceCredentialRevisionV1 | null | undefined,
-): asserts credentialRevision is ConnectedServiceCredentialRevisionV1 {
-  if (credentialRevision != null) return;
-  throw createConnectedServiceAuthGenerationApplyFailureError({
-    errorCode: 'credential_revision_missing',
-  });
-}
-
 function mapConnectedServiceAuthGenerationActionToApplyMode(
   action: string | undefined,
 ): 'hot_apply' | 'restart_resume' | 'spawn_next_turn' | null {
@@ -120,17 +104,6 @@ function mapConnectedServiceAuthGenerationActionToApplyMode(
     default:
       return null;
   }
-}
-
-function mergeCredentialHealthStatus(input: Readonly<{
-  existing?: ConnectedServiceCredentialHealthStatusV1 | null;
-  profileListStatus: ConnectedServiceCredentialHealthStatusV1;
-}>): ConnectedServiceCredentialHealthStatusV1 {
-  void input.existing;
-  if (isConnectedServiceCredentialHealthStatusReconnectRequired(input.profileListStatus)) {
-    return input.profileListStatus;
-  }
-  return input.profileListStatus;
 }
 
 function resolveRetryAtMs(input: Readonly<{
@@ -195,6 +168,7 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
   accountUsageStore?: AccountUsageStoreForAuthGroupSwitchState | null;
   leases?: InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry;
   quotaFreshnessMs: number;
+  resolveRequiredModelIdsForGroup?: (input: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>) => ReadonlyArray<string>;
   consumeAvailableRecoveryCreditForProfile?: (input: Readonly<{
     serviceId: ConnectedServiceId;
     profileId: string;
@@ -247,6 +221,7 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
     reason: string;
     deadlineAtMs?: number;
   }>) => Promise<ConnectedServiceGroupQuotaProbeResult | void>;
+  resolveProjectedCredentialHealth?: (serviceId: ConnectedServiceId, profileId: string) => ConnectedServiceProfileHealth;
   resolveCredentialRevision?: (
     serviceId: ConnectedServiceId,
     profileId: string | null,
@@ -313,36 +288,30 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
           : buildConnectedServiceAuthGroupSwitchStateFromPersistedMemberState({ group });
       const state: ConnectedServiceAuthGroupSwitchState = {
         ...unresolvedState,
+        requiredModelIds: params.resolveRequiredModelIdsForGroup?.({ serviceId, groupId: input.groupId }) ?? [],
         credentialRevision: params.resolveCredentialRevision?.(
           serviceId,
           unresolvedState.activeProfileId,
         ) ?? null,
       };
-      if (typeof params.api.listConnectedServiceProfiles !== 'function') return state;
-      const profiles = await params.api.listConnectedServiceProfiles({ serviceId }).catch(() => null);
-      if (!profiles) return state;
-      const healthByProfileId = new Map(profiles.profiles.map((profile) => [profile.profileId, profile.status]));
+      const { resolveProjectedCredentialHealth } = params;
+      if (!resolveProjectedCredentialHealth) return state;
       const memberStatesByProfileId = new Map(state.memberStatesByProfileId);
-      for (const member of state.members) {
-        const healthStatus = healthByProfileId.get(member.profileId);
-        if (!healthStatus) continue;
-        const existing = memberStatesByProfileId.get(member.profileId) ?? {};
-        memberStatesByProfileId.set(member.profileId, {
-          ...existing,
-          credentialHealthStatus: mergeCredentialHealthStatus({
-            existing: existing.credentialHealthStatus,
-            profileListStatus: healthStatus,
-          }),
-        });
-      }
-      return {
-        ...state,
-        memberStatesByProfileId,
-      };
+      const members = state.members.filter(({ profileId }) => {
+        const health = resolveProjectedCredentialHealth(serviceId, profileId);
+        if (health.kind === 'present_but_unusable' || health.kind === 'usable') {
+          memberStatesByProfileId.set(profileId, {
+            ...memberStatesByProfileId.get(profileId),
+            credentialHealthStatus: health.status,
+          });
+        }
+        return health.kind !== 'confirmed_missing';
+      });
+      return { ...state, members, memberStatesByProfileId };
     },
     commitSwitch: async (input) => {
       const serviceId = ConnectedServiceIdSchema.parse(input.serviceId);
-      const group = await params.api.updateConnectedServiceAuthGroupActiveProfile({
+      let group = await params.api.updateConnectedServiceAuthGroupActiveProfile({
         serviceId,
         groupId: input.groupId,
         activeProfileId: input.toProfileId,
@@ -350,6 +319,19 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
         overrideRuntimeCooldown: true,
         switchReason: input.reason,
       });
+      // Disable only after the canonical selector has moved the active account. Disabling the
+      // active member first invokes the released server's priority-only invariant fallback and
+      // can briefly publish an exhausted account to every session in the pool.
+      if (params.api.updateConnectedServiceAuthGroupMember) {
+        for (const member of group.members) {
+          if (!member.enabled || member.profileId === group.activeProfileId
+            || member.state.autoDisabledReason !== 'model_not_entitled') continue;
+          group = await params.api.updateConnectedServiceAuthGroupMember({
+            serviceId, groupId: input.groupId, profileId: member.profileId, enabled: false,
+            expectedGeneration: group.generation,
+          });
+        }
+      }
       await params.onCommittedSwitch?.({
         serviceId,
         groupId: input.groupId,
@@ -371,7 +353,12 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
       const credentialRevision = await params.resolveCurrentCredentialRevision(
         serviceId,
         unresolvedState.activeProfileId,
-      ).catch(() => null);
+      ).catch(() => {
+        logger.warn('[ConnectedServices] Credential revision read-back failed after account switch', {
+          serviceId, profileId: unresolvedState.activeProfileId, errorCode: 'credential_revision_read_failed',
+        });
+        return null;
+      });
       return {
         ...unresolvedState,
         credentialRevision,
@@ -436,9 +423,13 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
     resolvePostApplyCredentialRevision: async (input) => await params.resolveCurrentCredentialRevision(
       ConnectedServiceIdSchema.parse(input.serviceId),
       input.activeProfileId,
-    ).catch(() => null),
+    ).catch(() => {
+      logger.warn('[ConnectedServices] Credential revision read-back failed after account application', {
+        serviceId: input.serviceId, profileId: input.activeProfileId, errorCode: 'credential_revision_read_failed',
+      });
+      return null;
+    }),
     applyGeneration: async (input) => {
-      assertExactConnectedServiceCredentialRevision(input.credentialRevision);
       if (input.sessionId && params.applyConnectedServiceAuthGeneration) {
         const applied = await params.applyConnectedServiceAuthGeneration({
           sessionId: input.sessionId,
@@ -506,6 +497,9 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
       let runtimeStateRevision = input.loaded.runtimeStateRevision;
       let existingState = input.loaded.memberStatesByProfileId.get(observedProfileId) ?? null;
       let policy = input.loaded.policy;
+      // A durable retry replays an old failure. Keep its original time, or each retry would
+      // restart the member's limiter cooldown and block the very account it is waiting for.
+      const observedAtMs = input.replayedFailureObservedAtMs ?? params.nowMs();
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           const nextMemberState = buildObservedFailureMemberRuntimeState({
@@ -519,14 +513,16 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
               retryAtMs: input.retryAtMs,
               retryAfterMs: input.retryAfterMs,
               resetsAtMs: input.resetsAtMs,
-              nowMs: params.nowMs(),
+              nowMs: observedAtMs,
             }),
+            ...(input.resetsAtMs === undefined ? {} : { providerResetsAtMs: input.resetsAtMs }),
             planType: input.planType,
-            observedAtMs: params.nowMs(),
+            observedAtMs,
           });
           if (
             nextMemberState.autoDisabledReason === 'model_not_entitled'
             && params.api.updateConnectedServiceAuthGroupMember
+            && observedProfileId !== input.loaded.activeProfileId
           ) {
             await params.api.updateConnectedServiceAuthGroupMember({
               serviceId,

@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
+import { primeServerFeaturesForTests } from '@/hooks/server/serverFeaturesTestUtils';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+
 const paneState = vi.hoisted(() => ({
     openRight: vi.fn(),
     setRightTab: vi.fn(),
@@ -90,33 +93,34 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock({ router: { push: routerPushSpy } }).module;
 });
 
-vi.mock('@/sync/domains/state/storage', () => ({
-    getStorage: () => (selector: (state: any) => unknown) => selector({
-        sessions: sessionState.session ? { 'session-1': sessionState.session } : {},
-    }),
-    // Multi-pane on: the sidebar terminal now asks the shared open decision whether this layout has
-    // a right pane at all, so a switched-off setting would send every case to the terminal screen.
-    useLocalSetting: (key: string) => (key === 'uiMultiPanePanelsEnabled' ? true : null),
-    useMachine: () => ({
-        metadata: {
-            daemonTerminalSessionAttachSupported: machineState.sessionAttachSupported,
-        },
-    }),
-}));
-
-vi.mock('./useSessionTerminalAvailability', () => ({
-    useSessionTerminalAvailability: () => ({
-        terminalEnabled: true,
-        dockLocation: 'sidebar',
-    }),
-}));
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+        getStorage: () => (selector: (state: unknown) => unknown) => selector({
+            sessions: sessionState.session
+                ? { 'session-1': { ...sessionState.session, serverId: 'server-session' } }
+                : {},
+            sessionListViewDataByServerId: {},
+        }),
+        // Multi-pane on: the shared open decision routes to the terminal screen if the layout has no right pane.
+        useLocalSetting: (key: string) => (key === 'uiMultiPanePanelsEnabled' ? true : null),
+        useMachine: () => ({
+            metadata: {
+                daemonTerminalSessionAttachSupported: machineState.sessionAttachSupported,
+            },
+        }),
+    });
+});
 
 describe('useOpenAttachedSessionTerminal', () => {
     afterEach(() => {
         standardCleanup();
+        resetServerFeaturesClientForTests();
+        vi.unstubAllGlobals();
     });
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        await primeServerFeaturesForTests('https://server-session', { terminalEmbeddedPtyEnabled: true });
         paneState.openRight.mockReset();
         paneState.setRightTab.mockReset();
         routerPushSpy.mockReset();
@@ -211,6 +215,20 @@ describe('useOpenAttachedSessionTerminal', () => {
         }));
         expect(paneState.openRight).not.toHaveBeenCalled();
         expect(paneState.setRightTab).not.toHaveBeenCalled();
+    });
+
+    it('preserves the terminal gate reason and leaves the pane closed when attach is supported', async () => {
+        await primeServerFeaturesForTests('https://server-session');
+        const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
+
+        const hook = await renderHook(() => useOpenAttachedSessionTerminal('session-1'));
+
+        expect(hook.getCurrent()).toMatchObject({
+            available: false,
+            unavailableReason: 'terminal_disabled_server',
+        });
+        hook.getCurrent().open();
+        expect(paneState.openRight).not.toHaveBeenCalled();
     });
 
     it.each([

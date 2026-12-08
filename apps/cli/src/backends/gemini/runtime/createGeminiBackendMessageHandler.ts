@@ -321,7 +321,6 @@ export function createGeminiBackendMessageHandler(params: {
             payload: msg.payload,
             logPrefix: '[gemini]',
             reason: msg.name,
-            preservePreviousAvailableModels: true,
           });
         }
         if (msg.name === 'thinking') {

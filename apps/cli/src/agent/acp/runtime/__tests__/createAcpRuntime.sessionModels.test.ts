@@ -605,6 +605,42 @@ describe('createAcpRuntime (session models)', () => {
     ]);
   });
 
+  it('re-applies the session model after reattaching, since agents report their default model on load/resume', async () => {
+    const calls: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async setSessionModel(_sessionId: string, modelId: string) {
+        calls.push(`model:${modelId}`);
+      },
+      async setSessionConfigOption(_sessionId: string, configId: string, value: unknown) {
+        calls.push(`config:${configId}:${String(value)}`);
+      },
+    });
+    backend.loadSessionWithReplayCapture = async (sessionId: string) => {
+      calls.push(`load:${sessionId}`);
+      return { sessionId, replay: [] };
+    };
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, updatedAt: 11, modelId: 'claude-sonnet-5-5-low' },
+      } as Metadata,
+    });
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: { ...session, getMetadataSnapshot: getMetadata },
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: 'ses_remote' });
+
+    expect(calls).toEqual(['load:ses_remote', 'config:model:claude-sonnet-5-5-low']);
+  });
+
   it('applies explicit startup model overrides before deferred pending queue drain', async () => {
     const calls: string[] = [];
     const backend = createFakeAcpRuntimeBackend({
@@ -694,6 +730,44 @@ describe('createAcpRuntime (session models)', () => {
     await runtime.setSessionModel('model-b');
 
     expect(lastSetConfig).toEqual({ sessionId: 'sess_main', configId: 'model', value: 'model-b' });
+  });
+
+  it.each([
+    { advertised: true, expected: { configId: 'model', value: 'model-b' }, setModel: null },
+    { advertised: false, expected: null, setModel: 'model-b' },
+  ])('applies a config-option model provider through set_model when the session does not advertise a model option (advertised: $advertised)', async ({ advertised, expected, setModel }) => {
+    let lastSetConfig: { configId: string; value: unknown } | null = null;
+    let lastSetModel: string | null = null;
+    const backend = Object.assign(createFakeAcpRuntimeBackend({
+      async setSessionConfigOption(_sessionId: string, configId: string, value: unknown) {
+        lastSetConfig = { configId, value };
+      },
+      async setSessionModel(_sessionId: string, modelId: string) {
+        lastSetModel = modelId;
+      },
+    }), {
+      // An older agy only lists legacy models; it has no `model` config option.
+      getSessionConfigOptionsState: () => advertised ? [{
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'model-a',
+        options: [{ value: 'model-a', name: 'Model A' }, { value: 'model-b', name: 'Model B' }],
+      }] : [],
+    });
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: createBasicSessionClient(),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    await runtime.setSessionModel('model-b');
+
+    expect(lastSetConfig).toEqual(expected);
+    expect(lastSetModel).toBe(setModel);
   });
 
   it('does not issue a fallback while a slow session/set_model request is still pending', async () => {

@@ -398,6 +398,29 @@ describe('evaluateCliSessionAttachEligibility', () => {
     });
   });
 
+  it.each(['herdr', 'agent_manager'] as const)('hands a daemon-selected %s presentation to the runner for managed attach', async (host) => {
+    const rawSession = createSessionRecordFixture({
+      id: `sid_managed_${host}`,
+      active: true,
+      encryptionMode: 'plain',
+      metadata: JSON.stringify(projectSessionMetadataForWire({
+        machineId: 'machine-local', flavor: 'opencode', path: '/tmp/opencode-workspace', startedBy: 'daemon',
+        opencodeSessionId: 'opencode-session-1', opencodeBackendMode: 'server',
+        opencodeServerBaseUrl: 'http://127.0.0.1:4096/', opencodeServerBaseUrlExplicit: true,
+        terminal: { mode: 'plain', requested: host },
+      })),
+    });
+
+    await expect(evaluateCliSessionAttachEligibility({
+      credentials, rawSession, currentMachineId: 'machine-local', localAttachmentInfo: null, insideTmux: false,
+    })).resolves.toMatchObject({
+      eligible: true,
+      attachStrategy: 'managed_provider_attach',
+      attachScope: 'local',
+      terminal: { mode: 'plain', requested: host },
+    });
+  });
+
   it('attaches to an existing Herdr pane for a server-backed OpenCode session', async () => {
     const rawSession = createSessionRecordFixture({
       id: 'sid_hosted_opencode_1',

@@ -84,15 +84,15 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     const preparedDir = path.join(root, 'prepared');
     const sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
     const prepareEnv = { ...process.env, PATH: `${stub.binDir}:${process.env.PATH ?? ''}`, CI: 'true', EXPO_TOKEN: '', SENTRY_AUTH_TOKEN: '' };
-    run(['--phase', 'prepare', '--environment', 'preview', '--platform', 'android', '--source-sha', sourceSha, '--input-dir', preparedDir], prepareEnv);
+    run(['--phase', 'prepare', '--environment', 'internalpreview', '--platform', 'android', '--source-sha', sourceSha, '--input-dir', preparedDir], prepareEnv);
     const publishEnv = { ...prepareEnv, EXPO_TOKEN: 'must-not-reach-candidate' };
     const prepared = JSON.parse(fs.readFileSync(path.join(preparedDir, 'happier-ota-prepared.json'), 'utf8'));
     assert.equal(prepared.sourceSha, sourceSha);
-    assert.equal(prepared.environment, 'preview');
+    assert.equal(prepared.environment, 'internalpreview');
     assert.equal(prepared.platform, 'android');
     assert.ok(Array.isArray(prepared.files) && prepared.files.length >= 2);
     const message = 'release $(touch /tmp/happier-ota-message-injection) `id`';
-    run(['--phase', 'publish', '--environment', 'preview', '--platform', 'android', '--message', message, '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv);
+    run(['--phase', 'publish', '--environment', 'internalpreview', '--platform', 'android', '--message', message, '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv);
     const log = fs.readFileSync(stub.logPath, 'utf8');
     assert.match(log, /yarn token='' args=.*expo export/);
     assert.match(log, /npx token=must-not-reach-candidate args=.*eas-cli@18\.0\.1 update/);
@@ -103,10 +103,10 @@ test('prepared OTA publication never executes candidate commands with EXPO_TOKEN
     const originalMetadata = fs.readFileSync(metadataPath, 'utf8');
     const unauthorizedRuntimeMetadata = { ...prepared, runtimeVersion: 'candidate-selected-runtime' };
     fs.writeFileSync(metadataPath, `${JSON.stringify(unauthorizedRuntimeMetadata, null, 2)}\n`, 'utf8');
-    assert.throws(() => run(['--phase', 'publish', '--environment', 'preview', '--platform', 'android', '--message', 'runtime policy test', '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv));
+    assert.throws(() => run(['--phase', 'publish', '--environment', 'internalpreview', '--platform', 'android', '--message', 'runtime policy test', '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv));
     fs.writeFileSync(metadataPath, originalMetadata, 'utf8');
     fs.appendFileSync(path.join(preparedDir, 'bundle.js'), 'tampered\n');
-    assert.throws(() => run(['--phase', 'publish', '--environment', 'preview', '--platform', 'android', '--message', 'tamper test', '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv));
+    assert.throws(() => run(['--phase', 'publish', '--environment', 'internalpreview', '--platform', 'android', '--message', 'tamper test', '--expected-source-sha', sourceSha, '--input-dir', preparedDir, '--interactive', 'false'], publishEnv));
     const afterTamper = fs.readFileSync(stub.logPath, 'utf8');
     assert.equal((afterTamper.match(/^npx /gm) ?? []).length, 1, 'tampered bytes must be rejected before EAS executes');
   } finally {
@@ -147,4 +147,21 @@ test('trusted publication uses the runtime bound to prepared bytes instead of re
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('OTA preparation reuses admitted exact-SHA CI and keeps standalone typechecking', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-ota-ci-'));
+  try {
+    const stub = createStubBin(root);
+    const sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+    for (const result of ['', 'failure', 'success']) {
+      fs.writeFileSync(stub.logPath, '');
+      run(['--phase', 'prepare', '--environment', 'internalpreview', '--platform', 'android', '--source-sha', sourceSha, '--input-dir', path.join(root, 'prepared')], {
+        ...process.env, PATH: `${stub.binDir}:${process.env.PATH ?? ''}`, CI: 'true', EXPO_TOKEN: '', SENTRY_AUTH_TOKEN: '', HAPPIER_RELEASE_SOURCE_CI_RESULT: result,
+      });
+      const log = fs.readFileSync(stub.logPath, 'utf8');
+      assert.equal(/args=.*typecheck/.test(log), result !== 'success');
+      assert.match(log, /expo export/);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

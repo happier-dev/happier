@@ -9,6 +9,7 @@ import type { Message } from '@/sync/domains/messages/messageTypes';
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
 import { useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
+import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import { useSessionActionFieldOptionsForRowHeight } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useTranscriptMotionConfig } from '@/components/sessions/transcript/motion/useTranscriptMotionConfig';
@@ -645,6 +646,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     } = useTranscriptWebViewportTelemetryDiagnostics({
         chatListNativeId,
         itemsRef,
+        listRef,
         listContentHeightRef,
         listLayoutHeightRef,
         olderPaginationSnapshotRef,
@@ -675,6 +677,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // `useSetting('backendEnabledByTargetKey')` subscription, no machine-capabilities snapshot — and
     // its result identity is keyed on the enabled-agent list, so it does not churn the transcript.
     const resolveActionDraftFieldOptions = useSessionActionFieldOptionsForRowHeight();
+    const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
     const [scrollPin, setScrollPin] = React.useState<TranscriptScrollPinState>(() => ({
         isPinned: resolveSessionEntryViewportState(readSessionViewportForEntry(props.sessionId)).shouldFollowBottom,
         newActivityCount: 0,
@@ -1187,6 +1190,8 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         return { limit: Math.max(1, Math.trunc(configuredLimit)) };
     }, []);
     const [firstListPaintObserved, setFirstListPaintObserved] = React.useState(false);
+    const firstListPaintObservedRef = React.useRef(false);
+    useCommittedTranscriptRef(firstListPaintObservedRef, firstListPaintObserved);
     const [nativeViewportPaintObserved, setNativeViewportPaintObservedState] = React.useState(false);
     const nativeViewportPaintObservedRef = React.useRef(false);
     const updateNativeViewportPaintObserved = React.useCallback((observed: boolean) => {
@@ -1246,6 +1251,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         rendererKind: mainTranscriptRendererSelection.renderer.kind,
         renderWindowIndexMapRef,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         rowFontScaleKey: resolveFontScaleKey(),
         rowWidthBucket: listLayoutWidthBucket,
@@ -2095,8 +2101,20 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // inline arrow here would churn the entry host's session-open effect deps on every render.
     const isScrollableRef = React.useRef<() => boolean>(() => false);
     const isScrollableForEntryHost = React.useCallback((): boolean => isScrollableRef.current(), []);
+    // The open-time fill asks the pager's own threshold predicate rather than keeping a second
+    // "enough history" rule. Web-only: only the web post-settle fill consumes it.
+    const isOlderPaginationNearEdge = olderPagination.isNearOlderEdge;
+    const isViewportNearOlderEdge = React.useCallback((): boolean => {
+        const metrics = resolveWebScrollMetrics();
+        if (!metrics) return false;
+        return isOlderPaginationNearEdge({
+            offsetY: metrics.scrollTop,
+            scrollable: isWebTranscriptScrollable(metrics, 1),
+        });
+    }, [isOlderPaginationNearEdge, resolveWebScrollMetrics]);
     const entryHost = useTranscriptEntryHost({
         activeTargetWindowTargetRef,
+        firstListPaintObservedRef,
         anchorLookupExhaustedRef,
         anchorLookupInFlightRef,
         anchorLookupLoadCountRef,
@@ -2125,6 +2143,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         isLoaded: props.isLoaded,
         isScrollable: isScrollableForEntryHost,
         isViewportAnchorSeqLoaded,
+        isViewportNearOlderEdge,
         jumpToSeq: props.jumpToSeq,
         jumpToSeqActiveRef,
         lastScrollOffsetForIntentRef,

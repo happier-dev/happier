@@ -25,7 +25,6 @@ export function createCursorAcpRuntime(params: {
   getPermissionMode?: () => PermissionMode | null | undefined;
   env?: NodeJS.ProcessEnv;
   startupOverrides?: Parameters<typeof createCatalogProviderAcpRuntime>[0]['startupOverrides'];
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 }) {
   return createCatalogProviderAcpRuntime<CursorBackendOptions>({
@@ -45,7 +44,6 @@ export function createCursorAcpRuntime(params: {
     },
     startupOverrides: params.startupOverrides,
     getPermissionMode: params.getPermissionMode,
-    pendingQueueDrainMaxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
     providerInputConsumer: params.providerInputConsumer,
     resolveSessionModelConfigUpdate: resolveCursorSessionModelConfigUpdate,
     // CursorAcpBackend alone publishes the merged standard/proprietary catalog.

@@ -185,7 +185,10 @@ describe('daemon control server: /spawn-session', () => {
     }
   });
 
-  it('expands ~/ in session directories before forwarding control-server spawn requests', async () => {
+  it.each([
+    ['~/Documents', '/Users/tester/Documents'],
+    ['~/Documents ', '/Users/tester/Documents '],
+  ])('expands %s before forwarding control-server spawn requests', async (directory, expandedDirectory) => {
     const previousHome = process.env.HOME;
     process.env.HOME = '/Users/tester';
     let observed: any = null;
@@ -210,14 +213,14 @@ describe('daemon control server: /spawn-session', () => {
         url: '/spawn-session',
         headers: { 'Content-Type': 'application/json', 'x-happier-daemon-token': 'test-token' },
         payload: JSON.stringify({
-          directory: '~/Documents',
+          directory,
           backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
         }),
       });
 
       expect(res.statusCode).toBe(200);
       expect(observed).toEqual({
-        directory: '/Users/tester/Documents',
+        directory: expandedDirectory,
         backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
       });
     } finally {

@@ -1,4 +1,10 @@
+export type GithubStarResult =
+  | Readonly<{ status: 'starred' | 'web' | 'unknown' }>
+  | Readonly<{ status: 'unstarred'; login: string }>;
+
 export const RPC_METHODS = {
+  GITHUB_STAR_STATUS: 'github.star.status',
+  GITHUB_STAR: 'github.star',
   SPAWN_HAPPY_SESSION: 'spawn-happy-session',
   SPAWN_HAPPY_SESSION_PROVIDER_SAFE: 'spawn-happy-session.provider-safe.v1',
   STOP_SESSION: 'stop-session',
@@ -54,6 +60,8 @@ export const RPC_METHODS = {
   DAEMON_PROMPT_REGISTRY_INSTALL: 'daemon.promptRegistry.install',
   DAEMON_DIRECT_SESSIONS_ACP_SESSION_LIST_CAPABILITY_GET: 'daemon.directSessions.acpSessionList.capability.get',
   DAEMON_DIRECT_SESSIONS_CANDIDATES_LIST: 'daemon.directSessions.candidates.list',
+  DAEMON_DIRECT_SESSION_RETENTION: 'daemon.directSessions.retention',
+  DAEMON_LOCAL_HISTORY: 'daemon.directSessions.localHistory',
   DAEMON_DIRECT_SESSION_CANDIDATE_DELETE: 'daemon.directSessions.candidate.delete',
   DAEMON_DIRECT_SESSION_LINK_ENSURE: 'daemon.directSessions.link.ensure',
   DAEMON_DIRECT_SESSION_ATTACH: 'daemon.directSessions.attach',
@@ -274,6 +282,9 @@ export const RPC_ERROR_CODES = {
   METHOD_NOT_FOUND: 'RPC_METHOD_NOT_FOUND',
   FORBIDDEN: 'RPC_FORBIDDEN',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'RPC_SESSION_MACHINE_CONTROL_UNAVAILABLE',
+  // Emitted by the daemon reply guard instead of a reply the relay socket would drop the
+  // connection for. Older readers surface it as a generic RPC failure via { error, errorCode }.
+  RESPONSE_TOO_LARGE: 'RPC_RESPONSE_TOO_LARGE',
 } as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[keyof typeof RPC_ERROR_CODES];
@@ -283,6 +294,7 @@ export const RPC_ERROR_MESSAGES = {
   METHOD_NOT_FOUND: 'Method not found',
   FORBIDDEN: 'Forbidden',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'Session machine control unavailable',
+  RESPONSE_TOO_LARGE: 'RPC response too large',
 } as const;
 
 // Session-scoped RPC method names (used with `${sessionId}:${method}` over socket RPC).

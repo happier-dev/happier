@@ -149,6 +149,7 @@ describe('buildTranscriptRowShellSignature', () => {
         activeThinkingMessageId?: string | null;
         latestCommittedActivityKey?: string | null;
         sessionActive?: boolean;
+        answeredSuggestedReplyMessageIds?: ReadonlySet<string>;
     }>) {
         return buildTranscriptRowShellSignature({
             activeThinkingMessageId: params.activeThinkingMessageId ?? null,
@@ -161,12 +162,34 @@ describe('buildTranscriptRowShellSignature', () => {
             latestCommittedActivityKey: params.latestCommittedActivityKey ?? null,
             // No `action-draft` row in this file, so the resolver is never called.
             resolveActionDraftFieldOptions: () => [],
+            resolveSuggestedRepliesAnswered: (message) => params.answeredSuggestedReplyMessageIds?.has(message.id) === true,
             resolveThinkingExpanded: () => false,
             sessionActive: params.sessionActive ?? false,
             widthBucket: 'w:400',
             fontScaleKey: 'fs:1',
         });
     }
+
+    it('separates the height of an agent reply whose suggested replies were answered', () => {
+        const agent = {
+            kind: 'agent-text', id: 'agent-1', localId: null, createdAt: 1, seq: 1,
+            text: 'Which direction?\n\n<options>\n<option>Run</option>\n</options>',
+        };
+        const turn: TranscriptTurn = {
+            id: 'turn-1',
+            userMessageId: null,
+            content: [{ kind: 'message', messageId: 'agent-1' }],
+        };
+        for (const item of [messageItem('agent-1'), turnItem(turn)]) {
+            const shown = buildSignature({ item, messagesById: { 'agent-1': agent } });
+            const answered = buildSignature({
+                item,
+                messagesById: { 'agent-1': agent },
+                answeredSuggestedReplyMessageIds: new Set(['agent-1']),
+            });
+            expect(buildTranscriptItemHeightSignatureKey(answered)).not.toBe(buildTranscriptItemHeightSignatureKey(shown));
+        }
+    });
 
     it('keeps collapsed large tool groups stable when hidden completed tool details change', () => {
         const toolMessageIds = Array.from({ length: 20 }, (_, index) => `tool-${index + 1}`);

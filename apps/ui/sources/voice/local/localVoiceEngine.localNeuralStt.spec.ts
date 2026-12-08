@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 
 import {
   audioStreamStart,
+  audioStreamStop,
   emitAudioStreamEvent,
   ensureModelPackInstalled,
   getStorage,
@@ -14,19 +16,21 @@ import {
   submitMessage,
 } from './localVoiceEngine.testHarness';
 
-async function useLocalNeuralSettings(handsFree: { enabled: boolean }) {
+async function useLocalNeuralSettings(handsFree: { enabled: boolean }, delivery?: 'send' | 'composer') {
   const storage = await getStorage();
-  const localDirect = storage.getState().settings.voice.adapters.local_direct;
+  const adapter = delivery ? 'local_conversation' : 'local_direct';
+  const localDirect = storage.getState().settings.voice.adapters[adapter];
   storage.__setState({
     settings: {
       ...storage.getState().settings,
       voice: {
         ...storage.getState().settings.voice,
-        providerId: 'local_direct',
+        providerId: adapter,
         adapters: {
           ...storage.getState().settings.voice.adapters,
-          local_direct: {
+          [adapter]: {
             ...localDirect,
+            ...(delivery ? { transcriptDelivery: delivery } : {}),
             stt: {
               provider: 'local_neural',
               openaiCompat: { baseUrl: null, apiKey: null, model: 'whisper-1' },
@@ -152,30 +156,72 @@ describe('local voice engine local neural STT (streaming)', () => {
     );
   });
 
-  it('ends a hands-free turn on the native endpoint, sends it, and re-arms the microphone', async () => {
-    await useLocalNeuralSettings({ enabled: true });
+  it.each(['send', 'composer'] as const)('delivers the native hands-free endpoint via %s and re-arms the microphone', async (delivery) => {
+    await useLocalNeuralSettings({ enabled: true }, delivery);
     sherpaStreamingPushFrame.mockResolvedValue({ text: 'hands free hello', isEndpoint: true });
     sherpaStreamingFinish.mockResolvedValue({ text: 'hands free hello' });
 
-    const { toggleLocalVoiceTurn, getLocalVoiceState } = await import('./localVoiceEngine');
+    const { toggleLocalVoiceTurn, getLocalVoiceState, stopLocalVoiceSession } = await import('./localVoiceEngine');
+    try {
+      await toggleLocalVoiceTurn('s1');
+      expect(getLocalVoiceState().status).toBe('recording');
+      expect(audioStreamStart).toHaveBeenCalledTimes(1);
+
+      emitAudioStreamEvent('audioFrame', { streamId: 'audio-stream-1', pcm16leBase64: PCM_100MS, sampleRate: 16000, channels: 1 });
+
+      await vi.waitFor(() => expect(audioStreamStart).toHaveBeenCalledTimes(2));
+      if (delivery === 'composer') {
+        const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
+        let draft = 'existing';
+        const unsubscribe = subscribeToVoiceComposerDraft('s1', (update) => { draft = update(draft); });
+        unsubscribe();
+        expect(draft).toBe('existing hands free hello');
+        expect(submitMessage).not.toHaveBeenCalled();
+      } else {
+        expect(submitMessage).toHaveBeenCalledWith('s1', 'hands free hello', undefined, undefined, {
+          callerSurface: 'voice_turn',
+          forceImmediate: true,
+        });
+      }
+      expect(getLocalVoiceState().status).toBe('recording');
+      const { createLocalConversationVoiceAdapter } = await import('../adapters/localConversation/localConversationAdapter');
+      const adapter = createLocalConversationVoiceAdapter();
+      expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', sessionId: 's1' });
+      if (delivery === 'composer') {
+        await toggleLocalVoiceTurn('s1');
+        expect(audioStreamStart).toHaveBeenCalledTimes(2);
+        expect(adapter.getSnapshot()).toMatchObject({ status: 'disconnected', mode: 'idle', sessionId: null });
+      }
+    } finally {
+      await stopLocalVoiceSession();
+    }
+  });
+
+  it('hangs up only after releasing a native stream that opened during re-arm', async () => {
+    await useLocalNeuralSettings({ enabled: true }, 'composer');
+    sherpaStreamingPushFrame.mockResolvedValue({ text: 'hands free hello', isEndpoint: true });
+    const { toggleLocalVoiceTurn, getLocalVoiceState, stopLocalVoiceSession } = await import('./localVoiceEngine');
     await toggleLocalVoiceTurn('s1');
-    expect(getLocalVoiceState().status).toBe('recording');
-    expect(audioStreamStart).toHaveBeenCalledTimes(1);
 
-    // First push recognizes the words; the next one reports the endpoint with the words unchanged.
-    const pushesBefore = sherpaStreamingPushFrame.mock.calls.length;
+    const opening = createDeferred<{ streamId: string }>();
+    audioStreamStart.mockImplementationOnce(() => opening.promise);
     emitAudioStreamEvent('audioFrame', { streamId: 'audio-stream-1', pcm16leBase64: PCM_100MS, sampleRate: 16000, channels: 1 });
-    await vi.waitFor(() => expect(sherpaStreamingPushFrame.mock.calls.length).toBeGreaterThan(pushesBefore));
-    emitAudioStreamEvent('audioFrame', { streamId: 'audio-stream-1', pcm16leBase64: PCM_100MS, sampleRate: 16000, channels: 1 });
-
-    await vi.waitFor(() => {
-      expect(submitMessage).toHaveBeenCalledWith('s1', 'hands free hello', undefined, undefined, {
-        callerSurface: 'voice_turn',
-        forceImmediate: true,
-      });
-    });
     await vi.waitFor(() => expect(audioStreamStart).toHaveBeenCalledTimes(2));
-    expect(getLocalVoiceState().status).toBe('recording');
+
+    const releasing = createDeferred<void>();
+    audioStreamStop.mockImplementationOnce(() => releasing.promise);
+    const stopped = vi.fn();
+    const stopping = stopLocalVoiceSession().then(stopped);
+    opening.resolve({ streamId: 'audio-stream-2' });
+    try {
+      await vi.waitFor(() => expect(audioStreamStop).toHaveBeenCalledWith({ streamId: 'audio-stream-2' }));
+      expect(stopped).not.toHaveBeenCalled();
+      expect(sherpaStreamingCreate).toHaveBeenCalledTimes(1);
+    } finally {
+      releasing.resolve();
+      await stopping;
+    }
+    expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null });
   });
 
   it('runs device speech recognition on web when the synced provider is native-only local_neural', async () => {

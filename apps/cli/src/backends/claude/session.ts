@@ -20,6 +20,7 @@ import type { PushNotificationClient } from '@/api/pushNotifications';
 import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import type { McpServerConfig } from '@/agent';
+import { projectClaudeMcpServers, type ClaudeMcpServerConfig } from '@/backends/claude/utils/projectClaudeMcpServers';
 import {
     type AccountSettings,
     SessionConnectedServiceAuthCurrentGroupTruthV1Schema,
@@ -46,6 +47,8 @@ import {
 import { ClaudeConnectedServiceAuthGroupRequestFence } from './connectedServices/claudeConnectedServiceAuthGroupRequestFence';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 import { readJsonlFileForward } from '@/api/directSessions/filePaging/jsonlForwardReader';
+import { readClaudeTranscriptRecordSessionId } from './utils/readClaudeTranscriptRecordSessionId';
+import { readSessionTranscriptStorage } from '@/agent/runtime/readSessionTranscriptStorage';
 
 export type SessionFoundInfo = {
     sessionId: string;
@@ -99,7 +102,7 @@ function buildClaudeDirectSessionMetadata(params: Readonly<{
     sessionId: string;
     transcriptPath: string | null;
 }>): Metadata {
-    if (process.env.HAPPIER_TRANSCRIPT_STORAGE !== 'direct') return params.metadata;
+    if (readSessionTranscriptStorage() !== 'direct') return params.metadata;
 
     const machineId = typeof params.metadata.machineId === 'string' ? params.metadata.machineId.trim() : '';
     if (!machineId) return params.metadata;
@@ -110,7 +113,7 @@ function buildClaudeDirectSessionMetadata(params: Readonly<{
         configDir,
     });
 
-    return {
+    const metadata: Metadata = {
         ...params.metadata,
         directSessionV1: {
             v: 1,
@@ -125,6 +128,8 @@ function buildClaudeDirectSessionMetadata(params: Readonly<{
             linkedAtMs: Date.now(),
         },
     };
+    delete metadata.directTranscriptPendingV1;
+    return metadata;
 }
 
 function clearClaudeLastAssistantUuid(metadata: Metadata): Metadata {
@@ -157,33 +162,6 @@ function readRecord(value: unknown): Record<string, unknown> | null {
         : null;
 }
 
-function readTrimmedString(value: unknown): string | null {
-    return typeof value === 'string' && value.trim().length > 0
-        ? value.trim()
-        : null;
-}
-
-function readClaudeTranscriptRecordSessionId(record: Record<string, unknown>): string | null {
-    if (record.type === 'system' && record.subtype === 'init') {
-        return readTrimmedString(record.session_id);
-    }
-
-    const sessionId = readTrimmedString(record.sessionId);
-    if (!sessionId) return null;
-
-    switch (record.type) {
-        case 'last-prompt':
-        case 'mode':
-        case 'permission-mode':
-        case 'system':
-        case 'user':
-        case 'assistant':
-            return sessionId;
-        default:
-            return null;
-    }
-}
-
 async function readClaudeTranscriptProofSessionId(path: string): Promise<string | null> {
     let proofSessionId: string | null = null;
     let offsetBytes = 0;
@@ -198,9 +176,7 @@ async function readClaudeTranscriptProofSessionId(path: string): Promise<string 
                 maxOversizeLineBytes: Number.POSITIVE_INFINITY,
             });
             for (const item of page.items) {
-                const record = readRecord(item.value);
-                if (!record) continue;
-                const rowSessionId = readClaudeTranscriptRecordSessionId(record);
+                const rowSessionId = readClaudeTranscriptRecordSessionId(item.value);
                 if (!rowSessionId) continue;
                 if (proofSessionId && proofSessionId !== rowSessionId) return null;
                 proofSessionId = rowSessionId;
@@ -357,7 +333,7 @@ export class Session {
     private permissionRpcRouter: ClaudePermissionRpcRouter | null = null;
     private happierMcpBridge:
         | {
-              mcpServers: Record<string, McpServerConfig>;
+              mcpServers: Record<string, ClaudeMcpServerConfig>;
               mcpConfigJson: string;
               stop: () => void;
           }
@@ -376,7 +352,7 @@ export class Session {
      * Applied on the next Claude subprocess spawn (local + remote).
      */
     claudeCodeExperimentalAgentTeamsEnabled: boolean = false;
-    claudeCodeIncludeInNativeHistory: boolean = false;
+    claudeCodeIncludeInNativeHistory?: boolean;
 
     /**
      * Timestamp of the most recent user-initiated abort request (UI abort, Ctrl-C exit,
@@ -487,9 +463,12 @@ export class Session {
         this.scheduleNextKeepAlive();
 
         if (opts.precomputedMcpBridge) {
-            const mcpConfigJson = JSON.stringify({ mcpServers: opts.precomputedMcpBridge.mcpServers });
+            const mcpServers = projectClaudeMcpServers(opts.precomputedMcpBridge.mcpServers, {
+                preferDirectEndpoints: configuration.claudeMcpDirectHttpEnabled,
+            });
+            const mcpConfigJson = JSON.stringify({ mcpServers });
             const stored = {
-                mcpServers: opts.precomputedMcpBridge.mcpServers,
+                mcpServers,
                 mcpConfigJson,
                 stop: opts.precomputedMcpBridge.stop,
             };
@@ -638,7 +617,7 @@ export class Session {
             && this.connectedServiceExactApplicationHandler
         ) {
             await this.connectedServiceExactApplicationHandler().catch((error) => {
-                logger.debug('[Session] Failed to release Claude provider UI after exact connected-service application (non-fatal)', error);
+                logger.infoFile('[Session] Failed to wake Claude pending input after exact connected-service application (non-fatal)', error);
             });
         }
         return { ok: true, appliedVia: 'current_truth_fence' };
@@ -727,7 +706,7 @@ export class Session {
         }
     };
 
-    async getOrCreateHappierMcpBridge(): Promise<{ mcpServers: Record<string, McpServerConfig>; mcpConfigJson: string }> {
+    async getOrCreateHappierMcpBridge(): Promise<{ mcpServers: Record<string, ClaudeMcpServerConfig>; mcpConfigJson: string }> {
         if (this.happierMcpBridge) {
             return { mcpServers: this.happierMcpBridge.mcpServers, mcpConfigJson: this.happierMcpBridge.mcpConfigJson };
         }
@@ -754,10 +733,14 @@ export class Session {
                 });
                 const bridge = await createHappierMcpBridge(mcpSession, {
                     accountSettings: this.accountSettings,
+                    advertiseDirectEndpoint: configuration.claudeMcpDirectHttpEnabled,
                 });
-                const mcpConfigJson = JSON.stringify({ mcpServers: bridge.mcpServers });
+                const mcpServers = projectClaudeMcpServers(bridge.mcpServers, {
+                    preferDirectEndpoints: configuration.claudeMcpDirectHttpEnabled,
+                });
+                const mcpConfigJson = JSON.stringify({ mcpServers });
                 const stored = {
-                    mcpServers: bridge.mcpServers,
+                    mcpServers,
                     mcpConfigJson,
                     stop: bridge.happierMcpServer.stop,
                 };

@@ -62,9 +62,9 @@ describe('createKeyboardShortcutDispatcher', () => {
             getContext: () => context,
         });
 
-        expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', metaKey: true }))).toBe(false);
+        expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', metaKey: true }))).toBe(true);
         expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', altKey: true }))).toBe(true);
-        expect(open).toHaveBeenCalledTimes(1);
+        expect(open).toHaveBeenCalledTimes(2);
         expect(dispatcher(keyEvent({ key: 'n', code: 'KeyN', metaKey: true, shiftKey: true }))).toBe(false);
         expect(newSession).not.toHaveBeenCalled();
     });
@@ -86,6 +86,24 @@ describe('createKeyboardShortcutDispatcher', () => {
         expect(newSession).not.toHaveBeenCalled();
     });
 
+    it('opens a new session from inside a text field only on the chord that cannot type a character', () => {
+        const newSession = vi.fn();
+        const dispatcherFor = (surface: 'native' | 'web') => createKeyboardShortcutDispatcher({
+            enabled: true,
+            platform: 'macos',
+            surface,
+            singleKeyShortcutsEnabled: true,
+            disabledCommandIds: [],
+            overrides: {},
+            handlers: { 'session.new': newSession },
+            getContext: () => ({ ...context, isEditableTarget: true }),
+        });
+
+        expect(dispatcherFor('web')(keyEvent({ key: 'n', code: 'KeyN', altKey: true }))).toBe(false);
+        expect(dispatcherFor('native')(keyEvent({ key: 'n', code: 'KeyN', metaKey: true, shiftKey: true }))).toBe(true);
+        expect(newSession).toHaveBeenCalledTimes(1);
+    });
+
     it('dispatches the web-safe new session default instead of the Chrome private-window shortcut', () => {
         const newSession = vi.fn();
         const dispatcher = createKeyboardShortcutDispatcher({
@@ -103,7 +121,7 @@ describe('createKeyboardShortcutDispatcher', () => {
         expect(newSession).toHaveBeenCalledTimes(1);
     });
 
-    it('dispatches the web-safe command palette default instead of the Chrome address-bar shortcut', () => {
+    it('opens the command palette on the web with Cmd/Ctrl+K and Alt+K', () => {
         const open = vi.fn();
         const dispatcher = createKeyboardShortcutDispatcher({
             enabled: true,
@@ -116,9 +134,32 @@ describe('createKeyboardShortcutDispatcher', () => {
             getContext: () => context,
         });
 
-        expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', metaKey: true }))).toBe(false);
+        expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', metaKey: true }))).toBe(true);
         expect(dispatcher(keyEvent({ key: 'k', code: 'KeyK', altKey: true }))).toBe(true);
-        expect(open).toHaveBeenCalledTimes(1);
+        expect(open).toHaveBeenCalledTimes(2);
+    });
+
+    it('opens the command palette from a text field only on the chord that cannot type a character', () => {
+        const open = vi.fn();
+        const dispatcherFor = (overrides: Readonly<Record<string, readonly { binding: string }[]>>) => createKeyboardShortcutDispatcher({
+            enabled: true,
+            platform: 'windows',
+            surface: 'web',
+            singleKeyShortcutsEnabled: true,
+            disabledCommandIds: [],
+            overrides,
+            handlers: { 'commandPalette.open': open },
+            getContext: () => ({ ...context, isEditableTarget: true }),
+        });
+
+        // Option+K types "˚" on macOS, so Alt+K stays with the text field.
+        expect(dispatcherFor({})(keyEvent({ key: 'k', code: 'KeyK', altKey: true }))).toBe(false);
+        expect(dispatcherFor({})(keyEvent({ key: 'k', code: 'KeyK', ctrlKey: true }))).toBe(true);
+        // A binding the person sets in Settings > Keyboard also works while typing.
+        expect(dispatcherFor({ 'commandPalette.open': [{ binding: 'Mod+Shift+P' }] })(
+            keyEvent({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }),
+        )).toBe(true);
+        expect(open).toHaveBeenCalledTimes(2);
     });
 
     it('dispatches web-safe MRU defaults instead of browser tab-cycle shortcuts', () => {
@@ -143,6 +184,46 @@ describe('createKeyboardShortcutDispatcher', () => {
         expect(dispatcher(keyEvent({ key: 'PageUp', code: 'PageUp', altKey: true }))).toBe(true);
         expect(next).toHaveBeenCalledTimes(1);
         expect(previous).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps session switching available while typing, except the macOS Option+arrow text moves', () => {
+        const dispatcherFor = (platform: 'macos' | 'windows', surface: 'native' | 'web') => {
+            const handlers = {
+                'session.visible.next': vi.fn(),
+                'session.visible.previous': vi.fn(),
+                'session.mru.next': vi.fn(),
+                'session.mru.previous': vi.fn(),
+            };
+            const dispatcher = createKeyboardShortcutDispatcher({
+                enabled: true,
+                platform,
+                surface,
+                singleKeyShortcutsEnabled: true,
+                disabledCommandIds: [],
+                overrides: {},
+                handlers,
+                getContext: () => ({ ...context, isEditableTarget: true }),
+            });
+            return { dispatcher, handlers };
+        };
+
+        const windowsWeb = dispatcherFor('windows', 'web');
+        expect(windowsWeb.dispatcher(keyEvent({ key: 'ArrowDown', code: 'ArrowDown', altKey: true }))).toBe(true);
+        expect(windowsWeb.dispatcher(keyEvent({ key: 'ArrowUp', code: 'ArrowUp', altKey: true }))).toBe(true);
+        expect(windowsWeb.dispatcher(keyEvent({ key: 'PageDown', code: 'PageDown', altKey: true }))).toBe(true);
+        expect(windowsWeb.handlers['session.visible.next']).toHaveBeenCalledTimes(1);
+        expect(windowsWeb.handlers['session.visible.previous']).toHaveBeenCalledTimes(1);
+        expect(windowsWeb.handlers['session.mru.next']).toHaveBeenCalledTimes(1);
+
+        const windowsDesktop = dispatcherFor('windows', 'native');
+        expect(windowsDesktop.dispatcher(keyEvent({ key: 'Tab', code: 'Tab', ctrlKey: true }))).toBe(true);
+        expect(windowsDesktop.handlers['session.mru.next']).toHaveBeenCalledTimes(1);
+
+        const macWeb = dispatcherFor('macos', 'web');
+        expect(macWeb.dispatcher(keyEvent({ key: 'ArrowDown', code: 'ArrowDown', altKey: true }))).toBe(false);
+        expect(macWeb.handlers['session.visible.next']).not.toHaveBeenCalled();
+        expect(macWeb.dispatcher(keyEvent({ key: 'PageDown', code: 'PageDown', altKey: true }))).toBe(true);
+        expect(macWeb.handlers['session.mru.next']).toHaveBeenCalledTimes(1);
     });
 
     it('does not dispatch during IME composition', () => {
@@ -216,7 +297,7 @@ describe('createKeyboardShortcutDispatcher', () => {
             },
         });
 
-        expect(labels['commandPalette.open']).toBe('Option+K');
+        expect(labels['commandPalette.open']).toBe('Cmd+K');
         expect(labels['session.new']).toBe('Option+N');
         expect(labels['session.mru.next']).toBe('Option+PageDown');
         expect(labels['session.mru.previous']).toBe('Option+PageUp');
@@ -235,7 +316,7 @@ describe('createKeyboardShortcutDispatcher', () => {
         });
 
         expect(labels['composer.abortConfirm']).toBe('Ctrl+.');
-        expect(labels['commandPalette.open']).toBe('Alt+K');
+        expect(labels['commandPalette.open']).toBe('Ctrl+K');
         expect(labels['session.new']).toBe('Alt+N');
     });
 

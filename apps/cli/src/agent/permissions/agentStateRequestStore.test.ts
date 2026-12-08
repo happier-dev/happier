@@ -6,7 +6,7 @@ import {
     CLAUDE_LOCAL_PERMISSION_BRIDGE_STOPPED_REASON,
 } from '@happier-dev/agents';
 import type { AgentState } from '@/api/types';
-import { AgentStateRequestStore } from './agentStateRequestStore';
+import { AgentStateRequestStore, retireCompletedRequestHistory } from './agentStateRequestStore';
 import type { PermissionRequestPushSender } from '@/settings/notifications/permissionRequestPush';
 
 class FakeSession {
@@ -351,5 +351,53 @@ describe('AgentStateRequestStore', () => {
         });
 
         expect(session.agentState.requests!.perm_generated).toBeUndefined();
+    });
+});
+
+describe('retireCompletedRequestHistory', () => {
+    const decided = (completedAt: number, extra: Record<string, unknown> = {}) => ({
+        tool: 'execute', kind: 'permission', arguments: { command: 'ls' },
+        createdAt: completedAt - 1, completedAt, status: 'approved' as const, decision: 'approved' as const, ...extra,
+    });
+
+    it('drops plain decisions settled before the cutoff and keeps everything a later reader still needs', () => {
+        const state = {
+            requests: { reprompted: { tool: 'execute', arguments: { command: 'ls' }, createdAt: 50 } },
+            completedRequests: {
+                oldPlain: decided(10),
+                oldDenied: decided(11, { status: 'denied', decision: 'denied', reason: 'no' }),
+                current: decided(100),
+                sessionGrant: decided(12, { decision: 'approved_for_session' }),
+                execPolicy: decided(13, { decision: 'approved_execpolicy_amendment' }),
+                scopedGrant: decided(14, { scope: 'session' }),
+                allowedTools: decided(15, { allowedTools: ['Bash(ls)'] }),
+                updatedPermissions: decided(16, { updatedPermissions: [{ type: 'addRules' }] }),
+                claimed: decided(17, { permissionResponseClaimV1: { version: 1, origin: 'automaticPolicy' } }),
+                question: decided(18, { tool: 'AskUserQuestion', kind: 'user_action' }),
+                reprompted: decided(19),
+            },
+        } as unknown as AgentState;
+
+        const next = retireCompletedRequestHistory(state, { settledBeforeMs: 100, published: state });
+
+        expect(Object.keys(next.completedRequests ?? {}).sort()).toEqual([
+            'allowedTools', 'claimed', 'current', 'execPolicy', 'question', 'reprompted',
+            'scopedGrant', 'sessionGrant', 'updatedPermissions',
+        ]);
+        expect(next.requests).toBe(state.requests);
+    });
+
+    it('returns the same state when nothing settled before the cutoff', () => {
+        const state = { completedRequests: { current: decided(100) } } as unknown as AgentState;
+
+        expect(retireCompletedRequestHistory(state, { settledBeforeMs: 100, published: state })).toBe(state);
+    });
+
+    it('delivers a decision this write adds even when it settled before the cutoff', () => {
+        const published = { completedRequests: { old: decided(10) } } as unknown as AgentState;
+        const state = { completedRequests: { old: decided(10), replayed: decided(11) } } as unknown as AgentState;
+
+        expect(Object.keys(retireCompletedRequestHistory(state, { settledBeforeMs: 100, published }).completedRequests ?? {}))
+            .toEqual(['replayed']);
     });
 });

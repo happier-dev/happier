@@ -59,6 +59,7 @@ async function validateServerPrismaEnginesForTarget({
 
 export async function buildServerBinaryArtifactPayload({
   repoRoot,
+  uiWebDistPath,
   payloadDir,
   target = resolveCurrentBinaryTarget({ availableTargets: SERVER_BINARY_TARGETS }),
   serverComponent = 'happier-server-light',
@@ -73,6 +74,7 @@ export async function buildServerBinaryArtifactPayload({
   copyPath = defaultCopyPath,
 }: {
   repoRoot: string;
+  uiWebDistPath?: string;
   payloadDir: string;
   target?: BinaryTarget;
   serverComponent?: ServerComponent;
@@ -103,6 +105,7 @@ export async function buildServerBinaryArtifactPayload({
   );
   const sidecarEntries = await resolveServerBinarySidecarEntries({
     repoRoot,
+    uiWebDistPath,
     target,
     serverComponent,
     buildDbProviders,
@@ -114,6 +117,7 @@ export async function buildServerBinaryArtifactPayload({
   await rm(payloadDir, { recursive: true, force: true });
   await mkdir(payloadDir, { recursive: true });
 
+  const buildRunnerEntrypoint = join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildServerBunBinary.mjs');
   const executableName = resolveExecutableName({ baseName: 'happier-server', target });
   await compileBinary({
     entrypoint,
@@ -123,7 +127,7 @@ export async function buildServerBinaryArtifactPayload({
     externals,
     bunCommand,
     runCommand,
-    buildRunnerEntrypoint: join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildBunBinary.mjs'),
+    buildRunnerEntrypoint,
   });
 
   const migrationSourceEntrypoint = join(repoRoot, 'apps', 'server', 'scripts', 'runtime', 'migrateFullRuntime.ts');
@@ -137,6 +141,7 @@ export async function buildServerBinaryArtifactPayload({
     externals: [],
     bunCommand,
     runCommand,
+    buildRunnerEntrypoint,
   });
   await mkdir(join(payloadDir, 'runtime'), { recursive: true });
   await compilePrismaBinary({

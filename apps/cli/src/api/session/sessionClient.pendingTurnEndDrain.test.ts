@@ -1761,6 +1761,38 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect((client as any).agentQueueEchoSuppressedLocalIds.has(localId)).toBe(true);
   });
 
+  it('lets an unresolved steer claim leave the next steer to the server claim rule', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'in_progress',
+      pendingCount: 3,
+      pendingVersion: 1,
+    });
+    const claimWithProviderAction = async (localId: string, providerAction: 'steer' | 'send') => {
+      const materialized = createProviderDeliveryMaterializeResult(localId);
+      materializeNextMock.mockResolvedValueOnce({
+        ...materialized,
+        pendingQueueState: { known: true, pendingCount: 3, pendingBlockedCount: 0, pendingVersion: 2 },
+        message: {
+          ...materialized.message,
+          requestedAction: { v: 1 as const, kind: providerAction === 'steer' ? 'steer_if_active' as const : 'enqueue' as const },
+          providerAction,
+        },
+      });
+      await expect(client.materializeNextPendingMessageSafely({
+        reconcileWhenEmpty: 'force',
+        activeTurnSteerability: 'steerable',
+      })).resolves.toMatchObject({ type: 'materialized', localId });
+    };
+
+    // The provider queues steers natively, so an unaccepted steer does not hold back the next one.
+    await claimWithProviderAction('held-steer', 'steer');
+    expect(client.shouldAttemptPendingMaterialization({ activeTurnSteerability: 'steerable' })).toBe(true);
+
+    // Any other unresolved claim keeps one provider invocation at a time.
+    await claimWithProviderAction('held-send', 'send');
+    expect(client.shouldAttemptPendingMaterialization({ activeTurnSteerability: 'steerable' })).toBe(false);
+  });
+
   it('preserves unresolved-head backpressure instead of reporting no pending work', async () => {
     const client = await createClient({
       latestTurnStatus: 'completed',

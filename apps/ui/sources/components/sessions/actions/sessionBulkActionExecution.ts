@@ -100,7 +100,6 @@ function buildExecutionResult(params: Readonly<{
     const failed = params.results.filter((entry) => entry.status === 'failed');
     const skipped = params.results.filter((entry) => entry.status === 'skipped');
     const cancelled = params.results.filter((entry) => entry.status === 'cancelled');
-    const remainingSelectedKeys = [...failed, ...skipped, ...cancelled].map((entry) => entry.target.key);
 
     return {
         actionId: params.actionId,
@@ -110,7 +109,6 @@ function buildExecutionResult(params: Readonly<{
         failed,
         skipped,
         cancelled,
-        remainingSelectedKeys,
         progress: params.progress,
     };
 }

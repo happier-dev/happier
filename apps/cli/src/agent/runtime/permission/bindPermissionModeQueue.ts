@@ -52,6 +52,8 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
    */
   supportsInFlightSteer: () => boolean;
   isProviderNativeCommand?: (text: string) => boolean | Promise<boolean>;
+  /** Text the prompt loop answers itself (e.g. the agent's own sign-in commands); it is never steered. */
+  isLocallyAnsweredCommand?: (text: string) => boolean;
   /**
    * Send additional user text to the in-flight turn.
    *
@@ -88,6 +90,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   queue: SpecialCommandQueue<{ permissionMode: PermissionMode; appendSystemPrompt?: string | null }, PermissionModeQueuedPrompt>;
   getCurrentPermissionMode: () => PermissionMode | undefined;
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
+  acceptPermissionMode?: (mode: PermissionMode) => boolean;
   inFlightSteer?: InFlightSteerController | null;
 }): { bindSession: (session: PermissionModeQueueSessionBinding) => void } {
   let steerSequence: Promise<void> = Promise.resolve();
@@ -113,6 +116,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: previousPermissionMode,
       messagePermissionModeRaw: message.meta?.permissionMode,
+      acceptPermissionMode: opts.acceptPermissionMode,
       updateMetadata: (updater) => {
         if (!isCurrentBinding(session, messageBindingGeneration)) return;
         updateMetadataBestEffort(
@@ -143,7 +147,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       if (!isCurrentBinding(session, messageBindingGeneration)) return;
       pushMessageToQueueWithSpecialCommands({
         queue: opts.queue,
-        message: { text, localId: deliveryIdentity.localId, ...(message.meta ? { meta: message.meta } : {}) },
+        message: { text, localId: deliveryIdentity.localId },
+        providerPromptMeta: message.meta,
         text,
         mode: {
           permissionMode: resolvedMode.queuePermissionMode,
@@ -214,6 +219,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       && steer.supportsInFlightSteer()
       && steer.isTurnInFlight()
       && !isNonSteerablePromptPayload(text)
+      && steer.isLocallyAnsweredCommand?.(text) !== true
       && (!didChangePermissionMode || typeof steer.applyConfigDeltaInFlight === 'function'),
     );
 

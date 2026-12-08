@@ -94,6 +94,9 @@ async function extractManagedPnpmArchive(params: Readonly<{
     archiveName: params.archiveName,
     archivePath: params.archivePath,
     extractDir: binDir,
+    // pnpm's Linux tarball stores identical files as hardlinks, some of them
+    // load-bearing (module-type package.json files for its bundled node-gyp).
+    tarLinkPolicy: 'allow-hard-links',
     signal: params.signal,
   });
 
@@ -142,6 +145,7 @@ async function installManagedPnpm(
         url: asset.url,
         destinationPath: downloadPath,
         digest: asset.digest,
+        requireDigest: true,
         userAgent: 'happier-cli',
         signal: options.signal,
         onProgress: (event) => options.onProgress?.({ t: 'progress', phase: 'downloading', ...event }),

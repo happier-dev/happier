@@ -1,5 +1,5 @@
 import type { DoctorRepairReport } from '@/diagnostics/doctorRepair';
-import { code, muted, severity } from '@/ui/format/styles';
+import { code, compactHomePath, muted, severity } from '@/ui/format/styles';
 
 import { findingHeadline, MISMATCHED_STATE_HEADER } from './prompts/_copy';
 import { renderCleanStateSummary } from './renderCleanStateSummary';
@@ -24,10 +24,17 @@ import { renderLocalRelays } from './sections/renderLocalRelays';
  */
 export function renderDoctorRepairReport(
   report: DoctorRepairReport,
-  opts: { includeInteractiveFooter?: boolean } = {},
+  opts: {
+    includeInteractiveFooter?: boolean;
+    invocationContext?: Readonly<{ activeServerId: string; happierHomeDir: string }>;
+  } = {},
 ): string[] {
+  const { invocationContext } = opts;
+  const invocationLine = invocationContext
+    ? muted(`Relay profile: ${invocationContext.activeServerId}   Happier Home: ${compactHomePath(invocationContext.happierHomeDir)}`)
+    : undefined;
   if (report.findings.length === 0) {
-    return renderCleanStateSummary(report);
+    return renderCleanStateSummary(report, invocationLine);
   }
 
   // Leading blank line — callers like the installer stream this report directly
@@ -48,7 +55,7 @@ export function renderDoctorRepairReport(
   }
   out.push('');
 
-  const currentCliLines = renderCurrentCli(report.currentCli);
+  const currentCliLines = renderCurrentCli(report.currentCli, invocationLine);
   out.push(...currentCliLines, '');
 
   const backgroundLines = renderBackgroundServices(

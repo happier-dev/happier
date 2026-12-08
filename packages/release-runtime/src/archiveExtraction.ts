@@ -26,11 +26,12 @@ export class ArchiveExpandedByteLimitError extends Error {
 }
 
 export type ArchiveExtractionLimits = Readonly<{
-  maxArchiveBytes: number;
+  /** `null`: no absolute ceiling; see DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS. */
+  maxArchiveBytes: number | null;
   maxEntries: number;
   maxFiles: number;
-  maxFileBytes: number;
-  maxExpandedBytes: number;
+  maxFileBytes: number | null;
+  maxExpandedBytes: number | null;
   maxCompressionRatio: number;
   timeoutMs: number;
 }>;
@@ -57,15 +58,35 @@ export const FIRST_PARTY_RELEASE_ARCHIVE_EXTRACTION_LIMITS: ArchiveExtractionLim
   timeoutMs: 10 * 60_000,
 });
 
+// For archives whose bytes the caller has already authenticated against the
+// publisher's digest. Absolute byte ceilings there only guess at how large the
+// publisher's next release will be (#660): an authenticated payload is trusted
+// exactly as much as the binaries it contains, and disk exhaustion fails the
+// staged extraction with ENOSPC and removes partial output. The compression
+// ratio, entry/file counts, path containment and link policy still apply, so a
+// decompression bomb is rejected without a size guess.
+export const DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS: Partial<ArchiveExtractionLimits> = Object.freeze({
+  maxArchiveBytes: null,
+  maxFileBytes: null,
+  maxExpandedBytes: null,
+});
+
 type ArchiveEntryKind = 'directory' | 'file';
 type ArchiveBudgetEntryKind = ArchiveEntryKind | 'metadata';
+
+const UNBOUNDABLE_ARCHIVE_LIMITS: ReadonlySet<string> = new Set([
+  'maxArchiveBytes',
+  'maxFileBytes',
+  'maxExpandedBytes',
+] satisfies ReadonlyArray<keyof ArchiveExtractionLimits>);
 
 function mergeArchiveExtractionLimits(
   overrides: Partial<ArchiveExtractionLimits> | undefined,
 ): ArchiveExtractionLimits {
   const limits = { ...DEFAULT_ARCHIVE_EXTRACTION_LIMITS, ...overrides };
   for (const [name, value] of Object.entries(limits)) {
-    if (!Number.isFinite(value) || value < 0) {
+    if (value === null && UNBOUNDABLE_ARCHIVE_LIMITS.has(name)) continue;
+    if (value === null || !Number.isFinite(value) || value < 0) {
       throw new Error(`[release-runtime] archive limit ${name} must be a non-negative finite number`);
     }
   }
@@ -120,11 +141,11 @@ function createArchiveBudget(params: Readonly<{
       if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
         throw new Error('[release-runtime] archive file has an invalid byte length');
       }
-      if (byteLength > params.limits.maxFileBytes) {
+      if (params.limits.maxFileBytes !== null && byteLength > params.limits.maxFileBytes) {
         throw new Error('[release-runtime] archive file exceeds its byte limit');
       }
       expandedBytes += byteLength;
-      if (expandedBytes > params.limits.maxExpandedBytes) {
+      if (params.limits.maxExpandedBytes !== null && expandedBytes > params.limits.maxExpandedBytes) {
         throw new ArchiveExpandedByteLimitError();
       }
       if (expandedBytes / Math.max(1, params.archiveBytes) > params.limits.maxCompressionRatio) {
@@ -326,6 +347,7 @@ function createArchiveEntryValidator(
 
 type TarArchiveEntry = Readonly<{
   gid?: number | null;
+  linkpath?: string;
   meta: boolean;
   mode?: number | null;
   path: string;
@@ -339,16 +361,17 @@ type TarEntryValidator = Readonly<{
   assertValid: () => void;
 }>;
 
-type TarLinkPolicy = 'reject' | 'skip';
+type TarLinkPolicy = 'reject' | 'skip' | 'allow-hard-links';
 
 function createTarEntryValidator(
   linkPolicy: TarLinkPolicy,
   budget: ArchiveBudget,
   allowedEntryRoots?: readonly string[],
   onFailure?: (error: Error) => void,
-  onEntry?: (entry: InspectedTarArchiveEntry) => void,
+  filterEntry?: (entry: InspectedTarArchiveEntry) => boolean,
 ): TarEntryValidator {
   const validatePath = createArchiveEntryValidator(allowedEntryRoots);
+  const acceptedFilePaths = new Set<string>();
   let firstError: Error | null = null;
   return {
     accept: (entry) => {
@@ -358,13 +381,13 @@ function createTarEntryValidator(
           budget.account('directory', 0);
           const path = validatePath(entry.path, 'directory');
           if (path !== null) {
-            onEntry?.({
+            return filterEntry?.({
               path,
               kind: 'directory',
               mode: entry.mode ?? null,
               uid: entry.uid ?? null,
               gid: entry.gid ?? null,
-            });
+            }) ?? true;
           }
           return true;
         }
@@ -372,15 +395,41 @@ function createTarEntryValidator(
           budget.account('file', entry.size ?? Number.NaN);
           const path = validatePath(entry.path, 'file');
           if (path !== null) {
-            onEntry?.({
+            acceptedFilePaths.add(path);
+            return filterEntry?.({
               path,
               kind: 'file',
               mode: entry.mode ?? null,
               uid: entry.uid ?? null,
               gid: entry.gid ?? null,
-            });
+            }) ?? true;
           }
           return true;
+        }
+        if (linkPolicy === 'allow-hard-links' && entry.type === 'Link') {
+          // Some published archives (pnpm's Linux tarball) store identical files as
+          // hardlinks, and the linked files are load-bearing. Extraction runs with
+          // preservePaths, so the target is validated here: it must be a regular file
+          // this archive already extracted, which keeps the link inside the staging tree.
+          const target = normalizeArchiveEntryPath(entry.linkpath ?? '', 'file');
+          if (target === null || !acceptedFilePaths.has(target)) {
+            throw new Error(
+              `[release-runtime] archive hardlink target is not an earlier regular file: ${entry.path} -> ${entry.linkpath ?? ''}`,
+            );
+          }
+          budget.account('file', 0);
+          const path = validatePath(entry.path, 'file');
+          if (path === null) {
+            throw new Error(`[release-runtime] archive hardlink has an empty path: ${entry.path}`);
+          }
+          acceptedFilePaths.add(path);
+          return filterEntry?.({
+            path,
+            kind: 'file',
+            mode: entry.mode ?? null,
+            uid: entry.uid ?? null,
+            gid: entry.gid ?? null,
+          }) ?? true;
         }
         if (linkPolicy === 'skip' && (entry.type === 'SymbolicLink' || entry.type === 'Link')) {
           budget.account('file', 0);
@@ -424,7 +473,10 @@ export async function inspectTarArchiveEntries(params: Readonly<{
     budget,
     undefined,
     abortContext.abort,
-    (entry) => entries.push(entry),
+    (entry) => {
+      entries.push(entry);
+      return true;
+    },
   );
   try {
     const parserOptions: BoundedTarOptions = {
@@ -697,7 +749,7 @@ async function openArchiveSource(archivePath: string, limits: ArchiveExtractionL
     ) {
       throw new Error('[release-runtime] archive source changed before it could be opened safely');
     }
-    if (openedStats.size > limits.maxArchiveBytes) {
+    if (limits.maxArchiveBytes !== null && openedStats.size > limits.maxArchiveBytes) {
       throw new Error('[release-runtime] archive exceeds compressed-byte limit');
     }
     return { archiveFile, archiveBytes: openedStats.size };
@@ -767,16 +819,19 @@ async function extractTarArchiveToDirectory(params: Readonly<{
   isXz: boolean;
   limits: ArchiveExtractionLimits;
   linkPolicy: TarLinkPolicy;
+  selectedFiles?: ReadonlySet<string>;
 }>): Promise<void> {
   const budget = createArchiveBudget({
     archiveBytes: params.archiveBytes,
     limits: params.limits,
   });
+  const { selectedFiles } = params;
   const validateEntry = createTarEntryValidator(
     params.linkPolicy,
     budget,
     params.allowedEntryRoots,
     params.abortContext.abort,
+    selectedFiles && ((entry) => entry.kind === 'file' && selectedFiles.has(entry.path)),
   );
   const pendingEntries = new Set<tar.ReadEntry>();
   const acceptedRoots = new Set<string>();
@@ -800,7 +855,8 @@ async function extractTarArchiveToDirectory(params: Readonly<{
     // Every accepted path and entry type has already passed the canonical
     // archive validator, and extraction targets a fresh private staging tree.
     // Let node-tar use recursive mkdir instead of re-statting every parent for
-    // every file; link entries never reach the filesystem.
+    // every file. Symlinks never reach the filesystem; hardlinks do only under
+    // 'allow-hard-links', after their target passed the validator above.
     preservePaths: true,
     preserveOwner: false,
     strict: true,
@@ -1468,6 +1524,8 @@ export type ArchiveExtractionParams = Readonly<{
   extractDir: string;
   limits?: Partial<ArchiveExtractionLimits>;
   signal?: AbortSignal;
+  /** Stage only these regular tar files. Every archive entry is still validated and counted. */
+  tarFilePaths?: readonly string[];
   tarLinkPolicy?: TarLinkPolicy;
 }>;
 
@@ -1498,6 +1556,13 @@ export async function extractArchivePayloadToDirectory(
   if (!archiveType) {
     throw new Error(`[release-runtime] unsupported archive type: ${params.archiveName}`);
   }
+  const tarLinkPolicy = params.tarLinkPolicy ?? 'reject';
+  if (params.tarFilePaths && (archiveType === 'zip' || tarLinkPolicy === 'allow-hard-links')) {
+    throw new Error('[release-runtime] file selection requires a tar archive with links rejected or skipped');
+  }
+  const selectedFiles = params.tarFilePaths && new Set(
+    params.tarFilePaths.map((path) => normalizeArchiveEntryPath(path, 'file')!),
+  );
 
   const limits = mergeArchiveExtractionLimits(params.limits);
   const { archiveFile, archiveBytes } = await openArchiveSource(params.archivePath, limits);
@@ -1540,7 +1605,8 @@ export async function extractArchivePayloadToDirectory(
         extractDir: stagingDir,
         isXz: archiveType === 'tar.xz',
         limits,
-        linkPolicy: params.tarLinkPolicy ?? 'reject',
+        linkPolicy: tarLinkPolicy,
+        selectedFiles,
       });
     }
 

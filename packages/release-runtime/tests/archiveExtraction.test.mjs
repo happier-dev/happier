@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { chmod, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { deflateRawSync, gzipSync } from 'node:zlib';
@@ -9,6 +9,7 @@ import { deflateRawSync, gzipSync } from 'node:zlib';
 import * as tar from 'tar';
 
 import {
+  DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
   extractArchivePayloadToDirectory,
   extractFirstPartyReleaseArchiveToDirectory,
   inspectTarArchiveEntries,
@@ -1060,6 +1061,85 @@ test('extractArchivePayloadToDirectory rejects deflated zip decompression bombs 
   }
 });
 
+test('tar extraction stages only selected files and validates every archive member', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-selected-'));
+  try {
+    const archiveName = 'payload.tar.gz';
+    const archivePath = join(rootDir, archiveName);
+    const extractDir = join(rootDir, 'extract');
+    const params = { archiveName, archivePath, extractDir, tarFilePaths: ['bin/tool'] };
+    const files = [
+      { name: './bin/tool', contents: 'runtime' },
+      { name: 'bin/extra', contents: 'not installed' },
+      { name: 'resources/extra', contents: 'not installed' },
+    ];
+    await writeFile(archivePath, createTarGzip(files));
+
+    await extractArchivePayloadToDirectory(params);
+
+    assert.equal(await readFile(join(extractDir, 'bin', 'tool'), 'utf8'), 'runtime');
+    assert.deepEqual(await readdir(extractDir), ['bin']);
+    assert.deepEqual(await readdir(join(extractDir, 'bin')), ['tool']);
+
+    await writeFile(archivePath, createTarGzip([...files, { name: './bin/extra', contents: 'duplicate' }]));
+    const invalidDir = join(rootDir, 'invalid');
+    await assert.rejects(extractArchivePayloadToDirectory({ ...params, extractDir: invalidDir }), /duplicate/iu);
+    await assert.rejects(stat(invalidDir), { code: 'ENOENT' });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('digest-verified archives have no byte ceilings but keep the compression-ratio guard', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-verified-'));
+  try {
+    // One byte over the default per-file ceiling that blocked official Codex
+    // Windows packages (#660). Stored with gzip level 0 so the ratio stays ~1.
+    const largeFileBytes = 256 * 1024 * 1024 + 1;
+    const sourceDir = join(rootDir, 'source');
+    await mkdir(join(sourceDir, 'bin'), { recursive: true });
+    const largeFilePath = join(sourceDir, 'bin', 'codex.exe');
+    await writeFile(largeFilePath, '');
+    await fs.promises.truncate(largeFilePath, largeFileBytes);
+    const archivePath = join(rootDir, 'payload.tar.gz');
+    await tar.c({ gzip: { level: 0 }, cwd: sourceDir, file: archivePath, portable: true }, ['bin']);
+
+    // Unauthenticated archives keep the default ceilings.
+    await assert.rejects(
+      extractArchivePayloadToDirectory({
+        archiveName: 'payload.tar.gz',
+        archivePath,
+        extractDir: join(rootDir, 'extract-default'),
+      }),
+      /file exceeds its byte limit/iu,
+    );
+
+    const extractDir = join(rootDir, 'extract');
+    await extractArchivePayloadToDirectory({
+      archiveName: 'payload.tar.gz',
+      archivePath,
+      extractDir,
+      limits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
+    });
+    assert.equal((await stat(join(extractDir, 'bin', 'codex.exe'))).size, largeFileBytes);
+
+    const bombPath = join(rootDir, 'bomb.tar.gz');
+    await writeFile(bombPath, createTarGzip([{ name: 'bomb.bin', contents: '\0'.repeat(2 * 1024 * 1024) }]));
+    await assert.rejects(
+      extractArchivePayloadToDirectory({
+        archiveName: 'bomb.tar.gz',
+        archivePath: bombPath,
+        extractDir: join(rootDir, 'extract-bomb'),
+        limits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
+      }),
+      /compression ratio/iu,
+    );
+    await assert.rejects(stat(join(rootDir, 'extract-bomb')), { code: 'ENOENT' });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
 test('extractArchivePayloadToDirectory restricts extraction to declared entry roots', async () => {
   const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-entry-roots-'));
   try {
@@ -1277,16 +1357,12 @@ test('extractArchivePayloadToDirectory rejects tar symlink smuggling outside the
 
 test('extractArchivePayloadToDirectory rejects standalone tar symlinks and hardlinks', async () => {
   const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-links-'));
-  const payloadDir = join(rootDir, 'payload');
   try {
-    await mkdir(payloadDir, { recursive: true });
-    await writeFile(join(payloadDir, 'target'), 'payload', 'utf8');
-    await symlink('target', join(payloadDir, 'symlink'));
+    // Explicit link headers avoid tar.c's asynchronous hardlink writer race.
     const symlinkArchivePath = join(rootDir, 'symlink.tar.gz');
-    await tar.c(
-      { cwd: payloadDir, file: symlinkArchivePath, gzip: true, portable: true },
-      ['symlink'],
-    );
+    await writeFile(symlinkArchivePath, createTarGzip([
+      { name: 'symlink', type: '2', linkpath: 'target' },
+    ]));
     await assert.rejects(
       extractArchivePayloadToDirectory({
         archiveName: 'symlink.tar.gz',
@@ -1298,12 +1374,11 @@ test('extractArchivePayloadToDirectory rejects standalone tar symlinks and hardl
     assert.deepEqual((await readdir(rootDir)).filter((name) => name.includes('.extract-')), []);
     await assert.rejects(stat(join(rootDir, 'extract-symlink')), { code: 'ENOENT' });
 
-    await link(join(payloadDir, 'target'), join(payloadDir, 'hardlink'));
     const hardlinkArchivePath = join(rootDir, 'hardlink.tar.gz');
-    await tar.c(
-      { cwd: payloadDir, file: hardlinkArchivePath, gzip: true, portable: true },
-      ['target', 'hardlink'],
-    );
+    await writeFile(hardlinkArchivePath, createTarGzip([
+      { name: 'target', contents: 'payload' },
+      { name: 'hardlink', type: '1', linkpath: 'target' },
+    ]));
     await assert.rejects(
       extractArchivePayloadToDirectory({
         archiveName: 'hardlink.tar.gz',
@@ -1345,6 +1420,66 @@ test('extractArchivePayloadToDirectory can skip tar links for a verified runtime
       readFile(join(extractDir, 'payload', 'bin', 'corepack'), 'utf8'),
       (error) => error?.code === 'ENOENT',
     );
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('extractArchivePayloadToDirectory can materialize tar hardlinks to earlier regular files in the same archive', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-hardlinks-'));
+  const archivePath = join(rootDir, 'payload.tar.gz');
+  const extractDir = join(rootDir, 'extract');
+  try {
+    // Published runtime archives (for example pnpm's Linux tarball) deduplicate
+    // identical files as hardlinks; the linked files are load-bearing.
+    await writeFile(archivePath, createTarGzip([
+      { name: 'dist/esm/package.json', contents: '{"type":"module"}' },
+      { name: 'dist/other/esm/package.json', type: '1', linkpath: 'dist/esm/package.json' },
+    ]));
+
+    await extractArchivePayloadToDirectory({
+      archiveName: 'payload.tar.gz',
+      archivePath,
+      extractDir,
+      tarLinkPolicy: 'allow-hard-links',
+    });
+
+    assert.equal(await readFile(join(extractDir, 'dist', 'other', 'esm', 'package.json'), 'utf8'), '{"type":"module"}');
+    assert.equal(await readFile(join(extractDir, 'dist', 'esm', 'package.json'), 'utf8'), '{"type":"module"}');
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('extractArchivePayloadToDirectory still rejects unsafe tar links when hardlinks are allowed', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-hardlinks-unsafe-'));
+  try {
+    const cases = [
+      { label: 'symlink', entries: [{ name: 'target', contents: 'x' }, { name: 'link', type: '2', linkpath: 'target' }] },
+      { label: 'parent traversal', entries: [{ name: 'link', type: '1', linkpath: '../outside' }] },
+      { label: 'absolute target', entries: [{ name: 'link', type: '1', linkpath: '/etc/passwd' }] },
+      { label: 'later target', entries: [{ name: 'link', type: '1', linkpath: 'target' }, { name: 'target', contents: 'x' }] },
+      { label: 'missing target', entries: [{ name: 'target', contents: 'x' }, { name: 'link', type: '1', linkpath: 'absent' }] },
+      { label: 'directory target', entries: [{ name: 'dir/', type: '5' }, { name: 'link', type: '1', linkpath: 'dir' }] },
+      { label: 'self target', entries: [{ name: 'link', type: '1', linkpath: 'link' }] },
+    ];
+    for (const { label, entries } of cases) {
+      const archivePath = join(rootDir, `${label.replaceAll(' ', '-')}.tar.gz`);
+      const extractDir = join(rootDir, `extract-${label.replaceAll(' ', '-')}`);
+      await writeFile(archivePath, createTarGzip(entries));
+      await assert.rejects(
+        extractArchivePayloadToDirectory({
+          archiveName: 'payload.tar.gz',
+          archivePath,
+          extractDir,
+          tarLinkPolicy: 'allow-hard-links',
+        }),
+        /link|path/iu,
+        label,
+      );
+      await assert.rejects(stat(extractDir), { code: 'ENOENT' }, label);
+    }
+    assert.deepEqual((await readdir(rootDir)).filter((name) => name.includes('.extract-')), []);
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

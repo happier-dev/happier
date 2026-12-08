@@ -31,19 +31,86 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release_priority:
+    name: Yield nightly work to active releases
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      admitted: ${{ steps.release.outputs.admitted }}
+    steps:
+      - name: Check release activity once before nightly admission
+        id: release
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: 'release.yml', status: 'in_progress', per_page: 1,
+            });
+            const admitted = data.total_count === 0;
+            core.setOutput('admitted', String(admitted));
+            if (!admitted) core.notice('Nightly skipped: a release is in progress. The next nightly can retry.');
+
   resolve_resume:
-    name: Resolve resumable nightly candidates
-    uses: ./.github/workflows/resolve-release-resume.yml
-    with:
-      origin_run_id: ${{ inputs.resume_run_id }}
-      expected_workflow: .github/workflows/nightly-dev.yml
-      expected_channel: dev
+    needs: [release_priority]
+    if: ${{ needs.release_priority.outputs.admitted == 'true' }}
+    name: Admit nightly and resolve resumable candidates
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      cli_version: ${{ steps.resolve.outputs.cli_version }}
+      stack_version: ${{ steps.resolve.outputs.stack_version }}
+      server_version: ${{ steps.resolve.outputs.server_version }}
+      ui_web_version: ${{ steps.resolve.outputs.ui_web_version }}
+      verification_risks_json: ${{ steps.resolve.outputs.verification_risks_json }}
+    steps:
+      - name: Reject cross-repository or untrusted nightly control
+        env:
+          CALLER_REPOSITORY: ${{ github.repository }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
+          case "$WORKFLOW_REF" in
+            "$WORKFLOW_REPOSITORY/.github/workflows/nightly-dev.yml@refs/heads/dev"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/nightly-dev.yml@refs/heads/preview"|\
+            "$WORKFLOW_REPOSITORY/.github/workflows/nightly-dev.yml@refs/heads/main") ;;
+            *) echo "Untrusted nightly workflow ref: $WORKFLOW_REF" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Authorize nightly actor
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+      - name: Resolve resumable nightly candidates
+        id: resolve
+        uses: ./.github/actions/resolve-release-resume
+        with:
+          origin_run_id: ${{ inputs.resume_run_id }}
+          expected_workflow: .github/workflows/nightly-dev.yml
+          expected_channel: dev
 
   snapshot_source_issues:
     name: Snapshot source-stage issues for this nightly
     needs: [resolve_resume]
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -88,7 +155,7 @@ jobs:
   prepare_release_candidate:
     name: Prepare exact nightly candidate
     needs: [resolve_resume, snapshot_source_issues]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
@@ -231,45 +298,31 @@ jobs:
           echo "decision=publish" >> "$GITHUB_OUTPUT"
 
   verify_source_ci:
-    name: Verify exact nightly source CI
+    name: Validate exact nightly source once
     needs: [prepare_release_candidate]
-    if: ${{ needs.prepare_release_candidate.outputs.waiting_for_ci != 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
+    uses: ./.github/workflows/release-source-validation.yml
     permissions:
       actions: read
       contents: read
-    steps:
-      - name: Checkout trusted workflow control bytes
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Require successful canonical push CI for the exact source
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha }}
-          CI_RUN_ID: ${{ needs.prepare_release_candidate.outputs.ci_run_id }}
-        run: |
-          set -euo pipefail
-          args=(
-            --repository "$GITHUB_REPOSITORY"
-            --source-sha "$SOURCE_SHA"
-            --source-branch dev
-            --run-id "$CI_RUN_ID"
-          )
-          node scripts/pipeline/release/verify-existing-ci.mjs "${args[@]}"
+      pull-requests: read
+    with:
+      nightly: true
+      validation_profile: stable
+      source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      source_branch: dev
+      ci_run_id: ${{ needs.prepare_release_candidate.outputs.ci_run_id }}
+      base_refs: main
+      dry_run: false
+      waive_ci: false
+      deploy_targets: ""
+      force_deploy: false
 
   nightly_waiting_for_ci:
     name: Nightly waiting for exact-source CI
     needs: [prepare_release_candidate]
     if: ${{ needs.prepare_release_candidate.outputs.waiting_for_ci == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Record non-releasable scheduled source
@@ -283,7 +336,7 @@ jobs:
     name: Skip already completed nightly
     needs: [prepare_release_candidate, verify_source_ci]
     if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'false' && needs.prepare_release_candidate.outputs.waiting_for_ci != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Record no-op
@@ -298,6 +351,7 @@ jobs:
     uses: ./.github/workflows/publish-cli-binaries.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -313,6 +367,7 @@ jobs:
     uses: ./.github/workflows/publish-hstack-binaries.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -328,6 +383,7 @@ jobs:
     uses: ./.github/workflows/publish-server-runtime.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -343,6 +399,7 @@ jobs:
     uses: ./.github/workflows/publish-ui-web.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       source_ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -353,15 +410,16 @@ jobs:
 
   resolve_validation_risk:
     name: Resolve changed-seam validation risk
-    needs: [prepare_release_candidate, verify_source_ci]
+    needs: [prepare_release_candidate, verify_source_ci, resolve_resume]
     if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     outputs:
-      risk_cli_upgrade: ${{ steps.risk.outputs.risk_cli_upgrade }}
-      risk_session_continuity: ${{ steps.risk.outputs.risk_session_continuity }}
+      verification_risks_json: ${{ needs.resolve_resume.outputs.verification_risks_json || steps.risk.outputs.verification_risks_json }}
+      risk_cli_upgrade: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).cliUpgrade && 'true' || 'false') || steps.risk.outputs.risk_cli_upgrade }}
+      risk_session_continuity: ${{ needs.resolve_resume.outputs.verification_risks_json != '' && (fromJSON(needs.resolve_resume.outputs.verification_risks_json).sessionContinuity && 'true' || 'false') || steps.risk.outputs.risk_session_continuity }}
     steps:
       - name: Checkout trusted release control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -370,6 +428,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Checkout exact nightly candidate
+        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -381,6 +440,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Resolve risk since the last fully promoted nightly
+        if: ${{ needs.resolve_resume.outputs.verification_risks_json == '' }}
         id: risk
         working-directory: release-source
         env:
@@ -405,7 +465,7 @@ jobs:
 
   release_verify:
     name: Verify exact immutable nightly candidates
-    needs: [prepare_release_candidate, cli, hstack, server_runtime, ui_web, resolve_validation_risk]
+    needs: [prepare_release_candidate, cli, hstack, server_runtime, ui_web, resolve_validation_risk, verify_source_ci]
     permissions:
       contents: read
       actions: read
@@ -413,6 +473,7 @@ jobs:
     uses: ./.github/workflows/release-verify.yml
     secrets: inherit
     with:
+      source_binary_smoke_validated: ${{ needs.verify_source_ci.outputs.binary_smoke_production == 'success' }}
       channel: dev
       candidate_source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       candidate_cli_version: ${{ needs.cli.outputs.version }}
@@ -439,10 +500,11 @@ jobs:
 
   promote_server:
     name: Promote verified server candidate
-    needs: [prepare_release_candidate, server_runtime, release_verify]
+    needs: [prepare_release_candidate, server_runtime, release_verify, verify_source_ci]
     uses: ./.github/workflows/publish-server-runtime.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       retry_version: ${{ needs.server_runtime.outputs.version }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -451,10 +513,11 @@ jobs:
 
   promote_hstack:
     name: Promote verified HStack candidate
-    needs: [prepare_release_candidate, hstack, release_verify]
+    needs: [prepare_release_candidate, hstack, release_verify, verify_source_ci]
     uses: ./.github/workflows/publish-hstack-binaries.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       retry_version: ${{ needs.hstack.outputs.version }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -463,22 +526,47 @@ jobs:
 
   promote_cli:
     name: Promote verified CLI candidate
-    needs: [prepare_release_candidate, cli, release_verify]
+    needs: [prepare_release_candidate, cli, release_verify, verify_source_ci]
     uses: ./.github/workflows/publish-cli-binaries.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       retry_version: ${{ needs.cli.outputs.version }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
       allow_stable: false
       release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
 
+  publish_npm:
+    name: Publish CLI npm package (dev)
+    needs: [prepare_release_candidate, cli, promote_cli, release_verify]
+    if: ${{ needs.prepare_release_candidate.outputs.release_needed == 'true' && needs.release_verify.result == 'success' && needs.promote_cli.result == 'success' }}
+    # A called workflow cannot exceed its caller's permissions; npm provenance needs the OIDC token.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/release-npm.yml
+    secrets: inherit
+    with:
+      promotion_source_ref: dev
+      channel: dev
+      source_ref: dev
+      authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
+      run_tests: false
+      publish_cli: true
+      publish_stack: false
+      publish_server: false
+      npm_tag: dev
+      cli_version: ${{ needs.cli.outputs.version }}
+      release_message: ${{ needs.prepare_release_candidate.outputs.release_message }}
+
   promote_ui_web:
     name: Promote verified UI web candidate
-    needs: [prepare_release_candidate, ui_web, release_verify]
+    needs: [prepare_release_candidate, ui_web, release_verify, verify_source_ci]
     uses: ./.github/workflows/publish-ui-web.yml
     secrets: inherit
     with:
+      source_contracts_result: ${{ needs.verify_source_ci.outputs.source_contracts_production }}
       channel: dev
       retry_version: ${{ needs.ui_web.outputs.version }}
       authorized_sha: ${{ needs.prepare_release_candidate.outputs.source_sha }}
@@ -566,7 +654,7 @@ jobs:
   verify_promoted:
     name: Verify promoted nightly references
     needs: [prepare_release_candidate, promote_server, promote_hstack, promote_cli, promote_ui_web, ui_mobile, ui_desktop]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -603,7 +691,7 @@ jobs:
     if: ${{ needs.verify_promoted.result == 'success' && needs.prepare_release_candidate.outputs.source_sha == needs.prepare_release_candidate.outputs.head_sha && needs.snapshot_source_issues.outputs.eligible == 'true' && needs.snapshot_source_issues.outputs.issue_count != '0' }}
     needs: [snapshot_source_issues, prepare_release_candidate, verify_promoted]
     continue-on-error: true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -635,8 +723,8 @@ jobs:
   release_status:
     name: Project terminal nightly release status
     if: ${{ always() }}
-    needs: [prepare_release_candidate, nightly_waiting_for_ci, nightly_noop, cli, hstack, server_runtime, ui_web, release_verify, verify_resume_candidates, promote_server, promote_hstack, promote_cli, promote_ui_web, ui_mobile, ui_desktop, docker, verify_promoted, advance_source_issues_to_dev]
-    runs-on: ubuntu-latest
+    needs: [prepare_release_candidate, resolve_validation_risk, nightly_waiting_for_ci, nightly_noop, cli, hstack, server_runtime, ui_web, release_verify, verify_resume_candidates, promote_server, promote_hstack, promote_cli, publish_npm, promote_ui_web, ui_mobile, ui_desktop, docker, verify_promoted, advance_source_issues_to_dev]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -660,6 +748,7 @@ jobs:
           RELEASE_RUN: ${{ github.run_id }}
           RELEASE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RELEASE_RUN_NAME: NIGHTLY — Dev Releases
+          VERIFICATION_RISKS_JSON: ${{ needs.resolve_validation_risk.outputs.verification_risks_json }}
           SOURCE_SHA: ${{ needs.prepare_release_candidate.outputs.source_sha || 'unavailable' }}
           NIGHTLY_DECISION: ${{ needs.prepare_release_candidate.outputs.decision || 'blocked_ci' }}
           CANDIDATE_RESULT: ${{ needs.prepare_release_candidate.result }}
@@ -684,6 +773,7 @@ jobs:
           DESKTOP_RESULT: ${{ needs.ui_desktop.result }}
           DESKTOP_ORIGIN_RUN_ID: ${{ inputs.resume_run_id || github.run_id }}
           DOCKER_RESULT: ${{ needs.docker.result }}
+          NPM_RESULT: ${{ needs.publish_npm.result }}
           POST_PROMOTION_RESULT: ${{ needs.verify_promoted.result }}
         run: |
           set -euo pipefail

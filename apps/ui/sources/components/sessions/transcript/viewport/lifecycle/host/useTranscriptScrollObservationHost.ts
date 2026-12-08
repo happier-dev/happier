@@ -1416,7 +1416,6 @@ export function useTranscriptScrollObservationHost(
             !targetWindowContinuationMountedRef.current ||
             !activeWindowState ||
             !deps.sessionId ||
-            !deps.sessionActive ||
             deps.isWarmKeepAliveInstance
         ) return;
         if (targetWindowObservedIdRef.current !== activeWindowState.windowId) return;
@@ -1519,7 +1518,6 @@ export function useTranscriptScrollObservationHost(
         deps.activeTargetWindowTargetRef,
         deps.isWarmKeepAliveInstance,
         deps.olderPagination,
-        deps.sessionActive,
         deps.sessionId,
         deps.targetWindowEdgeLoadInFlightRef,
         deps.targetWindowHostFacts.activeWindowState,

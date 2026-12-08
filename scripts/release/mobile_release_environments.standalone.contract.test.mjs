@@ -20,6 +20,7 @@ test('mobile-release-environments runs without node_modules (standalone repo che
 
   // Copy only the minimum dependency-free graph we want to support in GitHub Actions before yarn install.
   copyFileInto(tmpRoot, 'scripts/pipeline/expo/mobile-release-environments.mjs');
+  copyFileInto(tmpRoot, 'scripts/pipeline/release/lib/public-release-rings.mjs');
   copyFileInto(tmpRoot, 'apps/ui/appVariantConfig.cjs');
   copyFileInto(tmpRoot, 'packages/release-runtime/releaseRings.cjs');
 

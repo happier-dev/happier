@@ -92,13 +92,18 @@ export function createBackendControllerMessageHandler(args: Readonly<{
     }
 
     const shouldWriteActivityMarker = isExecutionRunActivityMessage(msg);
+    if (msg.type === 'tool-call' || msg.type === 'tool-result' || msg.type === 'fs-edit'
+      || msg.type === 'terminal-output'
+      || (msg.type === 'model-output' && Boolean((msg.textDelta ?? msg.fullText ?? '').trim()))) {
+      args.ctrl.turnHadMeaningfulActivity = true;
+    }
 
-    const segmentBoundary = isModelOutputSegmentBoundary(msg);
+    const state = {
+      turnText: args.ctrl.buffer,
+      segmentText: args.ctrl.modelOutputSegmentSnapshot ?? '',
+    };
+    const segmentBoundary = isModelOutputSegmentBoundary(msg, state);
     if (segmentBoundary) {
-      const state = {
-        turnText: args.ctrl.buffer,
-        segmentText: args.ctrl.modelOutputSegmentSnapshot ?? '',
-      };
       resetModelOutputSegment(state);
       args.ctrl.modelOutputSegmentSnapshot = state.segmentText;
     }

@@ -1,4 +1,4 @@
-export type TerminalHostKind = 'tmux' | 'zellij' | 'herdr' | 'windows_console';
+export type TerminalHostKind = 'tmux' | 'zellij' | 'herdr' | 'herdr_core' | 'agent_manager' | 'windows_console';
 
 export type TerminalInjectionFailurePhase =
   | 'before_write'
