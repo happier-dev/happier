@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { extname } from 'node:path';
 
-const LOADERS = { '.ts': 'ts', '.tsx': 'tsx', '.js': 'js', '.mjs': 'js' };
+const LOADERS = { '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx' };
 
 function duplicateImportBindings(ts, path, source) {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
@@ -33,7 +33,7 @@ function duplicateImportBindings(ts, path, source) {
 /**
  * Parses every source file a commit packet adds or changes, from the packet's Git objects (never the
  * moving working tree). Both HEAD writers refuse on findings: the commit wrapper's gate
- * (.project/scripts/p03/cw-head/syntaxgate.mjs) and scripts/git/commitFromPrivateIndex.mjs
+ * (scripts/workspaces/commitGate.mjs) and scripts/git/commitFromPrivateIndex.mjs
  * (P03 GATE-PARITY 2026-11-18: 5346aa3091c landed an unparsable spec through the helper).
  *
  * Returns `{ findings, parsed }`, one `<path>:<line>:<column>: <message>` finding per parser error.
@@ -43,9 +43,10 @@ function duplicateImportBindings(ts, path, source) {
 export async function commitSourceSyntax({ repo, base, tree }) {
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: Infinity });
   // Loaded here: a missing esbuild (in-place dependency refresh) is unavailable, never a refusal.
-  const { transform } = await import('esbuild');
   const paths = git('diff', '--no-renames', '--diff-filter=ACMRT', '--name-only', '-z', base, tree)
     .split('\0').filter((path) => Object.hasOwn(LOADERS, extname(path)));
+  if (!paths.length) return { findings: [], parsed: 0 };
+  const { transform } = await import('esbuild');
   const findings = [];
   for (const path of paths) {
     const loader = LOADERS[extname(path)];

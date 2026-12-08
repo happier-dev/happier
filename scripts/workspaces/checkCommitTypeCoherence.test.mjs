@@ -28,290 +28,6 @@ import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFi
 // The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
 const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).error?.code !== 'ENOENT';
 
-test('publication priority proves a compile repair on current HEAD when the historical install is unavailable',
-  { skip: !hasFlock }, async t => {
-    const { repo, write, commitOnly, git } = await checkout(t);
-    const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-    const valid = 'export const value = 1;\n';
-    const broken = 'export const value = attachments;\n';
-    await write('consumer.ts', valid);
-    commitOnly('consumer.ts');
-    await write('consumer.ts', broken);
-    await write('pnpm-lock.yaml', '# historical lockfile with outdated importers\n');
-    const breaking = commitOnly('consumer.ts', 'pnpm-lock.yaml');
-    const shifted = '// a later independent edit\n' + broken;
-    await write('consumer.ts', shifted);
-    await write('pnpm-lock.yaml', '# current frozen inputs\n');
-    const head = commitOnly('consumer.ts', 'pnpm-lock.yaml');
-    const unrelated = git('commit-tree', git('rev-parse', 'HEAD^{tree}').trim(), '-m', 'unrelated root').trim();
-    const installBoundary = join(repo, 'historical-install-boundary.mjs');
-    await write('historical-install-boundary.mjs', `
-      import childProcess from 'node:child_process';
-      import { writeFileSync } from 'node:fs';
-      import { syncBuiltinESMExports } from 'node:module';
-      const fork = childProcess.fork;
-      function firstWorkerAttempt() {
-        try {
-          writeFileSync(${JSON.stringify(join(repo, 'coherence-refusal-marker'))}, '', { flag: 'wx' });
-          return true;
-        } catch (error) {
-          if (error.code !== 'EEXIST') throw error;
-          return false;
-        }
-      }
-      childProcess.fork = function(module, args, options) {
-        if (args?.[0] === '--happier-foreground-custody') {
-          const invocation = JSON.parse(args[1]);
-          if (process.env.FIXTURE_COHERENCE_UNAVAILABLE_ONCE === '1'
-            && invocation.args.some(arg => arg.startsWith('--diagnostic-roots=')) && firstWorkerAttempt()) {
-            invocation.args = ['-e', 'console.error("both coherence workers unavailable"); process.exit(75);'];
-            return fork(module, [args[0], JSON.stringify(invocation)], options);
-          }
-          if (invocation.args.includes(${JSON.stringify('--tree=' + breaking)})) {
-            invocation.args = ['-e', 'console.error("ERR_PNPM_OUTDATED_LOCKFILE"); process.exit(2);'];
-            return fork(module, [args[0], JSON.stringify(invocation)], options);
-          }
-        }
-        return fork(module, args, options);
-      };
-      syncBuiltinESMExports();
-    `);
-    const ref = 'refs/heads/repair';
-    const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
-    const packet = join(repo, 'packet.patch');
-    const message = join(repo, 'message.txt');
-    const run = async (claimed, content, unavailableOnce = false) => {
-      git('update-ref', ref, head);
-      await write('consumer.ts', content);
-      git('add', '--', 'consumer.ts');
-      const tree = git('write-tree').trim();
-      const claim = `fix: repair compile error\n\nRestores-HEAD: ${claimed}\n`;
-      const candidate = git('commit-tree', tree, '-p', head, '-m', claim).trim();
-      await write('message.txt', claim);
-      await write('packet.patch', git('diff', '--binary', head, tree));
-      const env = { ...native.env, NODE_OPTIONS: `${native.env.NODE_OPTIONS || ''} --import=${pathToFileURL(installBoundary).href}`,
-        FIXTURE_COHERENCE_UNAVAILABLE_ONCE: unavailableOnce ? '1' : '0' };
-      const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
-        `--packet=${packet}`, `--message=${message}`], { cwd: repo, env, encoding: 'utf8' });
-      assert.equal(result.status, 0, result.stderr);
-      return result.stderr;
-    };
-    assert.match(await run(breaking, '// a later independent edit\n' + valid),
-      /verified compile repair.*TS2304/u);
-    const afterRefusal = await run(breaking, '// a later independent edit\n' + valid, true);
-    assert.match(afterRefusal, /both coherence workers unavailable/u);
-    assert.match(afterRefusal, /verified compile repair.*TS2304/u);
-    assert.doesNotMatch(afterRefusal, /uses ordinary publication|did not match/u);
-    assert.doesNotMatch(await run(unrelated, '// a later independent edit\n' + valid), /verified compile repair/u);
-    assert.doesNotMatch(await run('not-a-sha', '// a later independent edit\n' + valid), /verified compile repair/u);
-    assert.doesNotMatch(await run(breaking, shifted + '// candidate leaves the error in place\n'), /verified compile repair/u);
-    assert.doesNotMatch(await run(breaking, 'export const value: number = "invalid";\n'), /verified compile repair/u);
-  });
-
-test('publication priority proves CLI caller diagnostics fixed by a backend change with a regression test',
-  { skip: !hasFlock }, async t => {
-    const { repo, write, commitOnly, git } = await checkout(t);
-    const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-    const dir = 'apps/cli/src';
-    await mkdir(join(repo, dir), { recursive: true });
-    const backend = `${dir}/createBackend.ts`;
-    const caller = `${dir}/createPublicSession.ts`;
-    const regression = `${dir}/createBackend.test.ts`;
-    const unrelated = `${dir}/unrelated.ts`;
-    await write('apps/cli/tsconfig.json', '{"extends":"../../tsconfig.json","include":["src/*.ts"]}');
-    await write(backend, 'export function createBackend(options: { agent: string }) { return options; }\n');
-    await write(caller, "import { createBackend } from './createBackend';\nexport const session = createBackend({ agent: 'test' });\n");
-    await write(unrelated, 'export const unrelated = 1;\n');
-    commitOnly('apps/cli/tsconfig.json', backend, caller, unrelated);
-    await write(caller, "import { createBackend } from './createBackend';\nexport const session = createBackend({ agent: 'test', holderKeys: undefined });\n");
-    const breaking = commitOnly(caller);
-    await write('consumer.ts', 'export const unrelatedHeadChange = 1;\n');
-    const head = commitOnly('consumer.ts');
-    const ref = 'refs/heads/repair';
-    const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
-    const packet = join(repo, 'packet.patch');
-    const message = join(repo, 'message.txt');
-    await write(backend, 'export function createBackend(options: { agent: string; holderKeys?: string[] }) { return options; }\n');
-    const run = async (testSource, extra = []) => {
-      git('update-ref', ref, head);
-      await write(regression, testSource);
-      git('add', '--', backend, regression, ...extra);
-      const tree = git('write-tree').trim();
-      const claim = `fix: repair compile error\n\nRestores-HEAD: ${breaking}\n`;
-      const candidate = git('commit-tree', tree, '-p', head, '-m', claim).trim();
-      await write('message.txt', claim);
-      await write('packet.patch', git('diff', '--binary', head, tree));
-      const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
-        `--packet=${packet}`, `--message=${message}`], { cwd: repo, env: native.env, encoding: 'utf8' });
-      assert.equal(result.status, 0, result.stderr);
-      return result.stderr;
-    };
-    const testSource = "import { createBackend } from './createBackend';\ncreateBackend({ agent: 'test', holderKeys: ['token'] });\n";
-    assert.match(await run(testSource), /verified compile repair: .*createPublicSession\.ts:2 TS2353/u);
-    assert.doesNotMatch(await run(testSource + 'const invalid: number = "bad";\n'), /verified compile repair/u);
-    await write(unrelated, 'export const unrelated = 2;\n');
-    assert.doesNotMatch(await run(testSource, [unrelated]), /verified compile repair/u);
-  });
-
-test('a valid repair keeps its arrival and priority while proving a moved HEAD',
-  { skip: !hasFlock }, async t => {
-    const { repo, write, commitOnly, git } = await checkout(t);
-    const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-    await write('consumer.ts', 'export const value = missing;\n');
-    const breaking = commitOnly('consumer.ts');
-    await write('unrelated.md', 'Independent first change.\n');
-    const advanced = commitOnly('unrelated.md');
-    await write('unrelated.md', 'Independent second change.\n');
-    const advancedAgain = commitOnly('unrelated.md');
-    const ref = 'refs/heads/repair';
-    const arrival = 18_123;
-    await write('consumer.ts', 'export const value = 1;\n');
-    // Freeze the repair against the failing commit, with neither unrelated change.
-    const scratchIndex = join(repo, 'repair-index');
-    const indexGit = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8',
-      env: { ...process.env, GIT_INDEX_FILE: scratchIndex } }).trim();
-    indexGit('read-tree', breaking);
-    indexGit('add', '--', 'consumer.ts');
-    const candidateTree = indexGit('write-tree');
-    const claim = `fix: repair compile error\n\nRestores-HEAD: ${breaking}\n`;
-    const candidate = git('commit-tree', candidateTree, '-p', breaking, '-m', claim).trim();
-    await write('message.txt', claim);
-    await write('packet.patch', git('diff', '--binary', breaking, candidateTree));
-    const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
-    const lockOwner = new URL('./commitWriterLock.mjs', import.meta.url).href;
-    const boundary = join(repo, 'advance-proof-head.mjs');
-    await write('advance-proof-head.mjs', `
-      import childProcess from 'node:child_process';
-      import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
-      import { syncBuiltinESMExports } from 'node:module';
-      import { commitGateLockPath } from ${JSON.stringify(lockOwner)};
-      const { fork, execFileSync, spawnSync } = childProcess;
-      const repo = ${JSON.stringify(repo)};
-      const ref = ${JSON.stringify(ref)};
-      const lock = commitGateLockPath(repo);
-      const bases = ${JSON.stringify([breaking, advanced, advancedAgain])};
-      childProcess.fork = function(module, args, options) {
-        if (args?.[0] === '--happier-foreground-custody') {
-          const invocation = JSON.parse(args[1]);
-          const base = invocation.args.find(arg => arg.startsWith('--base='))?.slice(7);
-          const log = repo + '/proof-state.jsonl';
-          if (bases.includes(base) && invocation.args.some(arg => arg.startsWith('--diagnostic-roots='))
-            && !readFileSync(log, 'utf8').includes(base)) {
-            const queue = lock + '.writers';
-            const tickets = existsSync(queue) ? readdirSync(queue).filter(name => /^0{16}-/.test(name)) : [];
-            const locked = spawnSync('flock', ['-xn', lock, 'true']).status === 1;
-            appendFileSync(log, JSON.stringify({ base, tickets, locked }) + '\\n');
-            const next = bases[bases.indexOf(base) + 1];
-            if (next && (base === bases[0] || process.env.FIXTURE_MOVE_AGAIN === '1') && !locked) {
-              execFileSync('git', ['update-ref', ref, next, base], { cwd: repo });
-            }
-          }
-        }
-        return fork(module, args, options);
-      };
-      syncBuiltinESMExports();
-    `);
-    const run = async moveAgain => {
-      git('update-ref', ref, breaking);
-      await write('proof-state.jsonl', '');
-      const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
-        `--packet=${join(repo, 'packet.patch')}`, `--message=${join(repo, 'message.txt')}`], {
-        cwd: repo, encoding: 'utf8',
-        env: { ...native.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival),
-          NODE_OPTIONS: `${native.env.NODE_OPTIONS || ''} --import=${pathToFileURL(boundary).href}`,
-          FIXTURE_MOVE_AGAIN: moveAgain ? '1' : '0' },
-      });
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(git('rev-parse', `${ref}^`).trim(), moveAgain ? advancedAgain : advanced);
-      assert.equal(git('show', `${ref}:consumer.ts`), 'export const value = 1;\n');
-      const proofs = (await readFile(join(repo, 'proof-state.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-      assert.equal(proofs[1].base, advanced);
-      assert.match(proofs[1].tickets[0] ?? '', new RegExp(`^0{16}-${String(arrival).padStart(16, '0')}`),
-        'proving the advanced HEAD retains the repair priority at the original arrival');
-      assert.deepEqual(proofs.map(({ locked }) => locked), moveAgain ? [false, false, true] : [false, false]);
-      if (moveAgain) assert.equal(proofs[2].tickets[0], proofs[1].tickets[0]);
-    };
-    await run(false);
-    await run(true);
-  });
-
-test('compile repair proof includes errors from a project declaration emit', async t => {
-  const { repo, write, commitOnly, git } = await checkout(t);
-  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  const config = JSON.parse(await readFile(join(repo, 'tsconfig.json'), 'utf8'));
-  config.compilerOptions.declaration = true;
-  await write('tsconfig.json', JSON.stringify(config));
-  await write('consumer.ts', 'export const token = class { value = 1; };\n');
-  commitOnly('tsconfig.json', 'consumer.ts');
-  await write('consumer.ts', 'export const token = class { private value = 1; };\n');
-  const breaking = commitOnly('consumer.ts');
-  await write('consumer.ts', 'export class token { private value = 1; }\n');
-  git('add', '--', 'consumer.ts');
-  // Use the fixture worker's execution environment for both native comparisons.
-  const checker = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
-  const testScript = `import { verifyCommitTypeRestoration } from ${JSON.stringify(checker)};\n`
-    + `console.log(JSON.stringify(await verifyCommitTypeRestoration(${JSON.stringify({ repo, breaking, head: breaking, tree: git('write-tree').trim() })})));`;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', testScript], { cwd: repo, encoding: 'utf8', env: native.env });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /"code":4094/u);
-});
-
-test('Restores-HEAD sees a dependency declaration failure hidden by source-condition resolution', async t => {
-  const { repo, write, commitOnly, git } = await checkout(t);
-  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  await write('.gitignore', 'node_modules/\n');
-  commitOnly('.gitignore');
-  const dependency = 'packages/publisher';
-  const source = `${dependency}/src/published.ts`;
-  const sdk = `${dependency}/node_modules/sdk`;
-  await mkdir(join(repo, sdk, 'node_modules/hidden'), { recursive: true });
-  await mkdir(join(repo, dependency, 'src'), { recursive: true });
-  await mkdir(join(repo, 'apps/server'), { recursive: true });
-  await write(`${dependency}/tsconfig.json`, JSON.stringify({
-    compilerOptions: { module: 'esnext', moduleResolution: 'bundler', target: 'es2022',
-      strict: true, declaration: true, rootDir: 'src', outDir: 'dist', types: [] },
-    include: ['src'],
-  }));
-  await write(`${dependency}/package.json`, JSON.stringify({ name: 'publisher', exports: {
-    './published': { 'happier-source': './src/published.ts', types: './dist/published.d.ts' },
-  } }));
-  await write(`${sdk}/package.json`, JSON.stringify({
-    name: 'sdk', exports: { '.': { 'happier-source': './source.ts', types: './index.d.ts' } },
-  }));
-  await write(`${sdk}/source.ts`, 'export type Value = { ok: boolean }; export const make = (): Value => ({ ok: true });');
-  await write(`${sdk}/index.d.ts`, 'export type Value = { ok: boolean }; export declare const make: () => import("hidden").Hidden;');
-  await write(`${sdk}/node_modules/hidden/package.json`, JSON.stringify({ name: 'hidden', types: 'index.d.ts' }));
-  await write(`${sdk}/node_modules/hidden/index.d.ts`, 'export interface Hidden { ok: boolean }');
-  await write('apps/server/tsconfig.json', JSON.stringify({
-    extends: '../../tsconfig.json',
-    compilerOptions: { paths: { 'publisher/*': ['../../packages/publisher/src/*'] } },
-    include: ['*.ts'],
-  }));
-  await write('apps/server/server.ts', 'import { value } from "publisher/published"; export const ok: boolean = value.ok;');
-  const fixed = 'import { make, type Value } from "sdk";\nexport const value: Value = make();\n';
-  await write(source, fixed);
-  commitOnly('packages/publisher/src', 'packages/publisher/package.json', 'packages/publisher/tsconfig.json', 'apps/server');
-  await write(source, 'import { make } from "sdk";\nexport const value = make();\n');
-  const head = commitOnly(source);
-  const checker = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
-  const verify = async content => {
-    await write(source, content);
-    git('add', '--', source);
-    const tree = git('write-tree').trim();
-    const testScript = `import { verifyCommitTypeRestoration } from ${JSON.stringify(checker)};\n`
-      + `console.log(JSON.stringify(await verifyCommitTypeRestoration(${JSON.stringify({ repo, head, tree })}) ?? null));`;
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', testScript], {
-      cwd: repo, encoding: 'utf8', env: native.env,
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  };
-  assert.ok((await verify(fixed))?.some(row => row.file === source && row.code === 2883),
-    'the same TS2883 that prevents a published declaration must earn restoration priority');
-  assert.equal(await verify(fixed + 'export const incompatible: number = value.ok;\n'), null,
-    'repair priority requires zero new diagnostics');
-});
-
 test('bundled plugin compiler invalidation follows installed workspace inputs', async t => {
   const { repo, write, commitOnly } = await checkout(t);
   const { affectsBundledPluginCompile } = await import('./commitTreeEntryLoads.mjs');
@@ -334,7 +50,7 @@ test('bundled plugin compiler invalidation follows installed workspace inputs', 
     [false, false, true, true]);
 });
 
-test('bundled plugin source compile gates SDK and Protocol packets and proves an SDK restoration', async t => {
+test('post-commit bundled plugin compilation covers SDK and Protocol changes', async t => {
   const { repo, write, commitOnly, git } = await checkout(t);
   const native = await installWorkspaceAdmissionProcessFixture(t, repo);
   const manifest = 'packages/plugins/machine-fixture/src/manifest.ts';
@@ -364,20 +80,6 @@ test('bundled plugin source compile gates SDK and Protocol packets and proves an
   await install('packages/plugins/machine-fixture', { name: '@happier-dev/plugins-machine-fixture',
     dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
   });
-  // The fixture packages have no generated projections. Give the gate their
-  // empty producer entry points so the real compiler remains the deciding gate.
-  for (const [file, contents] of Object.entries({
-    'apps/stack/scripts/build/source_revision.mjs': 'export async function deriveRevisionGeneratedInputs() {}',
-    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
-    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export async function writeEmbeddedFeaturePolicies() {}',
-    'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': 'export {};',
-    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'export {};',
-  })) {
-    await mkdir(join(repo, file, '..'), { recursive: true });
-    await write(file, contents);
-  }
   const healthyProtocol = 'export interface Input { alternate: boolean; finiteRun: true; }';
   const healthySdk = 'import type { Input } from "@happier-dev/protocol/input"; export type Options = Input;';
   const brokenSdk = healthySdk.replace('Options = Input', 'Options = Pick<Input, "alternate">');
@@ -385,27 +87,14 @@ test('bundled plugin source compile gates SDK and Protocol packets and proves an
   await write(sdk, healthySdk);
   await write(manifest, 'import type { Options } from "@happier-dev/plugin-sdk/machines"; export const finite = (options: Options) => options.finiteRun;');
   const good = commitOnly('apps', 'packages');
-  const cli = new URL('./commitGate.mjs', import.meta.url).href;
-  const checker = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
-  const run = (base, tree, proof = false) => {
-    const script = proof
-      ? `import { verifyCommitTypeRestoration } from ${JSON.stringify(checker)};
-         console.log(JSON.stringify(await verifyCommitTypeRestoration(${JSON.stringify({ repo, head: base, tree })}) ?? null));`
-      : `import { runCommitGate } from ${JSON.stringify(cli)};
-         console.log(JSON.stringify(await runCommitGate(${JSON.stringify({ repo, base, tree })})));`;
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      cwd: repo, encoding: 'utf8', env: native.env,
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  };
+  const run = (base, tree) => coherence.commitTypeCoherenceFindings({
+    repo, base, tree, env: native.env, bundledPluginSources: true,
+  });
   for (const [file, content] of [[sdk, brokenSdk], [protocol, healthyProtocol.replace('finiteRun: true;', '')]]) {
     await write(file, content);
     git('add', '--', file);
     try {
-      const result = run(good, git('write-tree').trim());
-      assert.equal(result.verdict, 'refused', `${file} must check bundled plugin sources before publication`);
-      assert.match(result.findings.join(' '), /manifest\.ts.*TS2339/u);
+      assert.match((await run(good, git('write-tree').trim())).join('\n'), /manifest\.ts.*TS2339/u);
     } finally {
       await write(file, file === sdk ? healthySdk : healthyProtocol);
       git('add', '--', file);
@@ -416,21 +105,12 @@ test('bundled plugin source compile gates SDK and Protocol packets and proves an
   await write(docs, '# Protocol fixture\n');
   await write(unitTest, 'export const testFixture = true;\n');
   git('add', '--', docs, unitTest);
-  const docsAndTests = run(good, git('write-tree').trim());
+  assert.deepEqual(await run(good, git('write-tree').trim()), []);
   await write(sdk, brokenSdk);
   const broken = commitOnly(sdk);
-  const compiler = spawnSync(process.execPath, [fileURLToPath(checker), `--base=${good}`, '--bundled-plugin-sources',
-    `--tree=${broken}`], { cwd: repo, encoding: 'utf8', env: native.env });
-  assert.equal(compiler.status, 0, compiler.stderr);
-  assert.equal(docsAndTests.verdict, 'pass');
-  assert.deepEqual([
-    docsAndTests.notes.filter(note => note.startsWith('bundled plugin source compile:')).length,
-    JSON.parse(compiler.stdout).roots,
-  ], [0, 1]);
   await write(sdk, healthySdk);
   git('add', '--', sdk);
-  assert.ok(run(broken, git('write-tree').trim(), true)?.some(row => row.file === manifest && row.code === 2339));
-  assert.equal(run(broken, git('write-tree').trim()).verdict, 'pass');
+  assert.deepEqual(await run(broken, git('write-tree').trim()), []);
 });
 
 async function checkout(t) {
@@ -879,6 +559,8 @@ test('UI coherence prepares typed routes from each Git tree despite empty live E
   ], 'uncommitted routes cannot authorize a committed navigation target');
 });
 
+const existingConsumer = "import { value } from './producer';\n\n// Unchanged source separates the two edits.\n\nexport const prior = value;\n";
+
 async function checkedPacket(t) {
   const fixture = await checkout(t);
   const { repo, write, commitOnly } = fixture;
@@ -886,12 +568,12 @@ async function checkedPacket(t) {
     await mkdir(join(repo, dir));
     await write(`${dir}/tsconfig.json`, JSON.stringify({ extends: '../tsconfig.json', include: ['*.ts'], exclude: ['excluded.ts'] }));
     await write(`${dir}/producer.ts`, 'export const value = 1;\n');
-    await write(`${dir}/consumer.ts`, "import { value } from './producer';\nexport const prior = value;\n");
+    await write(`${dir}/consumer.ts`, existingConsumer);
     await write(`${dir}/excluded.ts`, "import { prior } from './consumer';\nexport const excluded = prior;\n");
   }
   const base = commitOnly('a', 'b');
   for (const dir of ['a', 'b'])
-    await write(`${dir}/consumer.ts`, "import { value } from './producer';\nexport const prior = value;\nexport const added: number = value;\n");
+    await write(`${dir}/consumer.ts`, `${existingConsumer}export const added: number = value;\n`);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('add', '--', 'a/consumer.ts', 'b/consumer.ts');
   const tree = git('write-tree');
@@ -905,14 +587,16 @@ test('moved HEAD with disjoint commits carries over the checked packet and prese
   const { repo, write, commitOnly, git, checked } = await checkedPacket(t);
   await write('unrelated.md', 'concurrent work\n');
   const parent = commitOnly('unrelated.md');
-  const index = git('write-tree');
+  await write('unrelated.md', 'separate staged work\n');
+  git('add', '--', 'unrelated.md');
   assert.equal(typeof coherence.finalizeCommitTypeCoherence, 'function');
   const result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' });
   assert.equal(git('rev-parse', 'HEAD^'), parent);
   assert.equal(git('rev-parse', 'HEAD'), result.commit);
   assert.equal(git('show', 'HEAD:unrelated.md'), 'concurrent work');
   assert.match(git('show', 'HEAD:a/consumer.ts'), /added: number/);
-  assert.equal(git('write-tree'), index, 'finalization leaves shared staging to its caller');
+  assert.equal(git('diff', '--cached', '--name-only'), 'unrelated.md');
+  assert.equal(git('show', ':unrelated.md'), 'separate staged work');
   assert.match(await readFile(join(repo, 'a/consumer.ts'), 'utf8'), /added: number/);
 });
 
@@ -934,7 +618,7 @@ test('moved HEAD composes compatible same-file hunks on the locked parent', asyn
   commitOnly('a/producer.ts');
   await write('a/producer.ts', 'export const value = 1;\n');
   commitOnly('a/producer.ts');
-  await write('a/consumer.ts', "// concurrent comment\nimport { value } from './producer';\nexport const prior = value;\n");
+  await write('a/consumer.ts', `// concurrent comment\n${existingConsumer}`);
   const parent = commitOnly('a/consumer.ts');
   assert.equal(typeof coherence.finalizeCommitTypeCoherence, 'function');
   const result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' });
@@ -954,7 +638,7 @@ test('a packet already committed by another writer never creates an empty duplic
 
 test('conflicting concurrent packet edits leave HEAD, shared staging and worktree untouched', async (t) => {
   const { repo, write, commitOnly, git, checked } = await checkedPacket(t);
-  await write('a/consumer.ts', "import { value } from './producer';\nexport const prior = value;\nexport const added = 'other writer';\n");
+  await write('a/consumer.ts', `${existingConsumer}export const added = 'other writer';\n`);
   const parent = commitOnly('a/consumer.ts');
   const index = git('write-tree');
   const before = await readFile(join(repo, 'a/consumer.ts'), 'utf8');
@@ -1558,7 +1242,23 @@ test('the checker CLI refuses a script packet that imports an export its tree la
   assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
 });
 
-test('finalization refuses a checked script packet once a landed commit drops the export it newly reads', async (t) => {
+test('a packet with a new TypeScript diagnostic can land and is reported by post-commit type coherence', async t => {
+  const { repo, write, commitOnly, git } = await checkout(t);
+  await write('value.ts', 'export const value: number = 1;\n');
+  const base = commitOnly('value.ts');
+  await write('value.ts', 'export const value: number = "broken";\n');
+  git('add', '--', 'value.ts');
+  const tree = git('write-tree').trim();
+  const result = await coherence.finalizeCommitTypeCoherence({ repo, checked: { base, tree }, message: 'fix: fixture\n' });
+  assert.equal(result.commit, git('rev-parse', 'HEAD').trim());
+  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+  const { runCommitGate } = await import('./commitGate.mjs');
+  const verdict = await runCommitGate({ repo, base, tree: result.commit, phase: 'post-commit', env: native.env });
+  assert.equal(verdict.check, 'type coherence');
+  assert.match(verdict.findings.join('\n'), /value\.ts:.*TS2322/u);
+});
+
+test('replay is refused when another commit drops an export it reads', async (t) => {
   const { repo, write, commitOnly, git } = await checkout(t);
   await write('producer.mjs', 'export function shipped() {}\nexport function extra() {}\n');
   await write('consumer.mjs', "import { shipped } from './producer.mjs';\nshipped();\n");
@@ -1572,9 +1272,10 @@ test('finalization refuses a checked script packet once a landed commit drops th
   await write('producer.mjs', 'export function shipped() {}\n');
   const parent = commitOnly('producer.mjs');
   const result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' });
-  assert.equal(result.commit, undefined);
-  assert.ok(result.checked.gate.findings.some(finding => finding.includes('consumer.mjs imports { extra }')), result.checked.gate.findings.join('\n'));
   assert.equal(git('rev-parse', 'HEAD').trim(), parent);
+  const { gate } = result.checked;
+  assert.equal(gate?.check, 'local import closure');
+  assert.ok(gate.findings.some(finding => finding.includes('consumer.mjs imports { extra }')), gate.findings.join('\n'));
 });
 
 test('the checker CLI refuses a plugin packet that adds an extension import-boundary violation in its tree', async (t) => {

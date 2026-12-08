@@ -5,16 +5,6 @@ set -euo pipefail
 trap '' PIPE
 SELF=$(readlink -f "$0")
 msg=$1; list=$2; shift 2; patches=("$@")
-# Keep the packet's first arrival across wrapper re-exec. A pre-upgrade Linux
-# writer already carrying a frozen packet retains the original process start.
-if [ -z "${P03_CP_ARRIVED_AT:-}" ]; then
-  if [ -n "${P03_CP_FROZEN:-}" ] && started=$(stat -c '%Y' "/proc/$$" 2>/dev/null); then
-    P03_CP_ARRIVED_AT=$((started * 1000))
-  else
-    P03_CP_ARRIVED_AT=$(node -p 'Date.now()')
-  fi
-fi
-export P03_CP_ARRIVED_AT
 # Context-free patches cannot safely be replayed onto moving HEAD.
 case " ${APPLY_FLAGS:-} " in *--unidiff-zero*) echo "commit-partial: context patches (-U3) required; --unidiff-zero is forbidden"; exit 1;; esac
 files=(); [ "$list" = "-" ] || mapfile -t files < "$list"
@@ -30,20 +20,9 @@ if [ ${#tracked[@]} -gt 0 ]; then
   echo "Commit tracked files by patch with only your hunks, e.g. git --no-optional-locks -c diff.autoRefreshIndex=false diff HEAD -- <file> > mine.patch, delete the hunks that are not yours, and pass mine.patch after the list. Whole-file entries are for new files and deletions."
   exit 1
 fi
-for p in "${patches[@]}"; do
-  awk '/^diff --git a\//{f=$3; sub(/^a\//,"",f)} /^@@/{n[f]++} END{for (k in n) printf "patch %s: %s: %d hunk(s)\n", FILENAME, k, n[k]}' "$p" 2>/dev/null || true
-done
 ref=$(git symbolic-ref HEAD)
 tooling=$(cd -- "$(dirname "$SELF")/../../../.." && pwd -P)
-cacheRoot=$(realpath -m -- "${P03_GATE_CACHE:-$HOME/.happier-stack/cache/p03-commit-gate}")
-mkdir -p "$cacheRoot"
-# Adopt the same frozen file from an existing packet at switch-over, without recapturing checkout bytes.
-if [[ ${P03_CP_FROZEN:-} == "$cacheRoot"/packet.??????/packet && -s "$P03_CP_FROZEN" ]]; then
-  packetDir=${P03_CP_FROZEN%/packet}
-else
-  packetDir=$(mktemp -d "$cacheRoot/packet.XXXXXX")
-fi
-packet=$packetDir/packet
+packetDir=$(mktemp -d "${TMPDIR:-/tmp}/happier-commit-partial.XXXXXX")
 trap 'rm -rf -- "$packetDir"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -60,6 +39,10 @@ compose() { # head -> $commit, $expected
   GIT_INDEX_FILE="$idx" git read-tree "$head"
   [ ${#files[@]} -eq 0 ] || GIT_INDEX_FILE="$idx" git add -- "${files[@]}"
   for p in "${patches[@]}"; do GIT_INDEX_FILE="$idx" git apply --cached --check --recount ${APPLY_FLAGS:-} "$p" && GIT_INDEX_FILE="$idx" git apply --cached --recount ${APPLY_FLAGS:-} "$p" || { echo "patch fails $p"; unlink "$idx"; exit 1; }; done
+  if ! GIT_INDEX_FILE="$idx" git diff --cached --quiet --no-renames "$head" -- .project; then
+    echo 'commit-partial: Never stage .project paths' >&2
+    return 1
+  fi
   GIT_INDEX_FILE="$idx" git diff --cached --check "$head" -- . ':(exclude)patches/*.patch' || { echo "check failed"; unlink "$idx"; exit 1; }
   for f in "${files[@]}"; do [ -e "$f" ] || continue; a=$(GIT_INDEX_FILE="$idx" git ls-files -s -- "$f" | awk '{print $2}'); b=$(git hash-object -- "$f"); [ "$a" = "$b" ] || { echo "blob mismatch $f"; unlink "$idx"; exit 1; }; done
   expected=$( { printf '%s\n' "${files[@]}"; for p in "${patches[@]}"; do grep '^diff --git a/' "$p" | sed 's#^diff --git a/\(.*\) b/.*#\1#'; done; } | grep -v '^$' | sort -u)
@@ -75,23 +58,17 @@ if [ -n "${P03_CP_PACKET_BASE:-}" ]; then
   git merge-base --is-ancestor "$base" "$head" || { echo "packet base must be an ancestor of $ref"; exit 1; }
   head=$base
 fi
+# A pre-cutover wrapper can still provide its original patch.
 if [ -n "${P03_CP_FROZEN:-}" ] && [ -s "$P03_CP_FROZEN" ]; then
-  [ "$P03_CP_FROZEN" = "$packet" ] || cp -- "$P03_CP_FROZEN" "$packet"
-  # A frozen patch supplies its own exact paths, including rename pairs as add/delete.
-  patches=("$packet")
+  patches=("$P03_CP_FROZEN")
   files=()
   unset APPLY_FLAGS
-  compose "$head"
-else
-  compose "$head"
-  git diff --binary --full-index --no-renames -U3 "$head" "$commit" > "$packet"
 fi
-cp -- "$msg" "$packetDir/message"
+compose "$head"
 dry=()
 [ -z "${DRY:-}" ] || dry+=(--dry)
-export HAPPIER_COMMIT_GATE_ARRIVED_AT=$P03_CP_ARRIVED_AT
 rc=0
-node "$tooling/scripts/workspaces/commitGate.mjs" --candidate="$commit" --ref="$ref"   --packet="$packet" --message="$packetDir/message" "${dry[@]}" > "$packetDir/verdict" || rc=$?
+node "$tooling/scripts/workspaces/commitGate.mjs" --candidate="$commit" --ref="$ref" "${dry[@]}" > "$packetDir/verdict" || rc=$?
 cat "$packetDir/verdict" 2>/dev/null || true
 case $rc in
   0) ;;
@@ -108,5 +85,5 @@ node "$tooling/scripts/git/commitFromPrivateIndex.mjs" --reconcile-commit "$comm
 if [ -n "${P03_COMMIT_KICK:-}" ]; then
   $P03_COMMIT_KICK || true
 else
-  node "$tooling/scripts/workspaces/commitPackageTypecheck.mjs" --kick --commit="$commit" || echo "rolling HEAD typecheck kick failed; report to P03"
+  node "$tooling/scripts/workspaces/commitPackageTypecheck.mjs" --kick || echo "rolling HEAD typecheck kick failed; report to P03"
 fi

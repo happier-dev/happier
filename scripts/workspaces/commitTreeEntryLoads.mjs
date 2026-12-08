@@ -397,7 +397,7 @@ export function routesExactCommitWorkToNl3(repo, env = process.env, ref = 'HEAD'
   const git = gitAt(repo);
   if (git(['rev-parse', '--symbolic-full-name', ref]).toString().trim() !== 'refs/heads/v0.3') return false;
   // A working-tree writer can load the rollout before Git can supply it to nl3.
-  return git(['ls-tree', '--name-only', ref, '--', 'scripts/workspaces/commitPreparationWorker.mjs']).length > 0;
+  return git(['ls-tree', '--name-only', ref, '--', 'scripts/workspaces/commitPackageTypecheck.mjs']).length > 0;
 }
 
 /**
@@ -1000,14 +1000,6 @@ function selectGeneratedOutputChecks(paths, hasWorkspace) {
     && hasWorkspace(PROTOCOL_EXPORTS_ENTRY);
   const workflowStarters = sourceTouched(WORKFLOW_STARTERS_INPUTS) && hasWorkspace(WORKFLOW_STARTERS_ENTRY);
   return { website, api, toolchain, dto, protocolExports, workflowStarters };
-}
-
-export function isLightCommitPreparation(paths) {
-  if (touchesBundledPluginCompilerInputs(paths)) return false;
-  const names = paths.map(({ path }) => path);
-  const manifests = selectBundledManifestChecks(names);
-  return !manifests.protocolChanged && !manifests.selected.size && !names.some(isCommitRegenerableOutput)
-    && !Object.values(selectGeneratedOutputChecks(names, () => true)).some(Boolean);
 }
 
 export async function checkCommitGeneratedOutputFreshness(options) {

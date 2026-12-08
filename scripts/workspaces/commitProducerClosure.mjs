@@ -725,18 +725,6 @@ function visitCommitImports(paths, view, affected = () => false) {
   return false;
 }
 
-export function commitImportsOverlap({ paths, intervening, preparedTree, replayedTree, readView }) {
-  if (!intervening.length || !paths.some(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path))) return false;
-  const changed = new Set(intervening.map(({ path }) => path));
-  const after = intervening.some(({ status }) => status === 'A' || status === 'T') ? readView(replayedTree) : undefined;
-  return visitCommitImports(paths, readView(preparedTree), (file, specifier, target) => {
-    if (changed.has(target.path)) return true;
-    if (!after) return false;
-    const replayed = after.resolveImport(file, specifier);
-    return target.kind !== replayed.kind || target.path !== replayed.path || target.extension !== replayed.extension;
-  });
-}
-
 export function rootsDependingOnSources({ roots, changed, view }) {
   if (!roots.length || !changed.length) return [];
   const parents = new Map();
@@ -752,45 +740,6 @@ export function rootsDependingOnSources({ roots, changed, view }) {
     for (const importer of parents.get(file) ?? []) affected.add(importer);
   }
   return roots.filter(file => affected.has(file));
-}
-
-export function observeCommitImportClosure({ paths, view }) {
-  visitCommitImports(paths, view);
-}
-
-export function reuseCommitImportClosure({ repo, head, intervening, previous }) {
-  if (previous.unstable) return false;
-  const files = new Set(previous.files);
-  const missingDirectories = new Set(previous.missingDirectories);
-  for (const { path, status } of intervening) {
-    if (files.has(path)) return false;
-    if (status === 'A' || status === 'T') {
-      for (let dir = posix.dirname(path); dir !== '.'; dir = posix.dirname(dir)) {
-        if (missingDirectories.has(dir)) return false;
-      }
-    }
-  }
-  const git = gitIn(repo);
-  const sourceChanges = intervening.filter(({ path, status }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path));
-  if (previous.reverseTerms.length && sourceChanges.length) {
-    const patterns = previous.reverseTerms.flatMap(term => ['-e', term]);
-    try {
-      git(['grep', '-l', '-z', '-I', '-F', ...patterns, head, '--',
-        ...sourceChanges.map(({ path }) => `:(literal)${path}`)]);
-      return false;
-    } catch (error) {
-      if (error.status !== 1) throw error;
-    }
-  }
-  return reuseCommitWorkingSources(repo, previous.workingSources);
-}
-
-export function reuseCommitWorkingSources(repo, sources) {
-  if (!sources.length) return true;
-  const changes = workingTreeChanges(gitIn(repo));
-  const checkoutRoot = realpathSync(repo);
-  return sources.every(([file, digest]) => digest === (changes.has(file)
-    ? sourceDigest(readWorkingSource(repo, checkoutRoot, file)) : null));
 }
 
 /** Check packet sources and importers of exports the packet removes from the resulting tree. */
@@ -821,74 +770,6 @@ function localImportFaults({ repo, base, tree, readView, paths = commitChangedPa
   const keys = roots.length ? readView(tree).findings(roots, options) : new Map();
   if (keys.size) for (const key of readView(base).findings(roots, options).keys()) keys.delete(key);
   return { roots, options, keys };
-}
-
-function importBindings(file, text) {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const body = [];
-  const bindings = new Map();
-  for (const statement of source.statements) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
-      body.push(statement.getText(source));
-      continue;
-    }
-    const specifier = statement.moduleSpecifier.text;
-    const clause = statement.importClause;
-    const attributes = statement.attributes?.getText(source);
-    const record = (imported, local, typeOnly = false) => {
-      const binding = { specifier, imported, local, typeOnly: typeOnly || Boolean(clause?.isTypeOnly), attributes };
-      bindings.set(JSON.stringify(binding), binding);
-    };
-    if (!clause || (!clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings)
-      && !clause.namedBindings.elements.length)) record('', '');
-    if (clause?.name) record('default', clause.name.text);
-    if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) record('*', clause.namedBindings.name.text);
-    if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-      for (const item of clause.namedBindings.elements) record((item.propertyName ?? item.name).text, item.name.text, item.isTypeOnly);
-    }
-  }
-  return { body: JSON.stringify(body), bindings };
-}
-
-function editsOnlyFaultyImports(file, before, after, faults) {
-  const old = importBindings(file, before);
-  const next = importBindings(file, after);
-  if (old.body !== next.body) return false;
-  const orderOfShared = (a, b) => JSON.stringify([...a.keys()].filter(key => b.has(key)));
-  if (orderOfShared(old.bindings, next.bindings) !== orderOfShared(next.bindings, old.bindings)) return false;
-  const removed = [...old.bindings].filter(([key]) => !next.bindings.has(key)).map(([, binding]) => binding);
-  const added = [...next.bindings].filter(([key]) => !old.bindings.has(key)).map(([, binding]) => binding);
-  const sameLocal = (a, b) => a.local === b.local && a.typeOnly === b.typeOnly && a.attributes === b.attributes;
-  return added.length > 0
-    && removed.every(binding => faults.some(([site, specifier, name]) => site === file && specifier === binding.specifier
-        && (!name || name === binding.imported)) && added.some(other => sameLocal(binding, other)))
-    && added.every(binding => removed.some(other => sameLocal(binding, other))
-      || faults.some(([site, kind, name, producer]) => site === file && kind === 'binding'
-        && binding.imported === name && binding.local === name && binding.specifier === producer));
-}
-
-/** A priority claim must repair an exact fault introduced by the named commit and still present at HEAD. */
-export function restoresHeadImports({ repo, breaking, head, tree, readView = createRevisionViewReader(repo, { trackedOnly: true }) }) {
-  const { roots, options, keys } = localImportFaults({ repo, base: breaking + '^', tree: breaking, readView });
-  if (!keys.size) return false;
-  const current = readView(head);
-  const active = [...current.findings(roots, options).keys()].filter(key => keys.has(key));
-  if (!active.length) return false;
-  const repaired = readView(tree);
-  const remaining = repaired.findings(roots, options);
-  if (active.some(key => remaining.has(key))) return false;
-  const faults = active.map(key => key.split('\0'));
-  const producers = new Set();
-  for (const [file, specifier] of faults) {
-    if (specifier === 'binding') continue;
-    const target = repaired.resolveImport(file, specifier);
-    if (target.kind === 'file' && current.resolveImport(file, specifier).kind === 'missing') producers.add(target.path);
-  }
-  const paths = commitChangedPaths({ repo, base: head, tree });
-  return paths.length > 0 && paths.every(({ path, status }) =>
-    (status === 'A' && producers.has(path)) ||
-    (status === 'M' && faults.some(([file]) => file === path)
-      && editsOnlyFaultyImports(path, current.read(path), repaired.read(path), faults)));
 }
 
 // A repository scan is needed only for a removed module or a name absent from the new export

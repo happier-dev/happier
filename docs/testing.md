@@ -150,13 +150,9 @@ The SDK's separate Action/cancellation/cleanup scenario still runs in its existi
 validator suite. Existing package import-order, semantic and performance tests remain necessary for
 their narrower contracts.
 
-The exact-tree commit gate selects affected runtime entries from the queued
-packets' workspace dependency closure. Syntax, changed local imports, eager
-cycles, and lockfile checks read Git objects. One transient tree serves all
-selected runtime entries of a passing group. The gate publishes only when
-the expected parent matches the ref. Authors reconcile conflicts in
-generated files and in authored source. Broad entry and generated-output
-checks run in the rolling post-commit report.
+After publication, the rolling verifier selects affected runtime entries from
+the newest committed tree. It checks generated outputs and dependency graphs
+on that tree and attributes a confirmed regression to the introducing commit.
 
 ### P03 controller worktrees
 
@@ -858,169 +854,45 @@ The shared runtime producer (`source-bundle` running
 are served before ordinary waiters. The rolling HEAD typecheck
 (`scripts/workspaces/commitPackageTypecheck.mjs`) shares the focused-test rank, so
 focused runs are served in arrival order and later focused runs cannot starve it
-(P03 ORCH, 2026-11-17). Each commit packet reserves broker capacity using the
-existing `gate-entry-loads` resource class. It composes and judges its frozen
-patch on the current Git parent under that grant. Git syntax, affected generated
-outputs, local imports and exports, eager import cycles, and lockfile sanity
-are checked per packet. The grant ends before waiting for the publication lock.
-Bundled-manifest freshness checks the candidate and compares inherited drift
-against the exact parent in one scoped generator run. Preparations with the
-same parent tree and generator inputs share the parent verdict. The gate logs
-candidate time, parent-parity time, and parent verdict cache hits.
-Bundled plugin compilation runs for SDK or Protocol compiler inputs. A source
-change checks the bundled plugins that import it, including through other
-workspaces. Shared configuration and ambient declarations retain the full
-plugin set.
-During preparation, a changed lockfile also gets a controller offline install
-check. Missing packages warn the publisher to refresh the controller pnpm store.
-A prepared packet may publish as soon as its expected parent matches the ref
-under the lock. After a disjoint HEAD advance, the gate can reuse the tracked
-imports from preparation. An ordinary writer still checks the broader producer
-closure before taking the ref lock. Changes to recorded inputs can send the
-packet back through admission to judge the new exact tree. Each publishing
-writer advances the ref with one compare-and-swap. A refused or unavailable
-check leaves its packet unpublished. Runtime entry loads continue in the
-post-commit report.
+(P03 ORCH, 2026-11-17).
 
-The Linux controller sends v0.3 packet preparation and deferred entry loads
-to nl3 through the exact Git tree worker. The worker's broker grants the
-execution lease. Packet preparation and full coherence share four worktree
-slots, with one lock per slot. The controller checks commit ancestry, imports
-new replay trees only when their Git object ID matches the worker result, and
-advances the ref under the existing lock. A compiler-input change can cancel
-a worker turn on a stale parent so the writer can prepare against the new one.
+#### Publishing a partial commit
 
-A packet publishing to `v0.3` must end its commit message with one Git trailer
-of the form `Lane: <board name>`. Use the lane's board sender name. The gate
-checks the frozen commit's trailer before queue admission, and the rolling
-reports use it to address failures attributed to that commit.
+Use `commit-partial.sh <message-file> - <patch-file>` for explicit hunks.
+Create the patch with `git diff` and keep its context. Whole-file entries are
+reserved for new files and deletions. The partial writer refuses changes
+under `.project`. A commit to `v0.3` needs one `Lane: <board name>` Git trailer
+so the verifier can route follow-up.
 
-On the controller, worktrees of the same Git repository share one writer
-queue per target ref. Ordinary writers start preparation inside an
-arrival-ordered window based on available cores and memory. Only tickets with
-a preparation-slot marker count toward the window. It charges 7 GiB for packets
-with generator or bundled plugin compiler work and for dependency or resolution
-changes. Other packets use a 1 GiB slot. The window leaves 7 GiB for a promoted
-writer when possible. The oldest ordinary writer can reach admission even with
-a full memory budget.
-Writers retrying an invalidated preparation after yielding their ticket retain
-that retry path. A writer encountering the controller disk floor keeps its
-earned arrival and waits for disk capacity outside the publication lock.
-The gate logs the available bytes and required floor before retrying.
-Writer heartbeats record the measured stage maximum, pulse cadence and expiry.
-The gate allows at least three pulse intervals and one file-observation catch-up
-interval before reclaiming a stale holder. If the holder's process dies
-unexpectedly, the gate can recover immediately. Either case preserves the frozen
-packet and original arrival.
+The writer composes the packet and checks syntax and local import closure
+using committed Git objects. Dependency input changes also run pnpm's
+lockfile-only consistency check. Existing migration directories are immutable.
+A new migration needs a unique timestamp within its database's migration root.
 
-A prepared ordinary writer may publish ahead of still-preparing writers when
-all preparation records name the current parent and their changed paths,
-import closures, and recorded generator inputs are disjoint. The gate checks
-overlap before taking the publication lock and confirms the same parent and
-preparation records under it. A FIFO head rechecking regenerated outputs keeps
-its turn while it prepares against the new parent.
+The publisher takes one Git ref lock and compares HEAD with the packet's
+parent. When HEAD has advanced, it applies the packet to a private index with
+Git's three-way merge, repeats the packet checks against that tree, and
+publishes using compare-and-swap. A conflict returns `stale_base`. Refresh
+the patch against HEAD and resubmit it. Merge commits retain their original
+parents and require their first parent to match HEAD. An exclusive holder
+records its PID, lane, and start time beside the lock. A writer that waits
+three seconds reports the wait once. Checkout reconciliation and shared-index
+synchronization follow publication. Before moving the checked-out ref, the
+writer logs the index recovery command with the candidate SHA for an
+interruption after publication.
 
-For a packet with a measured slow preparation, run `commit-partial.sh` with
-`P03_CP_PREPARE_OFF_QUEUE=true`. An ordinary writer using this option takes its
-ticket after admission and exact-tree preparation. A disjoint ref advance can
-reuse that preparation. On the first affected advance, the writer releases the
-ticket and ref lock before rechecking the new parent. The controller runs at
-most two off-queue preparations per repository. If the retry is also stale and
-cannot be reused, the writer reserves a priority publication turn and rechecks
-while holding that ticket. Publication compares the checked parent to the live
-ref under the lock.
+The rolling verifier checks the newest committed HEAD for package and app
+type errors, entry-load failures, producer closure, stale generated outputs,
+and bundled plugin failures. A new HEAD is picked up on the next pass. For a
+regression, the verifier uses prior green evidence to locate the introducing
+commit and routes a fix-forward request to its `Lane:` owner. An unavailable
+check remains incomplete. The package and app compiler verdict pins one landed
+HEAD. The verified ref advances after a complete green batch. Red compiler
+attribution uses the recorded batch bounds. Disk advisories run after publication.
 
-A commit message with a `Restores-HEAD: <breaking-commit>` trailer gets priority
-when the gate verifies that the named ancestor introduced a missing local import
-that still breaks HEAD. The packet must close the outstanding imports using only
-their missing producers or edits to the affected import declarations. An exact
-compile repair uses a reachable cause SHA and compares current HEAD with the
-exact candidate. Each modified TypeScript file must remove a diagnostic from
-itself or a direct HEAD importer. A bundled plugin diagnostic can also trace
-through tracked SDK imports to the affected producer. The proof also checks the
-candidate's direct importers and any added TypeScript regression tests for new diagnostics, using
-each project's configured file membership. For a declaration build, it also
-checks the authored project with its normal package resolution. A declaration
-failure counts when the candidate clears that project's build diagnostics and
-adds no diagnostics across the comparison. Packets touching Plugin SDK or
-Protocol also compile the bundled plugin source projects against the exact
-parent and candidate before publication. Newly introduced errors refuse the
-packet. If that comparison returns an infrastructure refusal without a source
-verdict, the gate reports the failure and retries outside the publication lock
-with the same packet and arrival.
-A manifest or generated-output repair must clear an active finding introduced by
-the named ancestor without adding a finding to either freshness check. The gate
-checks the exact HEAD and candidate before taking a priority ticket. If HEAD
-advances, the writer keeps its verified priority and original arrival while it
-checks the new basis. If the basis changes again before publication, the writer
-proves the exact publication parent under the lock. A current proof that finds
-no matching fault sends the packet to ordinary publication. A worker refusal
-releases the publication lock before retrying at the same arrival. Generated
-outputs still run through the normal off-queue producer replay.
-
-The gate's proof decides priority, not closure. A `Restores-HEAD` repair closes
-its finding only when the check that reported the failure passes, with its exact
-command, on a HEAD that contains the repair (or on a `git worktree add` of that
-HEAD with its own install). A green result on a private index or tree does not
-close the finding, because a second fault can still fail the landed HEAD.
-
-An exact replay that clears working dependency-input drift blocking fleet reload preflight
-also gets priority. The gate verifies that agreement at publication. Expired
-repairs use ordinary publication. A writer holding a priority ticket gets the
-next available gate preparation grant ahead of speculative gate preparations.
-Admitted work keeps its grant. A running broker must load the new admission
-policy before it recognizes that priority.
-
-The synchronous local import check reads changed source files and their relative
-and `@/` producers from the replayed Git tree. It reports missing modules and
-statically known missing exports, and catches an unbound call to an export of a
-changed module the file already imports. When a packet removes a statically
-known export, the check searches the resulting Git tree for importers and
-refuses the packet if any still import that name. It names the importer and warns
-when the reverse check cannot parse a relevant file. The reverse check uses the
-same resolver and reads its inputs from Git objects.
-
-The frozen pnpm check reads the packet's exact rebased Git tree. Source-only
-packets bypass pnpm, including when a dependency packet is preparing on the same ref.
-
-When a packet touches bundled plugin source or its committed manifest asset,
-the structural gate runs the manifest publisher's scoped check against the
-candidate Git tree. It renders the selected assets from authored declarations
-and refuses publication when their tracked bytes differ. The shared Action help
-and aggregate catalogs stay in the broader report.
-
-The rolling verifier keeps one controller follower. Each app round pins the same
-commit for UI, CLI, and server and publishes one combined verdict with the exact
-SHA and elapsed times. On the P03 worker pool, UI uses nl1, CLI uses mac3-linux,
-server uses nl3's existing worktree, and the independent packages backlog uses
-mac-host. If a pinned worker cannot judge that tree, its scope is incomplete.
-A newer HEAD starts the next app round. Rolling verdicts for commits older
-than 30 minutes are informational. The board posts each kind, commit, and
-diagnostic set once. Incomplete checks go to ROLLING-CHECKS-1207, while
-verified code failures reach P03 ORCH and the owning lane when known. The
-compiler row count stays exact, and the board collapses downstream TS6305
-rows into the first captured producer diagnostic where available.
-
-The packages follower releases superseded work through the SSH custody pipe and
-starts at the latest HEAD. An incomplete attempt retains the last judged
-checkpoint. A partial package verdict keeps judging changed inputs and retries
-the remaining workspaces.
-Green compiler evidence covers older exact reports for that workspace. A RED
-verdict queues attribution from the latest judged-green revision in a separate,
-lower-priority worker.
-The post-commit report compares Protocol and Plugin SDK declarations against
-the exact parent and runs broader entry, bundle, export, and generated-output
-checks. Bundled plugin manifests and affected Plugin SDK Action DTOs use
-their canonical generators in check mode. The report compares failures by
-entry graph name against the exact parent.
-The report includes the failure diagnostic and omits progress and resource metrics.
-Findings reach the author when an exact parent replay verifies the introducing
-commit. Historical broad probes appear as `BROAD-PROBE` rows. If a probe cannot
-verify attribution, the rolling verifier records the checked HEAD verdict
-and reports the confirmed failure with its comparison base.
-The runtime entry-load pass publishes an exact failed HEAD before replaying
-its ancestors. If HEAD moves, attribution yields to the newer runtime pass.
-Before and after the ref update are separate verdicts.
+A HEAD repair closes its finding when the reporting check passes on a HEAD
+containing the repair. Run the exact command on that HEAD or in a worktree
+created from it with its own install.
 
 In v0.3 development, the post-commit follower also sends added or changed
 tests to an execution worker. A single pending test-changing commit is checked

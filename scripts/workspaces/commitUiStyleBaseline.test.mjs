@@ -22,7 +22,7 @@ test('commit gate refuses increasing a UI literal baseline but permits shrinking
     await writeFile(join(fixture.root, path), JSON.stringify({ [file]: { padding: count } }));
     git('add', path);
     const tree = git('write-tree');
-    const result = await runCommitGate({ repo: fixture.root, base, tree, cacheDir: fixture.path('cache') });
+    const result = await runCommitGate({ phase: 'post-commit', repo: fixture.root, base, tree, cacheDir: fixture.path('cache') });
     assert.equal(result.verdict, expected, JSON.stringify(result));
     if (expected === 'refused') assert.equal(result.check, 'UI style literal baseline');
   }

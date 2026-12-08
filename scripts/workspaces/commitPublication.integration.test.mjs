@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+const privateIndex = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
+const lockModule = new URL('./commitWriterLock.mjs', import.meta.url);
+const wrapper = fileURLToPath(new URL('../../.project/scripts/p03/cw-head/commit-partial.sh', import.meta.url));
+
+function runPublisher(repo, candidate, ref = 'refs/heads/main', env = process.env) {
+  return spawnSync(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref], { cwd: repo, env, encoding: 'utf8' });
+}
+
+function fixture(t) {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-publication-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const write = (name, bytes) => {
+    mkdirSync(dirname(join(repo, name)), { recursive: true });
+    writeFileSync(join(repo, name), bytes);
+  };
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Commit Fixture');
+  git('config', 'user.email', 'commit@example.invalid');
+  const migration = 'apps/server/prisma/migrations/20261208110000_first/migration.sql';
+  write(migration, 'SELECT 1;\n');
+  write('shared.txt', 'original\n');
+  git('add', '--all');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  const message = 'fix(tooling): publish\n\nLane: FIXTURE\n';
+  const commit = (name, bytes, commitMessage = message) => {
+    write(name, bytes);
+    git('add', '--', name);
+    return git('commit-tree', git('write-tree'), '-p', base, '-m', commitMessage);
+  };
+  const publish = (candidate, ref) => runPublisher(repo, candidate, ref);
+  return { repo, git, base, migration, commit, publish };
+}
+
+test('existing migrations are immutable, including adding a sibling file in an existing directory', t => {
+  const { base, git, migration, commit, publish } = fixture(t);
+  const result = publish(commit(dirname(migration) + '/extra.sql', 'SELECT 2;\n'));
+  assert.equal(result.status, 10, result.stdout + result.stderr);
+  assert.match(result.stderr, /migration/i);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+});
+
+test('a different migration directory cannot reuse an existing migration timestamp', t => {
+  const { base, git, migration, commit, publish } = fixture(t);
+  const result = publish(commit(migration.replace('_first/', '_second/'), 'SELECT 2;\n'));
+  assert.equal(result.status, 10, result.stdout + result.stderr);
+  assert.match(result.stderr, /timestamp/i);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+});
+
+test('a queued candidate replays from Git objects onto a new parent and conflicts settle as stale_base', t => {
+  const { git, base, commit, publish } = fixture(t);
+  const disjoint = commit('disjoint.txt', 'landed\n');
+  git('read-tree', base);
+  const stale = commit('shared.txt', 'stale\n');
+  git('read-tree', base);
+  git('update-ref', 'HEAD', commit('shared.txt', 'newer\n'), base);
+  const valid = publish(disjoint);
+  assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+  const head = git('rev-parse', 'HEAD');
+  assert.equal(git('show', 'HEAD:shared.txt'), 'newer');
+  assert.equal(git('show', 'HEAD:disjoint.txt'), 'landed');
+  const invalid = publish(stale);
+  assert.equal(invalid.status, 10, invalid.stdout + invalid.stderr);
+  assert.match(invalid.stderr, /stale_base/);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+});
+
+test('a queued migration checks the new parent for a timestamp collision', t => {
+  const { base, git, migration, commit, publish } = fixture(t);
+  const original = '20261208110000_first';
+  const next = '20261208110100';
+  const candidate = commit(migration.replace(original, next + '_candidate'), 'SELECT 2;\n');
+  git('read-tree', base);
+  const winner = commit(migration.replace(original, next + '_winner'), 'SELECT 3;\n');
+  git('update-ref', 'HEAD', winner, base);
+  const result = publish(candidate);
+  assert.equal(result.status, 10, result.stdout + result.stderr);
+  assert.match(result.stderr, /duplicate migration timestamp/);
+  assert.equal(git('rev-parse', 'HEAD'), winner);
+});
+
+test('the v0.3 publisher requires a Lane trailer', t => {
+  const { git, base, commit, publish } = fixture(t);
+  git('update-ref', 'refs/heads/v0.3', base);
+  const result = publish(commit('lane.txt', 'selected\n', 'missing trailer'), 'refs/heads/v0.3');
+  assert.equal(result.status, 10, result.stdout + result.stderr);
+  assert.match(result.stderr, /Lane:/);
+  assert.equal(git('rev-parse', 'refs/heads/v0.3'), base);
+});
+
+test('a writer supervised before cutover can complete its existing packet', { timeout: 10_000 }, async t => {
+  const { repo, git, commit } = fixture(t);
+  const candidate = commit('queued.txt', 'selected\n');
+  const intent = join(repo, '.git', 'legacy-intent');
+  const child = fork(gate, ['--writer-attempt'], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  const messages = [];
+  child.on('message', message => messages.push(message));
+  child.send({ request: { repo, candidate, ref: 'refs/heads/main' }, intent });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0);
+  assert.deepEqual(messages[0], { attached: true });
+  assert.equal(messages[1].result.commit, candidate);
+  assert.equal(JSON.parse(readFileSync(intent, 'utf8')).commit, candidate);
+  assert.equal(git('rev-parse', 'HEAD'), candidate);
+});
+
+
+test('a queued lockfile cannot add an importer whose manifest the new parent removed', t => {
+  const { repo, git } = fixture(t);
+  mkdirSync(join(repo, 'packages', 'leaf'), { recursive: true });
+  writeFileSync(join(repo, 'package.json'), '{}\n');
+  writeFileSync(join(repo, 'packages', 'leaf', 'package.json'), '{"name":"leaf"}\n');
+  writeFileSync(join(repo, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+  git('add', '--all');
+  git('commit', '-qm', 'manifest workspace');
+  const base = git('rev-parse', 'HEAD');
+  const lock = 'pnpm-lock.yaml';
+  writeFileSync(join(repo, lock), "lockfileVersion: '9.0'\n\nimporters:\n  .: {}\n  packages/leaf:\n    dependencies: {}\n");
+  git('add', lock);
+  const candidate = git('commit-tree', git('write-tree'), '-p', base, '-m', 'add pnpm lockfile');
+  git('read-tree', base);
+  git('rm', 'packages/leaf/package.json');
+  git('commit', '-qm', 'remove leaf');
+  const head = git('rev-parse', 'HEAD');
+  const result = runPublisher(repo, candidate);
+  assert.equal(result.status, 10, result.stdout + result.stderr);
+  assert.match(result.stderr, /lockfile importer without a tracked package.json/);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+});
+
+test('a killed writer can rerun after another packet publishes and repair the shared index', {
+  timeout: 15_000, skip: process.platform === 'win32',
+}, t => {
+  const { repo, git, base, commit } = fixture(t);
+  const candidate = commit('shared.txt', 'selected\n');
+  git('read-tree', base);
+  const later = commit('later.txt', 'later\n');
+  git('read-tree', base);
+  const gitBin = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const bin = join(repo, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$1" = update-ref ]; then
+  kill -KILL "$PPID"
+  exit 1
+fi
+exec "$FIXTURE_GIT" "$@"
+`, { mode: 0o755 });
+  const killed = runPublisher(repo, candidate, 'refs/heads/main', {
+    ...process.env, PATH: bin + delimiter + process.env.PATH, FIXTURE_GIT: gitBin,
+  });
+  assert.equal(killed.signal, 'SIGKILL', killed.stdout + killed.stderr);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+
+  const first = runPublisher(repo, later);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const published = runPublisher(repo, candidate);
+  assert.equal(published.status, 0, published.stdout + published.stderr);
+  assert.equal(git('rev-parse', 'HEAD^'), later);
+  assert.equal(git('show', 'HEAD:shared.txt'), 'selected');
+  assert.equal(git('show', 'HEAD:later.txt'), 'later');
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+});
+
+test('a publisher killed just after CAS leaves an actionable index recovery command', {
+  skip: process.platform === 'win32',
+}, t => {
+  const { repo, git, base, commit } = fixture(t);
+  const candidate = commit('shared.txt', 'selected\n');
+  git('read-tree', base);
+  const gitBin = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const bin = join(repo, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$1" = update-ref ]; then
+  "$FIXTURE_GIT" "$@" || exit $?
+  kill -KILL "$PPID"
+  exit 0
+fi
+exec "$FIXTURE_GIT" "$@"
+`, { mode: 0o755 });
+  const result = runPublisher(repo, candidate, 'refs/heads/main', {
+    ...process.env, PATH: bin + delimiter + process.env.PATH, FIXTURE_GIT: gitBin,
+  });
+  assert.equal(result.signal, 'SIGKILL', result.stdout + result.stderr);
+  assert.equal(git('rev-parse', 'HEAD'), candidate);
+  assert.equal(git('show', ':shared.txt'), 'original');
+  assert.ok(result.stderr.includes('node scripts/git/commitFromPrivateIndex.mjs --sync-commit ' + candidate), result.stderr);
+  execFileSync(process.execPath, [privateIndex, '--sync-commit', candidate], { cwd: repo });
+  assert.equal(git('diff', '--cached', '--name-only'), '');
+});
+
+test('the shell writer rejects board files in patches and whole-file entries', t => {
+  const { repo, git, base, commit } = fixture(t);
+  const name = '.project/fixture.md';
+  const candidate = commit(name, 'board coordination\n');
+  git('read-tree', base);
+  writeFileSync(join(repo, 'packet'), git('diff', '--full-index', base, candidate) + '\n');
+  writeFileSync(join(repo, 'message'), 'fix: board fixture\n');
+  writeFileSync(join(repo, 'whole-files'), name + '\n');
+  for (const args of [['-', 'packet'], ['whole-files']]) {
+    const result = spawnSync('bash', [wrapper, 'message', ...args], { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Never stage \.project paths/);
+    assert.equal(git('rev-parse', 'HEAD'), base);
+  }
+});
+
+test('an exclusive holder is visible and a blocked writer reports its wait once', {
+  timeout: 10_000, skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0,
+}, async t => {
+  const { repo } = fixture(t);
+  const code = `
+    import { withCommitLock } from '${lockModule}';
+    await withCommitLock({ repo: process.cwd(), lane: process.argv[1] }, async () => {
+      process.send('locked');
+      if (process.argv[1] === 'HOLDER') await new Promise(resolve => process.once('message', resolve));
+      process.disconnect();
+    });
+  `;
+  const start = lane => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code, lane], {
+      cwd: repo, stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+    return child;
+  };
+  const holder = start('HOLDER');
+  await once(holder, 'message');
+  const marker = join(repo, '.git', 'p03-commit-partial.lock.holder');
+  const details = JSON.parse(readFileSync(marker, 'utf8'));
+  assert.equal(details.pid, holder.pid);
+  assert.equal(details.lane, 'HOLDER');
+  assert.ok(Number.isFinite(Date.parse(details.startedAt)));
+
+  const waiter = start('WAITER');
+  const closed = once(waiter, 'close');
+  let output = '';
+  await new Promise(resolve => {
+    waiter.stderr.setEncoding('utf8').on('data', chunk => {
+      output += chunk;
+      if (output.includes('Waiting for commit publication lock')) resolve();
+    });
+  });
+  assert.match(output, /HOLDER/);
+  holder.send('release');
+  assert.equal((await closed)[0], 0);
+  assert.equal(output.match(/Waiting for commit publication lock/g)?.length, 1);
+  assert.equal(existsSync(marker), false);
+});

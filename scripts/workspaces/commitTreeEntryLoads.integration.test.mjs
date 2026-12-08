@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { finalizeGatedCommit, runCommitGate } from './commitGate.mjs';
+import { runCommitGate } from './commitGate.mjs';
 import { checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
 
 // A miniature shared checkout: this repository's HEAD objects (alternates, no copy), a full working
@@ -24,22 +24,22 @@ test('commit gate catches a missing Prisma runtime binding inside an uncalled re
   const c = await sharedCheckout(t);
   const path = 'apps/server/sources/flavors/light/main.ts';
   const broken = c.packet({ [path]: c.read(path) + '\nexport function gateQuery() { return prismaRuntime.empty; }\n' });
-  const result = await runCommitGate({ repo: c.dir, base: c.head, tree: broken });
+  const result = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: broken });
   assert.equal(result.verdict, 'refused');
   assert.match(result.findings.join('\n'), /prismaRuntime.*storage\/prisma/u);
 
   const external = c.packet({ [path]: c.git(['show', `${c.head}:${path}`])
     + '\nimport { Prisma as ClientPrisma } from "@prisma/client";\nexport function gateWrongOwner() { return ClientPrisma.empty; }\n' });
-  const wrongOwner = await runCommitGate({ repo: c.dir, base: c.head, tree: external });
+  const wrongOwner = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: external });
   assert.equal(wrongOwner.verdict, 'refused');
   assert.match(wrongOwner.findings.join('\n'), /ClientPrisma.*storage\/prisma/u);
 
   const canonical = c.packet({ [path]: c.git(['show', `${c.head}:${path}`])
     + '\nimport { getActivePrismaRuntime } from "@/storage/db";\nexport function gateGoodOwner() { return getActivePrismaRuntime().empty; }\n' });
-  assert.equal((await runCommitGate({ repo: c.dir, base: c.head, tree: canonical })).verdict, 'pass');
+  assert.equal((await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: canonical })).verdict, 'pass');
 });
 
-test('pre-publish refuses a changed bundled manifest input with the old generated asset', async t => {
+test('post-commit verification catches a changed bundled manifest input with the old generated asset', async t => {
   const c = await sharedCheckout(t);
   // The generator imports apps/cli workspace dependencies no plugin declares (transfers, 12-03).
   const base = c.head;
@@ -49,9 +49,7 @@ test('pre-publish refuses a changed bundled manifest input with the old generate
   assert.notEqual(source, edited);
   const tree = c.packet({ [input]: edited }, base);
   c.write(input, source); // A clean working file cannot mask stale bytes in the packet.
-  const result = await runCommitGate({ repo: c.dir, base, tree });
-  const timing = verdict => verdict.notes.find(note => note.startsWith('bundled plugin manifest freshness:'));
-  t.diagnostic(`stale candidate: ${timing(result)}`);
+  const result = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree });
   assert.equal(result.verdict, 'refused', JSON.stringify(result));
   assert.equal(result.check, 'bundled plugin manifest freshness');
   assert.match(result.findings.join('\n'), /assets\/bundled-plugin-manifests\/machine-railway\.json/u);
@@ -61,14 +59,13 @@ test('pre-publish refuses a changed bundled manifest input with the old generate
   const unrelated = 'apps/cli/assets/bundled-plugin-manifests/deploy-cloudflare.json';
   const dirtyBase = c.packet({ [unrelated]: 'fixture stale unrelated asset\n' }, base);
   const sameManifest = c.packet({ [input]: `${source}\n// A source-only comment.\n` }, dirtyBase);
-  const accepted = await runCommitGate({ repo: c.dir, base: dirtyBase, tree: sameManifest });
-  t.diagnostic(`current candidate: ${timing(accepted)}`);
+  const accepted = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: dirtyBase, tree: sameManifest });
   assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
 
   // Claude's daemon projection loads apps/cli modules whose own workspace dependencies no plugin declares.
   const claude = 'packages/plugins/claude/src/manifest.ts';
   const daemonProjection = c.packet({ [claude]: `${c.git(['show', `${c.head}:${claude}`])}\n// A source-only comment.\n` });
-  const projected = await runCommitGate({ repo: c.dir, base: c.head, tree: daemonProjection });
+  const projected = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: daemonProjection });
   assert.equal(projected.verdict, 'pass', JSON.stringify(projected));
 });
 
@@ -162,8 +159,8 @@ function manifestParityFixture(t) {
 }
 
 test('bundled manifest freshness batches exact-parent parity and refuses new drift without reading history', async t => {
-  const { repo, git, packet, input, telegramAsset, designAsset, probes } = manifestParityFixture(t);
-  const introduced = packet('["telegram v2", "legacy"]', 'introduce Telegram drift');
+  const { repo, packet, input, telegramAsset, designAsset, probes } = manifestParityFixture(t);
+  packet('["telegram v2", "legacy"]', 'introduce Telegram drift');
   const base = packet(' ["telegram v2", "legacy"]', 'preserve Telegram projection');
   const unchanged = packet('["telegram v2", "legacy"] ', 'unrelated Protocol edit');
   const bothStale = packet('["telegram v2", "design v2"]', 'also stale Design');
@@ -174,31 +171,12 @@ test('bundled manifest freshness batches exact-parent parity and refuses new dri
       env: process.env, reportPreexisting: fault => preexisting.push(fault) });
     return { findings, preexisting };
   };
-  const ref = 'refs/heads/admission';
-  git('update-ref', ref, base);
-  const tree = git('rev-parse', unchanged + '^{tree}');
-  const message = 'fix: preserve inherited manifest drift';
-  const createCommit = ({ tree, base }) => git('commit-tree', tree, '-p', base, '-m', message);
-  const { commit } = await finalizeGatedCommit({ repo, ref, message, label: 'manifest fixture',
-    packet: { base, tree }, createCommit });
-  assert.equal(git('rev-parse', ref), commit);
+  assert.deepEqual((await judge(unchanged)).findings, []);
   assert.deepEqual(fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse), [
     '["telegram v2", "legacy"] ',
     ' ["telegram v2", "legacy"]',
-  ], 'admission probes only the candidate and exact parent');
+  ], 'freshness probes only the candidate and exact parent');
 
-  const { reportInheritedBundledManifestDrift } = await import('./commitPackageTypecheck.mjs');
-  const posts = [];
-  const report = () => reportInheritedBundledManifestDrift({ repo,
-    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: path.join(repo, 'rolling-state') },
-    post: entry => posts.push(entry),
-  });
-  await report();
-  assert.equal(posts.length, 1);
-  assert.ok(posts[0].includes(telegramAsset));
-  assert.ok(posts[0].includes(introduced));
-  await report();
-  assert.equal(posts.length, 1);
   assert.deepEqual((await judge(bothStale)).findings, [`generated manifest is stale: ${designAsset}`]);
   assert.deepEqual((await judge(changedDrift)).findings, [`generated manifest is stale: ${telegramAsset}`]);
 
@@ -263,93 +241,6 @@ test('bundled manifest parent verdict is shared by writers and changes with gene
   assert.equal(count(changedBytes), 1, 'tracked input changes invalidate the parent verdict');
 });
 
-test('a generated manifest repair earns priority only for a named active fault', { skip: process.platform === 'win32' }, async t => {
-  const projection = 'packages/protocol/src/plugins/projection.ts';
-  const telegram = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
-  const design = 'apps/cli/assets/bundled-plugin-manifests/design.json';
-  const launcher = 'apps/stack/bin/hstack-exec';
-  const reportWriter = pathToFileURL(path.join(real, 'scripts/workspaces/bundledPluginPublicationFailure.mjs')).href;
-  const { repo, tree: clean, write } = miniatureRevision(t, {
-    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
-    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': `
-      export const EMBEDDED_FEATURE_POLICIES_OUTPUT = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
-      export function writeEmbeddedFeaturePolicies() {}
-    `,
-    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram"}',
-    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
-    [projection]: '["legacy", "legacy"]',
-    [telegram]: 'legacy',
-    [design]: 'legacy',
-    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
-      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-      import { dirname, join } from 'node:path';
-      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(reportWriter)};
-      const expected = JSON.parse(readFileSync(${JSON.stringify(projection)}, 'utf8'));
-      const assets = ${JSON.stringify([telegram, design])};
-      const mode = process.argv[process.argv.indexOf('--mode') + 1];
-      if (mode === 'write') {
-        const root = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
-        for (const [index, path] of assets.entries()) {
-          const output = join(root, path);
-          mkdirSync(dirname(output), { recursive: true });
-          writeFileSync(output, expected[index]);
-        }
-        writeBundledPluginPublicationFailures(root, []);
-      } else {
-        for (const [index, path] of assets.entries()) {
-          const workspace = 'plugins-' + path.split('/').at(-1).slice(0, -5);
-          if (!process.argv.includes(workspace) || readFileSync(path, 'utf8') === expected[index]) continue;
-          class BundledManifestDriftError extends Error { name = 'BundledManifestDriftError'; }
-          throw new BundledManifestDriftError('generated manifest is stale: ' + path);
-        }
-      }
-    `,
-  });
-  const launcherDir = fs.mkdtempSync(path.join('/tmp', 'happier-fixture-admission-'));
-  t.after(() => fs.rmSync(launcherDir, { recursive: true, force: true }));
-  const admission = path.join(launcherDir, 'hstack-exec');
-  fs.writeFileSync(admission, '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
-  fs.mkdirSync(path.join(repo, 'apps/stack/bin'), { recursive: true });
-  fs.symlinkSync(admission, path.join(repo, launcher));
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  write(projection, '["telegram v2", "legacy"]');
-  git('commit', '-qam', 'introduce Telegram drift');
-  const breaking = git('rev-parse', 'HEAD');
-  write('README.md', 'A later unrelated change.\n');
-  git('add', 'README.md');
-  git('commit', '-qm', 'move HEAD after drift');
-  const head = git('rev-parse', 'HEAD');
-
-  async function publish({ claim, addDrift }) {
-    const ref = `refs/heads/repair-${claim.slice(0, 7)}-${Boolean(addDrift)}`;
-    git('update-ref', ref, head);
-    write(telegram, 'telegram v2');
-    write(projection, addDrift ? '["telegram v2", "design v2"]' : '["telegram v2", "legacy"]');
-    git('add', '--', telegram, projection);
-    const tree = git('write-tree');
-    const message = `fix: refresh Telegram manifest\n\nRestores-HEAD: ${claim}\n`;
-    const createCommit = ({ tree, base }) => git('commit-tree', tree, '-p', base, '-m', message);
-    const candidate = createCommit({ tree, base: head });
-    const result = await finalizeGatedCommit({ repo, ref, label: 'manifest fixture', packet: { base: head, tree },
-      createCommit, message, candidate });
-    const ledger = fs.readFileSync(path.join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
-    const tickets = ledger.trim().split('\n').map(JSON.parse).filter(event => event.ref === ref).map(event => event.ticket);
-    assert.ok(tickets.length > 0);
-    return { result, priority: tickets.some(ticket => ticket.startsWith('0000000000000000-')) };
-  }
-
-  const repaired = await publish({ claim: breaking });
-  assert.equal(git('show', `${repaired.result.commit}:${telegram}`), 'telegram v2');
-  assert.equal(repaired.priority, true);
-  assert.equal((await publish({ claim: clean })).priority, false);
-  const regressed = await publish({ claim: breaking, addDrift: true });
-  assert.equal(regressed.priority, false);
-  assert.equal(regressed.result.gate?.verdict, 'refused');
-});
-
 test('bundled manifest regeneration reports the failure from its private projection root', async t => {
   const asset = 'apps/cli/assets/bundled-plugin-manifests/devcontainer.json';
   const diagnostic = `generated manifest is stale: ${asset}`;
@@ -405,7 +296,7 @@ test('scoped bundled manifest freshness reports the writer package failure', asy
   }), /Bundled plugin package validation failed:\n- @happier-dev\/plugins-seo-dataforseo: .*fixture manifest evaluation failed/u);
 });
 
-test('pre-publish requires current website Actions and bundled plugin projections', async t => {
+test('post-commit verification requires current website Actions and bundled plugin projections', async t => {
   const c = await sharedCheckout(t);
   const generator = 'apps/website/scripts/generate-actions-catalog.mjs';
   const { writeEmbeddedFeaturePolicies } = await import('../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
@@ -424,7 +315,7 @@ test('pre-publish requires current website Actions and bundled plugin projection
   assert.notEqual(changedAction, originalAction);
   const withStaleActions = c.packet({ [action]: changedAction }, base);
   c.write(action, originalAction); // Shared bytes are irrelevant to the exact candidate.
-  const staleActions = await runCommitGate({ repo: c.dir, base, tree: withStaleActions });
+  const staleActions = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree: withStaleActions });
   assert.equal(staleActions.verdict, 'refused', JSON.stringify(staleActions));
   assert.ok(staleActions.findings.includes(output('actions-catalog-entries.js')));
 
@@ -433,7 +324,7 @@ test('pre-publish requires current website Actions and bundled plugin projection
   const changedLocators = originalLocators.replace(/  Object\.freeze\(\{\n    pluginId: "happier\.agent\.antigravity",\n[\s\S]*?^  \}\),\n/mu, '');
   assert.notEqual(changedLocators, originalLocators);
   const withStalePlugins = c.packet({ [locators]: changedLocators }, base);
-  const stalePlugins = await runCommitGate({ repo: c.dir, base, tree: withStalePlugins });
+  const stalePlugins = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree: withStalePlugins });
   assert.equal(stalePlugins.verdict, 'refused', JSON.stringify(stalePlugins));
   assert.ok(stalePlugins.findings.includes(output('bundled-plugins.ts')));
   assert.ok(!stalePlugins.findings.includes(output('actions-catalog-entries.js')));
@@ -441,11 +332,11 @@ test('pre-publish requires current website Actions and bundled plugin projection
   c.write(action, changedAction);
   generate();
   const fresh = c.packet({ [action]: changedAction, [locators]: changedLocators, ...generated() }, base);
-  const accepted = await runCommitGate({ repo: c.dir, base, tree: fresh });
+  const accepted = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree: fresh });
   assert.equal(accepted.verdict, 'pass', JSON.stringify(accepted));
 });
 
-test('pre-publish refuses stale SDK projections from the exact candidate', { timeout: 900_000 }, async t => {
+test('post-commit verification catches stale SDK projections from the exact candidate', { timeout: 900_000 }, async t => {
   const c = await sharedCheckout(t);
   const files = [
     'packages/plugin-sdk/src/index.browser.ts',
@@ -455,7 +346,7 @@ test('pre-publish refuses stale SDK projections from the exact candidate', { tim
   const originals = Object.fromEntries(files.map(file => [file, c.read(file)]));
   const tree = c.packet(Object.fromEntries(files.map(file => [file, originals[file] + '\n'])));
   for (const file of files) c.write(file, originals[file]);
-  const result = await runCommitGate({ repo: c.dir, base: c.head, tree });
+  const result = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree });
   assert.equal(result.verdict, 'refused', JSON.stringify(result));
   assert.equal(result.check, 'generated output freshness');
   for (const file of files) assert.ok(result.findings.includes(file), JSON.stringify(result));
@@ -464,7 +355,7 @@ test('pre-publish refuses stale SDK projections from the exact candidate', { tim
   const originalDto = c.read(dto);
   const dtoTree = c.packet({ [dto]: originalDto + '\n' });
   c.write(dto, originalDto);
-  const dtoResult = await runCommitGate({ repo: c.dir, base: c.head, tree: dtoTree });
+  const dtoResult = await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: dtoTree });
   assert.equal(dtoResult.verdict, 'refused', JSON.stringify(dtoResult));
   assert.equal(dtoResult.check, 'generated output freshness');
   assert.ok(dtoResult.findings.includes(dto), JSON.stringify(dtoResult));

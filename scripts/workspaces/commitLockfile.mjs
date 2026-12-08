@@ -91,7 +91,7 @@ function changedCommitDependencyInputs({ repo, base, tree }) {
 }
 
 /** Report newly introduced lockfile drift. A frozen check without a verdict must be retried. */
-export function commitLockfile({ repo, base, tree, assertStoreDisk = assertCommitGateDisk }) {
+export function commitLockfile({ repo, base, tree, assertStoreDisk = assertCommitGateDisk, checkOfflineStore = process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' }) {
   const changedInputs = changedCommitDependencyInputs({ repo, base, tree });
   if (!changedInputs.length) {
     return { findings: [], note: 'the packet changes no dependency input' };
@@ -106,8 +106,7 @@ export function commitLockfile({ repo, base, tree, assertStoreDisk = assertCommi
     });
     if (findings.length) return { findings, note: '' };
   }
-  const checkOfflineStore = changedInputs.includes('pnpm-lock.yaml') && process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1';
-  const candidate = frozen(repo, tree, checkOfflineStore ? assertStoreDisk : undefined);
+  const candidate = frozen(repo, tree, checkOfflineStore && changedInputs.includes('pnpm-lock.yaml') ? assertStoreDisk : undefined);
   if (candidate.status === 'ok') return { findings: [], note: candidate.detail || 'the candidate passes pnpm’s frozen check' };
   if (candidate.status === 'no-lockfile') {
     if (git(['ls-tree', '--name-only', base, '--', 'pnpm-lock.yaml']).trim()) {

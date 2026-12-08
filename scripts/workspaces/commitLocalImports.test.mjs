@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runCommitGate } from './commitGate.mjs';
-import { commitLocalImportClosure, createRevisionViewReader } from './commitProducerClosure.mjs';
+import { commitLocalImportClosure, commitProducerClosure, createRevisionViewReader } from './commitProducerClosure.mjs';
 
 async function fixture(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-local-imports-'));
@@ -47,11 +47,13 @@ test('post-commit producer closure can scan more source than fits as simultaneou
   await Promise.all(sources);
   const tree = commit('apps/ui');
   // A small child heap exercises the retained ASTs without a multi-GiB unit test.
-  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, ['--max-old-space-size=96', gate, '--post-commit',
-    `--base=${base}`, `--tree=${tree}`], { cwd: repo, encoding: 'utf8' });
+  const owner = new URL('./commitProducerClosure.mjs', import.meta.url).href;
+  const script = `import { commitProducerClosure } from ${JSON.stringify(owner)};
+    console.log(JSON.stringify(commitProducerClosure(${JSON.stringify({ repo, base, tree })}).findings));`;
+  const result = spawnSync(process.execPath, ['--max-old-space-size=96', '--input-type=module', '-e', script],
+    { cwd: repo, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /commit gate: producer closure:/u);
+  assert.deepEqual(JSON.parse(result.stdout), []);
 });
 
 test('producer closure checks a JSON-backed runtime module even when it has a declaration sidecar', async t => {
@@ -71,9 +73,7 @@ test('producer closure checks a JSON-backed runtime module even when it has a de
   ].join('\n'));
   await write(`${dir}/consumer.ts`, "export type { UsageOptions } from './usage.mjs';\n");
   const tree = commit('apps/ui');
-  const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
-  assert.deepEqual(result.findings, []);
-  assert.equal(result.verdict, 'pass');
+  assert.deepEqual(commitProducerClosure({ repo, base, tree }).findings, []);
 
   await write(`${dir}/registry.mjs`, "export { declarationOnly } from './usage.mjs';\n");
   const broken = await runCommitGate({ repo, base: tree, tree: commit('apps/ui'), phase: 'post-commit' });

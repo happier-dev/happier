@@ -1995,52 +1995,6 @@ else {
   }
 });
 
-test('concurrent exact packet workers read their own tree from the shared bare repository', { skip: process.platform !== 'linux' }, async t => {
-  const { repo, state, bin, workerHome, write, git, source } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
-  await write('apps/ui/scripts/uiTypedRoutesDeclaration.mjs', readFileSync(join(source, 'apps/ui/scripts/uiTypedRoutesDeclaration.mjs')));
-  await write('scripts/workspaces/commitPreparationWorker.mjs', `
-import { execFileSync } from 'node:child_process';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-const value = key => process.argv.find(arg => arg.startsWith('--' + key + '='))?.split('=')[1];
-const ref = value('ref');
-const repo = join(homedir(), '.happier-stack/cache/commit-typecheck-worker', value('slug'), 'repo.git');
-const tree = execFileSync('git', ['--git-dir=' + repo, 'rev-parse', ref + '^{tree}'], { encoding: 'utf8' }).trim();
-console.log(JSON.stringify({ ref, tree }));
-`);
-  git('add', '--', 'scripts/workspaces/commitPreparationWorker.mjs', 'apps/ui/scripts/uiTypedRoutesDeclaration.mjs');
-  git('commit', '-qm', 'Fixture exact worker');
-  const toolingTree = git('rev-parse', 'HEAD^{tree}');
-  const trees = [];
-  for (let index = 0; index < 8; index++) {
-    await write('candidate.txt', String(index));
-    git('add', '--', 'candidate.txt');
-    trees.push(git('write-tree'));
-  }
-  const launcher = `import { workerCommitPreparation } from ${JSON.stringify(new URL('./commitPackageTypecheck.mjs', import.meta.url).href)};
-    const tree = process.argv[1];
-    const result = await workerCommitPreparation({ repo: process.cwd(), trees: [tree], toolingTree: ${JSON.stringify(toolingTree)}, request: {} });
-    process.stdout.write(result.stdout ?? '');
-    if (!result.stdout) console.error(JSON.stringify(result.failure));
-    process.exitCode = result.status ?? 75;`;
-  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state,
-    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' };
-  const outcomes = await Promise.all(trees.map(async tree => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', launcher, tree], { cwd: repo, env });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    const [status] = await once(child, 'close');
-    return { status, stdout, stderr };
-  }));
-  assert.deepEqual(outcomes.map(result => result.status), trees.map(() => 0), outcomes.map(result => result.stderr).join('\n'));
-  const delivered = outcomes.map(result => JSON.parse(result.stdout));
-  assert.deepEqual(delivered.map(row => row.tree), trees);
-  assert.equal(new Set(delivered.map(row => row.ref)).size, trees.length);
-  const remote = join(workerHome, '.happier-stack/cache/commit-typecheck-worker/typecheck-state/repo.git');
-  assert.equal(execFileSync('git', ['--git-dir=' + remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/rolling-gate-preparation-turn/'], { encoding: 'utf8' }), '');
-});
-
 test('rolling changed tests judge committed source even when the dirty checkout passes', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, bin, sha, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   const testPath = 'scripts/workspaces/changedAssertion.test.mjs';
@@ -2774,48 +2728,6 @@ test('an exact worker request reaches SSH stdin while overlap evidence can arriv
   }
 });
 
-for (const progress of [false, true]) {
-  test(`silent routed preparation reports infrastructure failure ${progress ? 'after worker progress stops' : 'without a first heartbeat'}`, async t => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    // Longest one-attempt preparation in the gate ledger, plus file catch-up.
-    const silenceMs = 1_717_609 + 1000;
-    const child = Object.assign(new EventEmitter(), {
-      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-      kill: signal => child.emit('close', null, signal),
-    });
-    const { promise: started, resolve: start } = Promise.withResolvers();
-    const logs = [];
-    const result = runGitTypecheckWorker({
-      ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
-      remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPreparationWorker.mjs',
-      args: ['--worker-prepare-packet'], env: { HAPPIER_COMMIT_GATE_ARRIVED_AT: '123' }, request: {},
-      log: message => logs.push(message),
-      spawnWorker: () => { start(); return child; },
-    });
-    try {
-      await started;
-      if (progress) {
-        t.mock.timers.tick(silenceMs - 1);
-        child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\tworker CPU +55.36s\n');
-      }
-      t.mock.timers.tick(silenceMs - 1);
-      assert.equal(child.stdin.writableEnded, false, 'the worker gets the full silence window');
-      t.mock.timers.tick(1);
-      assert.equal(child.stdin.writableEnded, true, 'silence closes the worker custody lifeline');
-      assert.match(logs.join('\n'), /worker-preparation-stalled.*123/u);
-      t.mock.timers.tick(180_000);
-      const outcome = await result;
-      assert.equal(outcome.signal, 'SIGKILL');
-      assert.equal(outcome.failure?.code, 'worker-preparation-stalled');
-    } finally {
-      child.stderr.end();
-      child.stdout.end();
-      child.emit('close', 0, null);
-      await result;
-    }
-  });
-}
-
 test('remote worker rows give an active turn time and close only the stalled turn lifeline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const idleWindow = 30 * 60 * 1000;
@@ -3416,4 +3328,32 @@ test('the first combined rolling verdict covers the outstanding legacy package a
   assert.equal(await runRollingHeadBatches({ repo, env, post: () => {}, log: () => {}, remoteForScope: () => remote }), 0);
   assert.match(await readFile(ledger, 'utf8'), new RegExp(`ROLLING-HEAD status=GREEN base=${packages} head=${head}`, 'u'));
   assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), head);
+});
+
+test('runtime attribution bisects from the last green tree and verifies the introducing parent', async t => {
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };
+  const green = await commit('README.md', 'green');
+  const revisions = [];
+  for (let index = 0; index < 32; index++) {
+    revisions.push(await commit('README.md', 'revision ' + index,
+      index === 16 ? 'introduced failure\n\nLane: Fixture Lane' : undefined));
+  }
+  const bad = new Set(revisions.slice(16));
+  const checked = [];
+  const posts = [];
+  const probe = async (_base, revision) => {
+    checked.push(revision);
+    const failed = bad.has(revision);
+    return { findings: failed ? ['cli: unknown route'] : [],
+      results: [{ graph: 'cli', status: failed ? 'failed' : 'passed' }] };
+  };
+  const run = head => rollingRuntimeEntryLoads({ repo, head, env, probe, log: () => {}, post: text => posts.push(text) });
+  assert.equal(await run(green), 0);
+  checked.length = 0;
+  assert.equal(await run(revisions.at(-1)), 10);
+  assert.ok(checked.length < 10, 'attribution should bisect instead of walking the failing tail');
+  assert.ok(checked.includes(revisions[15]));
+  assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, revisions[16]);
+  assert.match(posts[0], /Fixture Lane/);
 });

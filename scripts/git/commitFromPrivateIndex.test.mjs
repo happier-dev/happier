@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { commitFromPrivateIndex } from './commitFromPrivateIndex.mjs';
-import { runCommitGate } from '../workspaces/commitGate.mjs';
+import { finalizeFrozenCommit, runCommitGate } from '../workspaces/commitGate.mjs';
 
 
 // The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
@@ -30,41 +30,6 @@ function fixture(t) {
   write('message', 'fix: selected packet\n');
   return { cwd, git, write, messageFile: path.join(cwd, 'message') };
 }
-
-test('a pressured private-index replay never discovers global scratch custody', { skip: !hasFlock || process.platform !== 'linux' }, async t => {
-  const f = fixture(t);
-  const laneBase = f.git('rev-parse', 'HEAD').trim();
-  f.write('unrelated', 'new parent\n');
-  f.git('add', 'unrelated');
-  f.git('commit', '-qm', 'test: advance parent');
-  f.write('changed', 'selected\n');
-  const previous = process.env.P03_COMMIT_TREE_WORK_DIR;
-  process.env.P03_COMMIT_TREE_WORK_DIR = f.cwd;
-  const originalSpawn = childProcess.spawnSync;
-  let availableGiB = 44;
-  const sweeps = [];
-  t.mock.method(fs, 'statfsSync', () => ({ bsize: 1024, bavail: availableGiB * 1024 ** 2 }));
-  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
-    if (command === 'df') return { status: 0, stdout: `Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture ${64 * 1024 ** 2} 0 ${availableGiB * 1024 ** 2} 0% /\n` };
-    if (args?.includes('list-abandoned-test-temp-roots')) sweeps.push(availableGiB);
-    return originalSpawn(command, args, options);
-  });
-  syncBuiltinESMExports();
-  try {
-    await commitFromPrivateIndex({ ...f, paths: ['changed'], laneBase });
-    assert.equal(f.git('show', 'HEAD:changed'), 'selected\n');
-    assert.equal(f.git('show', 'HEAD:unrelated'), 'new parent\n');
-    availableGiB = 29;
-    f.write('changed', 'rejected under the existing floor\n');
-    await assert.rejects(commitFromPrivateIndex({ ...f, paths: ['changed'] }), /COMMIT_GATE_DISK_LOW/);
-    assert.deepEqual(sweeps, []);
-  } finally {
-    if (previous === undefined) delete process.env.P03_COMMIT_TREE_WORK_DIR;
-    else process.env.P03_COMMIT_TREE_WORK_DIR = previous;
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-});
 
 test('syncs additions, deletions and unusual filenames without changing other staging or disk', async (t) => {
   const f = fixture(t);
@@ -108,7 +73,8 @@ test('a private ref publication realigns only untouched index entries for the wh
   f.git('rm', '--cached', '--', 'intent');
   f.git('add', '-N', '--', 'intent');
   const foreign = f.git('ls-files', '--stage', '-z', '--', 'unrelated');
-  await withCommitLock({ repo: f.cwd }, moveRef => moveRef({ head: base, commit, reason: 'test: private publication' }));
+  const published = await finalizeFrozenCommit({ repo: f.cwd, candidate: commit });
+  assert.equal(published.commit, commit);
   assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
   assert.equal(f.git('ls-files', '--stage', '-z', '--', 'unrelated'), foreign);
   assert.equal(f.git('diff', '--cached', '--name-status', '--', 'intent'), 'D\tintent\n');
@@ -251,7 +217,7 @@ test('refuses a packet whose changed source does not parse, judged from the pack
 });
 
 // P03-SPLIT-AUDIT-A P1-1: the wrapper's gate refused an eager import cycle (a TDZ at load), this path committed it.
-test('refuses a packet that closes an eager import cycle, the same commit gate as the wrapper, without advancing HEAD', async (t) => {
+test('reports a newly landed eager import cycle in the post-commit verifier', async (t) => {
   const f = fixture(t);
   fs.mkdirSync(path.join(f.cwd, 'packages/pkg/src'), { recursive: true });
   f.write('packages/pkg/package.json', JSON.stringify({ name: '@fixture/pkg', type: 'module' }));
@@ -261,12 +227,10 @@ test('refuses a packet that closes an eager import cycle, the same commit gate a
   f.git('commit', '-qm', 'test: cycle basis');
   const before = f.git('rev-parse', 'HEAD');
   f.write('packages/pkg/src/provenance.ts', "import { Source } from './profiles.js';\nexport const Provenance = { kind: \"provenance\" };\nexport function describe() { return Source; }\n");
-  await assert.rejects(commitFromPrivateIndex({ ...f, paths: ['packages/pkg/src/provenance.ts'] }), (error) => {
-    assert.match(error.message, /refused/);
-    assert.match(error.message, /profiles\.ts:3 reads Provenance/);
-    return true;
-  });
-  assert.equal(f.git('rev-parse', 'HEAD'), before);
+  const commit = await commitFromPrivateIndex({ ...f, paths: ['packages/pkg/src/provenance.ts'] });
+  const result = await runCommitGate({ repo: f.cwd, base: before.trim(), tree: commit, phase: 'post-commit' });
+  assert.equal(result.check, 'eager import cycle');
+  assert.match(result.findings.join('\n'), /profiles\.ts:3 reads Provenance/);
 });
 
 test('refuses a newly imported ignored producer and still lets unchanged imports through', async (t) => {
@@ -563,7 +527,7 @@ test('waits for the commit wrapper lock before moving HEAD', { skip: !hasFlock }
   const commit = await commitFromPrivateIndex({ ...f, paths: ['changed'] });
   assert.equal(fs.existsSync(released), true, 'HEAD moved while the wrapper held its lock');
   assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
-  assert.match(f.git('reflog', '-1', '--format=%gs', 'HEAD'), /^commitFromPrivateIndex: pid \d+/);
+  assert.match(f.git('reflog', '-1', '--format=%gs', 'HEAD'), /^commitFromPrivateIndex$/m);
 });
 
 function runWithCommitLockContender(f, winner, name, { treeGateMode, additionalWinners = [], refuseFinalAdmission = false } = {}) {
@@ -623,7 +587,7 @@ exec "$real_git" "$@"
     treeGateLocks: fs.existsSync(treeGateLocks) ? fs.readFileSync(treeGateLocks, 'utf8').trim().split('\n') : [] };
 }
 
-test('replays onto a competing commit and lands without rejoining the commit lock queue', { skip: !hasFlock }, (t) => {
+test('replays onto a competing commit and lands with one lock acquisition', { skip: !hasFlock }, (t) => {
   const f = fixture(t);
   const base = f.git('rev-parse', 'HEAD').trim();
   f.write('unrelated', 'competitor\n');
@@ -641,7 +605,7 @@ test('replays onto a competing commit and lands without rejoining the commit loc
   assert.deepEqual(acquisitions, [base]);
 });
 
-for (const merge of [false, true]) test('the private-index writer refuses an unnamed post-base line removal after ' +
+for (const merge of [false, true]) test('three-way replay preserves a post-base line with identical context after ' +
   (merge ? 'a merge' : 'an ordinary landing'), { skip: !hasFlock }, t => {
   const f = fixture(t);
   const field = '  workspaceWrites: z.optional(z.enum(["allow", "deny"])),';
@@ -662,10 +626,10 @@ for (const merge of [false, true]) test('the private-index writer refuses an unn
 
   const { result } = runWithCommitLockContender(f, winner, 'changed');
 
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /post-base line removal/);
-  assert.ok(result.stderr.includes(field.trim()));
-  assert.equal(f.git('rev-parse', 'HEAD').trim(), winner);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(f.git('rev-parse', 'HEAD^').trim(), winner);
+  assert.equal(f.git('show', 'HEAD:changed'),
+    'new marker\n' + context + 'new requester\nbase marker\n' + context.replace(field + '\n', '') + 'original requester\n');
 });
 
 test('a conflicting generated Action output stays with its author for reconciliation', { skip: !hasFlock }, t => {
@@ -692,7 +656,7 @@ export const actions = ${JSON.stringify(actions)};
 
   assert.notEqual(result.status, 0, result.stderr);
   assert.equal(f.git('rev-parse', 'HEAD').trim(), winner);
-  assert.match(result.stderr, /patch conflicts in: apps\/cli\/action-help\.mjs/u);
+  assert.match(result.stderr, /stale_base[\s\S]*Patch conflicts with HEAD in: apps\/cli\/action-help\.mjs/u);
   assert.equal(f.git('show', `HEAD:${projection}`), output(['first Action']));
   assert.equal(fs.readFileSync(path.join(f.cwd, 'unrelated'), 'utf8'), 'foreign checkout bytes\n');
   assert.equal(fs.readFileSync(path.join(f.cwd, projection), 'utf8'), output(['second Action']));
@@ -804,118 +768,6 @@ export async function loadEntryGraph(graph) {
   return { f, base, winner, packet };
 }
 
-test('only a packet that clears a fleet preflight input drift takes repair priority', { skip: !hasFlock }, async t => {
-  const f = fixture(t);
-  f.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
-  f.git('add', '--', 'pnpm-lock.yaml');
-  f.git('commit', '-qm', 'test: lockfile basis');
-  const base = f.git('rev-parse', 'HEAD').trim();
-  const queue = path.join(f.cwd, '.git', 'p03-commit-partial.lock.writers');
-  const predecessor = path.join(queue, '0000000000000000-0000000000009999repair');
-  fs.mkdirSync(predecessor, { recursive: true });
-  fs.writeFileSync(path.join(predecessor, 'writer'), JSON.stringify({
-    repo: f.cwd, ref: f.git('symbolic-ref', 'HEAD').trim(), restoresHead: true,
-  }));
-  const blocker = spawn('flock', ['-x', path.join(predecessor, 'writer'), 'sh', '-c', 'printf "ready\n"; cat >/dev/null'],
-    { stdio: ['pipe', 'pipe', 'inherit'] });
-  const blockerDone = once(blocker, 'close');
-  t.after(() => blocker.stdin.end());
-  await once(blocker.stdout, 'data');
-
-  const submit = (name, contents, arrival) => {
-    f.write('pnpm-lock.yaml', contents);
-    f.git('add', '--', 'pnpm-lock.yaml');
-    const candidate = f.git('commit-tree', f.git('write-tree').trim(), '-p', base, '-m', name).trim();
-    f.git('read-tree', base);
-    f.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n# current\n");
-    const messageFile = path.join(f.cwd, `message-${arrival}`);
-    f.write(`message-${arrival}`, name + '\n');
-    const child = spawn(process.execPath, [
-      fileURLToPath(new URL('../workspaces/commitGate.mjs', import.meta.url)),
-      '--candidate=' + candidate, '--ref=HEAD', '--packet=' + path.join(f.cwd, 'packet'), '--message=' + messageFile,
-    ], { cwd: f.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival) } });
-    t.after(() => { if (child.exitCode === null) child.kill(); });
-    let stderr = '';
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    return { closed: once(child, 'close'), stderr: () => stderr };
-  };
-  const wrongBytes = submit('test: stale lockfile bytes', "lockfileVersion: '9.0'\n# stale\n", 2);
-  f.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n# current\n");
-  let repairFinished = false;
-  const waitForTicket = async arrival => {
-    const deadline = performance.now() + 10000;
-    while (!repairFinished) {
-      const record = fs.readdirSync(queue).find(name => name.startsWith(String(arrival).padStart(16, '0') + '-'));
-      if (record) return;
-      assert.ok(performance.now() < deadline, wrongBytes.stderr());
-      await new Promise(resolve => setTimeout(resolve, 15));
-    }
-  };
-  await waitForTicket(2);
-  const repaired = submit('test: restore input agreement', "lockfileVersion: '9.0'\n# current\n", 3);
-  const [code] = await Promise.race([repaired.closed.then(result => { repairFinished = true; return result; }),
-    waitForTicket(3).then(() => ['ordinary queue'])]);
-  assert.equal(code, 0, repaired.stderr());
-  assert.equal(f.git('show', 'HEAD:pnpm-lock.yaml'), fs.readFileSync(path.join(f.cwd, 'pnpm-lock.yaml'), 'utf8'));
-  assert.equal(fs.existsSync(predecessor), true);
-  blocker.stdin.end();
-  await blockerDone;
-  await wrongBytes.closed;
-});
-
-for (const scenario of ['all valid', 'missing producer']) {
-  test(`prepares CLI packets concurrently and publishes each passing packet (${scenario})`, { skip: !hasFlock }, async t => {
-    const { f, base } = treeGraphReplayFixture(t);
-    const lock = path.join(f.cwd, '.git', 'p03-commit-partial.lock');
-    const blocker = spawn('flock', ['-x', lock, 'sh', '-c', 'printf "ready\n"; cat >/dev/null'],
-      { stdio: ['pipe', 'pipe', 'inherit'] });
-    const blockerDone = once(blocker, 'close');
-    t.after(() => blocker.stdin.end());
-    await once(blocker.stdout, 'data');
-
-    const badImport = scenario === 'missing producer';
-    const writers = [1, 2, 3, 4].map(id => {
-      const file = `apps/cli/src/packet-${id}.mjs`;
-      f.write(file, id === 2 && badImport
-        ? 'import "./missing-packet-producer.mjs";\n'
-        : 'export const value = 1;\n');
-      const message = `packet-message-${id}`;
-      f.write(message, `test: parallel packet ${id}\n`);
-      const prepared = path.join(f.cwd, `packet-prepared-${id}`);
-      const child = spawn(process.execPath, [
-        fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)), '--message-file', path.join(f.cwd, message), '--', file,
-      ], { cwd: f.cwd, stdio: ['ignore', 'ignore', 'pipe'], env: {
-        ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: path.join(f.cwd, '.git', 'typecheck-state'),
-        TEST_PREPARATION_FINISHED: prepared,
-      } });
-      t.after(() => { if (child.exitCode === null) child.kill(); });
-      let stderr = '';
-      child.stderr.on('data', chunk => { stderr += chunk; });
-      return { prepared, closed: once(child, 'close'), stderr: () => stderr };
-    });
-    try {
-      const deadline = performance.now() + 15000;
-      while (!writers.every(writer => fs.existsSync(writer.prepared))) {
-        assert.ok(performance.now() < deadline, writers.map(writer => writer.stderr()).join('\n'));
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      assert.equal(f.git('rev-parse', 'HEAD').trim(), base);
-    } finally {
-      blocker.stdin.end();
-      await blockerDone;
-      await Promise.all(writers.map(writer => writer.closed));
-    }
-    const statuses = badImport ? [0, 1, 0, 0] : [0, 0, 0, 0];
-    for (const [i, writer] of writers.entries()) assert.equal((await writer.closed)[0], statuses[i], writer.stderr());
-    const landed = badImport ? 3 : 4;
-    assert.equal(Number(f.git('rev-list', '--count', `${base}..HEAD`)), landed);
-    const refs = f.git('reflog', '-n', String(landed + 1), '--format=%H', 'HEAD').trim().split('\n');
-    assert.equal(refs.at(-1), base);
-    assert.deepEqual(refs.slice(0, -1), f.git('rev-list', `${base}..HEAD`).trim().split('\n'));
-    if (badImport) assert.match(writers[1].stderr(), /missing-packet-producer/u);
-  });
-}
-
 test('refuses a duplicate TypeScript import in the committed CLI entry closure before moving HEAD by default', { skip: !hasFlock }, t => {
   const { f } = treeGraphReplayFixture(t);
   f.write('apps/cli/src/index.mjs', "await import('./action.ts');\n");
@@ -965,7 +817,7 @@ test('a foreign CAS winner is preserved without replaying the gate', { skip: !ha
   assert.equal(f.git('rev-parse', 'HEAD').trim(), casWinner);
 });
 
-test('refuses a replay whose exact parent removed its producer and releases the commit lock', { skip: !hasFlock }, async (t) => {
+test('refuses a replay whose new parent removed its producer', { skip: !hasFlock }, (t) => {
   const f = fixture(t);
   f.write('producer.mjs', 'export const producer = true;\n');
   f.git('add', '--', 'producer.mjs');
@@ -978,11 +830,10 @@ test('refuses a replay whose exact parent removed its producer and releases the 
 
   const { result, acquisitions, flock, lock } = runWithCommitLockContender(f, winner, 'consumer.mjs');
 
-  assert.notEqual(result.status, 0, result.stderr);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /local import closure[\s\S]*consumer\.mjs.*producer\.mjs/);
   assert.equal(f.git('rev-parse', 'HEAD').trim(), winner);
-  assert.match(result.stderr, /local import closure/);
-  assert.match(result.stderr, /consumer\.mjs -> \.\/producer\.mjs/);
-  assert.deepEqual(acquisitions, [base, winner]);
+  assert.deepEqual(acquisitions, [base]);
   assert.equal(spawnSync(flock, ['-n', lock, 'true']).status, 0);
 });
 
@@ -1003,34 +854,6 @@ test('uses compare-and-swap when the host has no flock', { skip: process.platfor
   assert.match(result.stderr, /no flock on this host/);
   assert.equal(f.git('rev-parse', 'HEAD^').trim(), base);
   assert.equal(f.git('show', 'HEAD:changed'), 'selected\n');
-});
-
-test('a prepared packet rechecks each moved parent before publishing', { skip: !hasFlock }, async t => {
-  const f = fixture(t);
-  const { commitGateLockPath, withCommitLock } = await import('../workspaces/commitWriterLock.mjs');
-  const initial = f.git('rev-parse', 'HEAD').trim();
-  const preparations = [];
-  const competing = [];
-  const makeCommit = (head, message) => f.git('commit-tree', f.git('rev-parse', `${head}^{tree}`).trim(), '-p', head, '-m', message).trim();
-  const published = await withCommitLock({ repo: f.cwd, plan: async () => {
-    const head = f.git('rev-parse', 'HEAD').trim();
-    assert.equal(spawnSync('flock', ['-n', commitGateLockPath(f.cwd), 'true']).status, 0);
-    preparations.push(head);
-    if (competing.length < 2) {
-      const next = makeCommit(head, 'test: competing commit');
-      f.git('update-ref', 'HEAD', next, head);
-      competing.push(next);
-    }
-    return { head };
-  } }, (moveRef, { head }) => {
-    const commit = makeCommit(head, 'test: prepared commit');
-    moveRef({ head, commit, reason: 'test: publication' });
-    return commit;
-  });
-  assert.equal(competing.length, 2);
-  assert.deepEqual(preparations, [initial, ...competing]);
-  assert.equal(f.git('rev-parse', 'HEAD').trim(), published);
-  assert.equal(f.git('rev-parse', 'HEAD^').trim(), competing[1]);
 });
 
 test('the commit lock stays held across awaits and another writer in the same process can acquire it', { skip: !hasFlock }, async (t) => {

@@ -75,10 +75,9 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
-const GATE_PREPARATION_LANE = 'gate-preparation';
 const CHANGED_TESTS_LANE = 'changed-tests';
 const COHERENCE_LANE = 'coherence';
-const EXACT_TURN_LANES = new Set([GATE_PREPARATION_LANE, RUNTIME_ENTRY_LANE, COHERENCE_LANE]);
+const EXACT_TURN_LANES = new Set([RUNTIME_ENTRY_LANE, COHERENCE_LANE]);
 
 function exactWorkerTurnRef(ref, lane) {
   const match = /^rolling-([a-z-]+)-turn\/([a-f0-9-]{36})$/u.exec(ref ?? '');
@@ -1443,28 +1442,52 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
       if (!graph) throw new Error(`could not match a failed graph to ${failure}`);
       record({ revision: head, base, status: 'RED' });
       exactRed = true;
-      let exact = current;
-      let parent;
       const judged = new Map([[headTree, current]]);
       let announced = false;
-      // Replay this graph even across commits that would not select it from
-      // their changed paths. The first clear parent proves the transition.
-      for (culprit = head; ; culprit = parent) {
-        if (!isCurrent()) return 10;
-        [, parent] = git(['rev-list', '--first-parent', '--max-count=2', culprit]).trim().split('\n');
-        if (!parent) break;
-        const parentTree = git(['rev-parse', `${parent}^{tree}`]).trim();
-        if (!judged.has(parentTree)) {
-          // The first distinct parent is the first potentially blocking worker call.
+      const verdictAt = async revision => {
+        if (!isCurrent()) return;
+        const tree = git(['rev-parse', `${revision}^{tree}`]).trim();
+        if (!judged.has(tree)) {
           if (!announced) {
             onAttribution?.(graph);
             announced = true;
           }
-          judged.set(parentTree, await run(parent, parent, [graph]));
+          judged.set(tree, await run(revision, revision, [graph]));
         }
-        const previous = judged.get(parentTree);
-        if (![...previous.findings, ...(previous.preexisting ?? [])].includes(failure)) break;
-        exact = previous;
+        return judged.get(tree);
+      };
+      const hasFailure = verdict => [...verdict.findings, ...(verdict.preexisting ?? [])].includes(failure);
+      let parent;
+      let exact = current;
+      if (prior && (prior.status === 'GREEN' || prior.culprit) && base !== head) {
+        const revisions = git(['rev-list', '--first-parent', '--reverse', `${base}..${head}`]).trim().split('\n');
+        let low = 0;
+        let high = revisions.length - 1;
+        while (low < high) {
+          const mid = Math.floor((low + high) / 2);
+          const verdict = await verdictAt(revisions[mid]);
+          if (!verdict) return 10;
+          if (hasFailure(verdict)) high = mid;
+          else low = mid + 1;
+        }
+        culprit = revisions[low];
+        parent = git(['rev-parse', `${culprit}^`]).trim();
+        exact = await verdictAt(culprit);
+        const previous = await verdictAt(parent);
+        if (!exact || !previous) return 10;
+        if (!hasFailure(exact) || hasFailure(previous)) {
+          throw new Error(`unconfirmed first-parent transition for ${failure}`);
+        }
+      } else {
+        // With no verified green, find a clear parent to seed the next range.
+        for (culprit = head; ; culprit = parent) {
+          [, parent] = git(['rev-list', '--first-parent', '--max-count=2', culprit]).trim().split('\n');
+          if (!parent) break;
+          const previous = await verdictAt(parent);
+          if (!previous) return 10;
+          if (!hasFailure(previous)) break;
+          exact = previous;
+        }
       }
       if (!isCurrent()) return 10;
       if (prior?.culprit !== culprit) {
@@ -2486,19 +2509,6 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
   return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
 }
 
-export async function workerCommitPreparation({ repo, trees, request, onStdoutLine, staleAgainst, toolingTree }) {
-  const state = commitPackageTypecheckStateDir(repo);
-  mkdirSync(state, { recursive: true });
-  const dispatch = gitTreeWorker({ repo, state, env: process.env, log: console.error, workers: ['nl3'],
-    entry: 'scripts/workspaces/commitPreparationWorker.mjs', resourceClass: 'gate-entry-loads', lane: GATE_PREPARATION_LANE,
-    toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
-  const run = signal => dispatch([...new Set(trees)], { label: 'commit packet preparation', signal, toolingTree, request, onStdoutLine,
-    unavailable: code => ({ failure: { code } }), args: ['--worker-prepare-packet'] });
-  if (!staleAgainst) return await run();
-  const result = await followRollingRef(repo, staleAgainst.current, staleAgainst.head, ({ signal }) => run(signal), staleAgainst.ref);
-  return result === rollingHeadSuperseded ? { stale: true } : result;
-}
-
 // Keep the first slot's existing warm checkout and lock. Older workers can
 // finish on it while the remaining slots start under the same worker broker.
 export async function withExactGateWorktree(state, run) {
@@ -2544,43 +2554,6 @@ async function prepareExactGateWorktree({ repo, state, ref, tree, entry }) {
     if (status !== 0) throw new Error(`exact gate dependencies not ready (exit ${status})`);
   }
   return join(state, 'worktree');
-}
-
-export async function workerPrepareCommitGate(argv, entry) {
-  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') return 75;
-  const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-  const slug = option('slug');
-  const ref = option('ref');
-  const toolingTree = option('tooling-tree');
-  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, GATE_PREPARATION_LANE)
-    || !/^[a-f0-9]{40,64}$/u.test(toolingTree ?? '') || !process.env.HAPPIER_GIT_WORKER_REQUEST) return 75;
-  const request = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
-  const compileBearing = request.compileBearing === true;
-  const entryTree = request.priority?.proof?.compile ? request.priority.proof.tree : toolingTree;
-  const slugState = join(homedir(), WORKER_STATE, slug);
-  const repo = join(slugState, 'repo.git');
-  const pool = join(slugState, `lane-${COHERENCE_LANE}`);
-  const runner = resolve(dirname(entry), '../..');
-  const stopProgress = startWorkerRowsCpuProgress();
-  try {
-    return await withExactGateWorktree(pool, async (state, coherenceSlot) => {
-      const dependencyEntry = join(dirname(entry), 'commitPackageTypecheck.mjs');
-      const worktree = await prepareExactGateWorktree({ repo, state, ref, tree: entryTree, entry: dependencyEntry });
-      if (entryTree !== toolingTree && readFileSync(join(state, 'worktree-tree'), 'utf8') !== entryTree) {
-        moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, entryTree);
-      }
-      symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
-      const launcher = join(runner, 'apps/stack/bin/hstack-exec');
-      const child = spawn(launcher, ['--heavyweight-admission', '--class=gate-entry-loads', '--machine=worker',
-        `--repo-dir=${worktree}`, '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs',
-        '--exec-admitted', '--', process.execPath, join(runner, 'scripts/workspaces/commitGate.mjs'), '--worker-prepare-packet'],
-      { cwd: worktree, stdio: 'inherit', env: { ...process.env,
-        HAPPIER_COMMIT_GATE_COMPILE: compileBearing ? '1' : '',
-        HAPPIER_COMMIT_COHERENCE_SLOT: String(coherenceSlot) } });
-      const [status] = await once(child, 'close');
-      return status ?? 75;
-    });
-  } finally { stopProgress(); }
 }
 
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit', workers: selectedWorkers, signal }) {
