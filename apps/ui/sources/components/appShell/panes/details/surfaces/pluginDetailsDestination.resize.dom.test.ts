@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -114,7 +115,7 @@ beforeEach(async () => {
         entry: 'react-native/card/entry.cjs.bundle', files: [{ relativePath: 'react-native/card/entry.cjs.bundle', digest, byteSize: 1 }],
         executable: { exports: ['renderSurface'] }, builtWith: { bundler: 'esbuild', version: '0.27.2' }, hostUiApiRange: '^1.0.0' });
     installBundledPluginUiDeclarationsForTest([{ pluginId, pluginVersion: manifest.version,
-        packageName: '@happier-dev/plugins-resize-fixture', displayName: manifest.displayName,
+        packageName: '@happier-dev/plugins-resize-fixture', displayName: resolvePluginLocalizedStringV2Text(manifest.displayName),
         normalizedManifest: manifest, artifactGraphs: [graph], entriesById: projectPluginPortableUiDeclarationsV1(manifest, [graph]) }]);
     fileBoundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
         serverIdentityId: 'srv_session_pane', accountId: 'account-a', machineId: 'machine-1', tokenEpoch: 0,
@@ -297,8 +298,7 @@ describe('Session plugin File responsive presentation', () => {
             viewport.width = layout === 'phone' ? 390 : 1280;
             await act(async () => {
                 for (const listener of [...viewport.listeners]) listener();
-                root.render(React.createElement(InjectedAuthProvider, { credentials: runtime.credentials },
-                    React.createElement(AppPaneModalProvider, null, React.createElement(ThemeProvider, { value: DefaultTheme }, React.createElement(SessionCockpitChromeRegistryProvider, null,
+                root.render(React.createElement(InjectedAuthProvider, { credentials: runtime.credentials, children: React.createElement(AppPaneModalProvider, null, React.createElement(ThemeProvider, { value: DefaultTheme, children: React.createElement(SessionCockpitChromeRegistryProvider, null,
                     React.createElement(SessionViewerDestinationScope, { sessionId: 'session-1', serverId: runtime.serverId },
                     React.createElement(MainAppTabStateProvider, null, React.createElement(CurrentUiContextProvider, null,
                         React.createElement(PaneProbe),
@@ -306,7 +306,7 @@ describe('Session plugin File responsive presentation', () => {
                             sessionId: 'session-1', scopeId: createSessionPaneScopeId('session-1', runtime.serverId), routeServerId: runtime.serverId,
                             initialSurface: 'tabs', terminalTabAvailable: false,
                             experience: layout === 'phone' ? 'cockpit' : 'classic',
-                        })))))))));
+                        }))))) })) }));
             });
         };
         try {
@@ -371,17 +371,15 @@ describe('Session plugin File responsive presentation', () => {
         let phoneReady = initialPhonePhase === 'current';
         let stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging>;
         function Launcher() { stage = usePluginDetailsDestinationLaunchStaging(); return null; }
-        const panel = (phone: boolean) => React.createElement(SurfaceStateSizeProvider,
-                { size: viewport.width < 600 ? 'phone' : 'pane' },
-                React.createElement(SessionDetailsPanel, { sessionId: 'session-1', scopeId: createSessionPaneScopeId('session-1', runtime.serverId),
+        const panel = (phone: boolean) => React.createElement(SurfaceStateSizeProvider, { size: viewport.width < 600 ? 'phone' : 'pane', children: React.createElement(SessionDetailsPanel, { sessionId: 'session-1', scopeId: createSessionPaneScopeId('session-1', runtime.serverId),
                     routeServerId: runtime.serverId, presentation: phone ? 'screen' : 'pane',
                     paneSurfaceScope: { targetKind: 'session', sessionId: 'session-1', serverId: runtime.serverId,
                         machineId: 'machine-1', pluginUiProjection: phone && !phoneReady ? pendingProjection : projection, projectionPhase: 'current',
-                        interactionEnabled: true, platform: 'web', accountLifetime: captureActiveServerAccountScopeLifetime() } }));
+                        interactionEnabled: true, platform: 'web', accountLifetime: captureActiveServerAccountScopeLifetime() } }) });
         const view = (layout: string | null) => React.createElement(MainAppTabStateProvider, null, React.createElement(CurrentUiContextProvider, null, React.createElement(PluginDetailsDestinationLaunchScope, null,
             React.createElement(Launcher), layout === null ? null : React.createElement(React.Fragment, null,
-                React.createElement(RetainedPanelSurface, { isActive: layout === 'desktop-1280', suspendWhenHidden: true }, panel(false)),
-                layout !== 'desktop-1280' ? React.createElement(RetainedPanelSurface, { isActive: layout === 'phone-390', suspendWhenHidden: true }, panel(true)) : null))));
+                React.createElement(RetainedPanelSurface, { isActive: layout === 'desktop-1280', suspendWhenHidden: true, children: panel(false) }),
+                layout !== 'desktop-1280' ? React.createElement(RetainedPanelSurface, { isActive: layout === 'phone-390', suspendWhenHidden: true, children: panel(true) }) : null))));
         const container = document.createElement('div');
         document.body.appendChild(container);
         const errors: unknown[] = [];

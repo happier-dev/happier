@@ -1,3 +1,4 @@
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
   applyManagedMachinePresetUpdateFixture,
   createManagedCpuOptionsFixture,
@@ -307,7 +308,7 @@ const provisioner: MachineProvisionersListResultV1['provisioners'][number] = {
 async function publishPresetEditorDeclaration(serverId: string, manifest: PluginPortableReleaseManifestV1) {
   const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
   onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
-    packageName: '@test/preset-editor', displayName: manifest.displayName, hasMachineProvisioners: true,
+    packageName: '@test/preset-editor', displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), hasMachineProvisioners: true,
     entriesById: {}, normalizedManifest: manifest }]));
   const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
     await import('@/sync/domains/plugins/availability/projection');
@@ -740,7 +741,7 @@ describe('mounted managed configurator', () => {
     const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(DOCKER_SANDBOXES_PLUGIN.manifest);
     onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
-      packageName: '@happier-dev/plugins-machine-docker-sandboxes', displayName: manifest.displayName, hasMachineProvisioners: true,
+      packageName: '@happier-dev/plugins-machine-docker-sandboxes', displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), hasMachineProvisioners: true,
       entriesById: {}, normalizedManifest: manifest }]));
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://docker-preset-author.example.test',
       serverIdentityId: 'srv_docker_preset_author', accountId: 'owner', currentAccount: true });
@@ -1139,7 +1140,7 @@ describe('mounted managed configurator', () => {
     const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(DEVCONTAINER_PLUGIN.manifest);
     onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
-      packageName: '@happier-dev/plugins-devcontainer', displayName: manifest.displayName, hasMachineProvisioners: true,
+      packageName: '@happier-dev/plugins-devcontainer', displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), hasMachineProvisioners: true,
       entriesById: {}, normalizedManifest: manifest }]));
     const homeId = `srv_docker_${placement}`;
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://docker-${placement}.example.test`,

@@ -236,21 +236,14 @@ function WebRouteModalCard(props: WebRouteModalPresenterProps) {
     props.background,
   );
   const overlayBackground = options.webModalStyle?.overlayBackground;
-  // A sheet snaps only to the route's own detents; without them it has none. Vaul types its props as a
-  // union keyed on `snapPoints`; the sheet always passes these four together.
-  const sheetProps = (
-    isSheet
-      ? {
-          snapPoints: customSnapPoints ? [...customSnapPoints] : undefined,
-          activeSnapPoint: snap,
-          setActiveSnapPoint: setSnap,
-          fadeFromIndex: readFadeFromIndex(
-            options,
-            customSnapPoints?.length ?? 0,
-          ),
-        }
-      : {}
-  ) as Partial<React.ComponentProps<typeof Drawer.Root>>;
+  // Keep Vaul's fade/snap-points union intact; absent route detents stay absent.
+  const sheetProps: React.ComponentProps<typeof Drawer.Root> =
+    isSheet && customSnapPoints ? {
+      activeSnapPoint: snap,
+      setActiveSnapPoint: setSnap,
+      snapPoints: [...customSnapPoints],
+      fadeFromIndex: readFadeFromIndex(options, customSnapPoints.length),
+    } : isSheet ? { activeSnapPoint: snap, setActiveSnapPoint: setSnap } : {};
   // An explicit container renders the screen in the first commit (Radix otherwise mounts the portal one
   // commit late, and a cold-loaded nested route would register after linking had already resolved it).
   const container = typeof document === 'undefined' ? undefined : document.body;

@@ -8,7 +8,7 @@ vi.mock('react-native', async () =>
 
 import { SessionCard } from '@happier-dev/plugin-ui';
 import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolvePluginUiFrameworkTranslations } from './pluginUiFrameworkTranslations';
 
 describe('hosted Session card read facts', () => {

@@ -3635,8 +3635,7 @@ describe('PluginSurfacePlacementHost', () => {
         if (!page) throw new Error('Expected admitted hosted page');
         const screen = await renderScreen(<PluginPageContent pluginId="acme.browser" localId="notes" page={page}
             projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-                machineId: 'machine_1', serverId: 'server-a', platform: 'desktop', accountLifetime: pluginSurfaceAccountLifetime.value,
-                reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} }}
+                machineId: 'machine_1', serverId: 'server-a', platform: 'desktop', accountLifetime: pluginSurfaceAccountLifetime.value }}
             routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath="first" />);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable'), surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toBeNull());
@@ -3696,8 +3695,7 @@ describe('PluginSurfacePlacementHost', () => {
         if (!page) throw new Error('Expected admitted hosted page');
         const screen = await renderScreen(<PluginPageContent pluginId="acme.browser" localId="notes" page={page}
             projection={{ pluginUiProjection: model, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
-                machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
-                reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} }}
+                machineId: 'machine_1', serverId: 'server-a', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value }}
             routePathFor={subPath => `/plugins/acme.browser/notes/${subPath}`} subPath="first" />,
         { createNodeMock: element => element.type === 'iframe' ? { contentWindow: iframeSource } : null });
         try {

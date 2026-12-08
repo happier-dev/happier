@@ -1588,12 +1588,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             <ActionInputFields key={`launch:${field.path}`} fields={[field]} frame="field" input={fieldInput} editable={false}
                 resolveFieldOptions={fieldOptions.resolveOptions} resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`}
                 resolveFieldWaitsOn={awaitsAccountReading} onPatch={patchLaunch} />) : [];
-        const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(flowLaunchField) : waitingCells)];
-        const sizeCells = formSized && showLaunchFields ? sizeFields.map(flowLaunchField) : [];
+        const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(field => flowLaunchField(field)) : waitingCells)];
+        const sizeCells = formSized && showLaunchFields ? sizeFields.map(field => flowLaunchField(field)) : [];
         // An image is a long path an input can't shorten: on a phone it takes the line instead of being cut mid-word
         // (REREVIEW-C-1207 #11, "vercel/sandbox/univer").
         const imageCells = showLaunchFields ? imageEcho.map(field => flowLaunchField(field, compact)) : [];
-        const locationCells = showLaunchFields ? locationEcho.map(flowLaunchField) : [];
+        const locationCells = showLaunchFields ? locationEcho.map(field => flowLaunchField(field)) : [];
         // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
         const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from" serverId={props.serverId}
             selection={scope.selection} controllerMachineId={controller?.machineId} hosted={flowHosted} homeName={homeName}
@@ -1634,7 +1634,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 <ManagedFlowFields cells={[<ManagedFlowNameField key="name" value={draft.name} disabled={busy}
                     onChange={name => setDraft(current => current ? { ...current, name } : current)} />,
                     receipt.keep ? <ManagedMachineKeepControl key="keep" {...receipt.keep} presentation="flow" testID="managed-config.flow.keep" /> : null,
-                    ...advancedFields.map(flowLaunchField)]} />
+                    ...advancedFields.map(field => flowLaunchField(field))]} />
                 {receipt.keep ? <ManagedMachineKeepWake {...receipt.keep} presentation="flow" testID="managed-config.flow.keep" /> : null}
                 {canPrewarm ? <ManagedFlowSwitchLine testID="managed-config.prewarm" label={t('managedMachines.prewarm.title')}
                     description={t('managedMachines.prewarm.description', { provider: title })} value={prewarm} onChange={setPrewarm} disabled={!mayCreate} /> : null}

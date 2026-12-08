@@ -1,10 +1,11 @@
 import type { ReactElement } from 'react';
-import { View, type TextStyle, type ViewStyle } from 'react-native';
+import { View, type ViewStyle } from 'react-native';
 
 import {
   useOptionalHappierUiPalette,
   useOptionalHappierUiTypography,
 } from '../environment/context.js';
+import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import { HappierText } from '../presentation/text/Text.js';
@@ -133,11 +134,11 @@ const NEXT_STYLE: ViewStyle = {
   maxWidth: '100%',
   flexShrink: 1,
 };
-const LABEL_STYLE: TextStyle = { marginRight: HAPPIER_SPACE_STEPS.s6 };
-const VALUE_STYLE: TextStyle = {
+const LABEL_STYLE: HappierPortableStyle = { marginRight: HAPPIER_SPACE_STEPS.s6 };
+const VALUE_STYLE: HappierPortableStyle = {
   maxWidth: '100%',
   flexShrink: 1,
   paddingHorizontal: HAPPIER_SPACE_STEPS.s4,
   borderRadius: HAPPIER_RADIUS_V1.sm,
 };
-const STRUCK_STYLE: TextStyle = { textDecorationLine: 'line-through' };
+const STRUCK_STYLE: HappierPortableStyle = { textDecorationLine: 'line-through' };
