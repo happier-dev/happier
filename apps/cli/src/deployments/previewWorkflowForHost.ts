@@ -3,6 +3,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { DeploymentPreviewProvenanceV1Schema, deploymentPreviewHeadNeedsRedeployV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
@@ -35,6 +36,7 @@ export type PreviewWorkflowForHostInput = Readonly<{
         environment: DeploymentEnvironmentHeaderV1; nativeData?: 'ready' | 'incomplete'; domainRevision?: number;
     }> | null>;
     readServingHead?(): Promise<string | null>;
+    readCurrentPullRequest?(input: Readonly<{ templateRef: PreviewTemplateRefForHost; event: PreviewLifecycleEventForHost }>): Promise<PreviewLifecycleEventForHost | null>;
     readCloseDefinition?(input: Readonly<{ templateRef: PreviewTemplateRefForHost; event: PreviewLifecycleEventForHost }>): Promise<WorkflowDefinitionV1 | null>;
 }>;
 export type PreviewWorkflowForHostResult = Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
@@ -50,49 +52,81 @@ const fields = (value: Readonly<Record<string, JsonValue>>): Record<string, Work
 /** Template intent and declared plugin policy compose ordinary Actions. Effect admission stays with each Action owner. */
 export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHostInput): Promise<PreviewWorkflowForHostResult> {
     if (input.event.action === 'closed' || input.event.action === 'merged') {
+        if (input.readCurrentPullRequest) {
+            const current = await input.readCurrentPullRequest({ templateRef: input.templateRef, event: input.event });
+            if (current && current.action !== 'closed' && current.action !== 'merged'
+                && current.id === input.event.id && current.number === input.event.number
+                && sameScmHostingRepositoryIdentity(current.baseRepository, input.event.baseRepository)) {
+                return { kind: 'skipped', reason: 'pull_request_reopened' };
+            }
+        }
         const definition = await input.readCloseDefinition?.({ templateRef: input.templateRef, event: input.event });
         return definition ? { kind: 'available', definition } : { kind: 'skipped', reason: 'not_found' };
     }
     const template = await input.readEnvironment(input.templateRef);
     const policy = template.content.previewTemplate;
     if (!policy?.enabled) return { kind: 'skipped', reason: 'deployment_access_denied' };
-    const provenance = DeploymentPreviewProvenanceV1Schema.safeParse({ v: 1,
-        templateEnvironmentId: input.templateRef.environmentId, runtimeTargetLinkId: policy.runtimeTargetLinkId,
-        repository: input.event.baseRepository, headRepository: input.event.headRepository,
-        pullRequestId: input.event.id, pullRequestNumber: input.event.number,
-        author: { id: input.event.author.id, login: input.event.author.login },
-    });
-    if (!provenance.success) return { kind: 'refused', reason: 'deployment_content_unavailable' };
-    let fork: boolean;
-    try {
-        ({ fork } = await admitPreviewEnvironmentForHost({ content: { previewProvenance: provenance.data },
-            templateEnvironmentId: input.templateRef.environmentId, projectSourceId: template.environment.projectSourceId,
-        }, { readTemplate: async () => template }));
-    } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')
-            return { kind: 'refused', reason: error.code };
-        throw error;
+    const admit = async (candidate: PreviewLifecycleEventForHost) => {
+        const parsed = DeploymentPreviewProvenanceV1Schema.safeParse({ v: 1,
+            templateEnvironmentId: input.templateRef.environmentId, runtimeTargetLinkId: policy.runtimeTargetLinkId,
+            repository: candidate.baseRepository, headRepository: candidate.headRepository,
+            pullRequestId: candidate.id, pullRequestNumber: candidate.number,
+            author: { id: candidate.author.id, login: candidate.author.login },
+        });
+        if (!parsed.success) return { kind: 'refused' as const, reason: 'deployment_content_unavailable' };
+        try {
+            const admitted = await admitPreviewEnvironmentForHost({ content: { previewProvenance: parsed.data },
+                templateEnvironmentId: input.templateRef.environmentId, projectSourceId: template.environment.projectSourceId,
+            }, { readTemplate: async () => template });
+            return { kind: 'admitted' as const, fork: admitted.fork, provenance: parsed.data };
+        } catch (error) {
+            if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')
+                return { kind: 'refused' as const, reason: error.code };
+            throw error;
+        }
+    };
+    let admitted = await admit(input.event);
+    if (admitted.kind !== 'admitted') return admitted;
+    let effectiveEvent = input.event;
+    if (input.readCurrentPullRequest) {
+        const current = await input.readCurrentPullRequest({ templateRef: input.templateRef, event: input.event });
+        if (!current || current.action === 'closed' || current.action === 'merged') {
+            return { kind: 'skipped', reason: 'pull_request_closed' };
+        }
+        if (current.id !== input.event.id || current.number !== input.event.number
+            || !sameScmHostingRepositoryIdentity(current.baseRepository, input.event.baseRepository)) {
+            return { kind: 'refused', reason: 'deployment_content_unavailable' };
+        }
+        effectiveEvent = current;
+        admitted = await admit(effectiveEvent);
+        if (admitted.kind !== 'admitted') return admitted;
     }
-    if (input.event.action === 'synchronize' && input.readServingHead
-        && !deploymentPreviewHeadNeedsRedeployV1(await input.readServingHead(), input.event.headSha)) {
+    const { fork, provenance } = admitted;
+    if (effectiveEvent.action === 'synchronize' && input.readServingHead
+        && !deploymentPreviewHeadNeedsRedeployV1(await input.readServingHead(), effectiveEvent.headSha)) {
         return { kind: 'skipped', reason: 'already_deployed' };
     }
     const requestKey = `preview-${createHash('sha256').update(JSON.stringify([
-        input.templateRef.serverId, template.environment.id, input.event.id, input.event.headSha, input.occurrenceKey,
+        input.templateRef.serverId, template.environment.id, effectiveEvent.id, effectiveEvent.headSha, input.occurrenceKey,
     ])).digest('hex')}`;
     const finish = async (blocks: WorkflowBlock[], environmentId: WorkflowActionFieldBindingV1,
         domainRevision?: number): Promise<PreviewWorkflowForHostResult> => {
         if (policy.domain) {
             if (!input.readPreviewDomain) return { kind: 'refused', reason: 'deployment_unavailable' };
             const domain = await input.readPreviewDomain({ serverId: input.templateRef.serverId,
-                templateEnvironmentId: template.environment.id, selection: policy.domain, pullRequestNumber: input.event.number });
+                templateEnvironmentId: template.environment.id, selection: policy.domain, pullRequestNumber: effectiveEvent.number });
             blocks.push(...previewDomainBlocks({ serverId: input.templateRef.serverId, requestKey, environmentId,
                 content: domain.content, ...(domainRevision === undefined ? {} : { domainRevision }) }));
         }
         return { kind: 'available', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks }) };
     };
-    const deployInput = fields({ serverId: input.templateRef.serverId, requestKey: `${requestKey}-deploy`, sha: input.event.headSha });
-    const existing = fork ? null : await input.readExistingPreview?.({ templateRef: input.templateRef, event: input.event });
+    const deployInput = fields({
+        serverId: input.templateRef.serverId,
+        requestKey: `${requestKey}-deploy`,
+        sha: effectiveEvent.headSha,
+        whenBusy: 'supersede',
+    });
+    const existing = fork ? null : await input.readExistingPreview?.({ templateRef: input.templateRef, event: effectiveEvent });
     if (existing) {
         if (existing.nativeData === 'incomplete') return { kind: 'refused', reason: 'restore_prepare_required' };
         if (!existing.environment.runtimeTargetLinkId) return { kind: 'refused', reason: 'target_mismatch' };
@@ -103,12 +137,12 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     }
     const createId = 'preview-create';
     const createInput = fields({ serverId: input.templateRef.serverId, projectSourceId: template.environment.projectSourceId,
-            requestKey, mode: 'apply', name: `pr-${input.event.number}`, purpose: 'preview', protection: 'nonProduction',
+            requestKey, mode: 'apply', name: `pr-${effectiveEvent.number}`, purpose: 'preview', protection: 'nonProduction',
             deployerMode: template.environment.deployerMode,
             ...(template.environment.deployerPrincipals ? { deployerPrincipals: template.environment.deployerPrincipals } : {}),
             preview: { templateEnvironmentId: template.environment.id, expectedTemplateRevision: template.environment.revision,
-                runtimeTargetLinkId: policy.runtimeTargetLinkId, pullRequestId: input.event.id, headSha: input.event.headSha,
-                provenance: provenance.data, ...(input.event.title ? { pullRequestTitle: input.event.title } : {}) },
+                runtimeTargetLinkId: policy.runtimeTargetLinkId, pullRequestId: effectiveEvent.id, headSha: effectiveEvent.headSha,
+                provenance, ...(effectiveEvent.title ? { pullRequestTitle: effectiveEvent.title } : {}) },
         });
     const blocks: WorkflowBlock[] = [{ id: createId, kind: 'action', actionId: DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
         input: createInput }];

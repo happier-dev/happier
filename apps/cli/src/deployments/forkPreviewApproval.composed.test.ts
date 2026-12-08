@@ -558,3 +558,71 @@ it('prepares approved fork Deploy with only reviewed public blueprints and no in
     // Ordinary Home feature metadata is not a provider/data acquisition.
     expect(provider.mock.calls.every(([url]) => String(url) === 'https://home.test/v1/features')).toBe(true);
 });
+
+it('enforces fork PR currentness before review and before admitted Create/Deploy effects', async () => {
+    const { owner, root, forkContent, context, mutations, native } = fixture({ inventory: 'complete', productionPage: 0, allowCreate: true });
+    const parsedContent = DeploymentEnvironmentContentV1Schema.parse(forkContent);
+    const provenance = parsedContent.previewProvenance!;
+    const openCurrent = {
+        id: provenance.pullRequestId, number: provenance.pullRequestNumber, action: 'synchronize' as const,
+        headSha: 'a'.repeat(40), baseRepository: provenance.repository, headRepository: provenance.headRepository,
+    };
+
+    // Preparation refuses when the exact PR reader reports closed or a moved head SHA.
+    await expect(prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context }, {
+        storage: owner.deploymentAction!,
+        readEnvironment: async () => { throw new Error('Unexpected existing environment read'); },
+        readCurrentPullRequest: async () => null,
+    })).rejects.toMatchObject({ code: 'approval_stale' });
+
+    await expect(prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context }, {
+        storage: owner.deploymentAction!,
+        readEnvironment: async () => { throw new Error('Unexpected existing environment read'); },
+        readCurrentPullRequest: async () => ({ ...openCurrent, headSha: 'e'.repeat(40) }),
+    })).rejects.toMatchObject({ code: 'approval_stale' });
+
+    // Admitted execution re-checks PR currentness before Create/Deploy.
+    let currentPr: typeof openCurrent | null = openCurrent;
+    const invoked: unknown[] = [];
+    const prepared = await prepareForkPreviewCreateForHost({ prepared: root, content: parsedContent, context }, {
+        storage: owner.deploymentAction!,
+        readEnvironment: async () => { throw new Error('Unexpected existing environment read'); },
+        create: async () => ({ ok: true, result: { ok: true, environmentId: 'fork-child', revision: 1, runtimeTargetLinkId: 'runtime-1' } }),
+        readCurrentPullRequest: async () => currentPr,
+    });
+    const child = { action: 'deployments.deploy' as const, role: 'preview.deploy', input: normalizeStrictJsonValue({
+        serverId: root.serverId, environmentId: 'fork-child', targetLinkId: 'runtime-1',
+        requestKey: `${root.requestKey}-deploy`, sha: 'a'.repeat(40),
+    }) };
+    const port = createHostReviewedChildPortV1({ actionId: 'deployments.environments.create',
+        input: root, context, plan: { children: prepared.children }, policies: [{
+            action: 'deployments.deploy', role: 'preview.deploy',
+            admit: async () => true,
+        }], reviewAdmitted: true,
+        execute: async (input, _ctx, actionId) => {
+            invoked.push({ action: actionId, input });
+            return { ok: true as const, result: { ok: true, environmentId: 'fork-child', revision: 2, deploymentId: 'dep-1', deploymentRevision: 1, state: 'succeeded' } };
+        } });
+    const admittedContext: ActionExecutorContext = { ...context, hostReviewedChild: port };
+
+    const okResult = await prepared.executeAdmittedAction!({ context: admittedContext, input: prepared.input ?? root });
+    expect(okResult).toMatchObject({ ok: true });
+    expect(invoked).toEqual([{
+        action: 'deployments.deploy',
+        input: child.input,
+    }]);
+
+    // If PR moves to a new SHA or closes after approval, admitted execution refuses before any Create/Deploy effect.
+    invoked.length = 0;
+    currentPr = { ...openCurrent, headSha: 'f'.repeat(40) };
+    await expect(prepared.executeAdmittedAction!({ context: admittedContext, input: prepared.input ?? root }))
+        .rejects.toMatchObject({ code: 'approval_stale' });
+    expect(invoked).toEqual([]);
+
+    currentPr = null;
+    await expect(prepared.executeAdmittedAction!({ context: admittedContext, input: prepared.input ?? root }))
+        .rejects.toMatchObject({ code: 'approval_stale' });
+    expect(invoked).toEqual([]);
+    expect(mutations).toEqual([]);
+    expect(native).not.toHaveBeenCalled();
+});

@@ -284,7 +284,64 @@ describe('saved deployment preview Workflow composition', () => {
         const deploy = result.definition.blocks[0];
         if (deploy?.kind !== 'action') throw new Error('Expected the ordinary Deploy Action');
         expect(deploy.actionId).toBe('deployments.deploy');
-        expect(await bindings(deploy.input)).toMatchObject({ environmentId: 'existing-child', targetLinkId: 'existing-runtime', sha: event.headSha });
+        expect(await bindings(deploy.input)).toMatchObject({ environmentId: 'existing-child', targetLinkId: 'existing-runtime', sha: event.headSha, whenBusy: 'supersede' });
+    });
+
+    it('resolves exact current PR head with whenBusy: supersede and skips when already serving that current head', async () => {
+        const current = fixture(neon);
+        current.detail.content.previewTemplate!.data = [];
+        const latestSha = 'c'.repeat(40);
+        const child = createDeploymentEnvironmentHeaderV1({ id: 'existing-child', runtimeTargetLinkId: 'existing-runtime', purpose: 'preview',
+            previewTemplateEnvironmentId: current.detail.environment.id, previewRepositoryId: 'repository-1',
+            previewPullRequestId: event.id, previewTargetLinkId: current.detail.content.previewTemplate!.runtimeTargetLinkId });
+        const updated = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
+            readCurrentPullRequest: async () => ({ ...event, action: 'synchronize', headSha: latestSha }),
+            readServingHead: async () => event.headSha,
+            readExistingPreview: async () => ({ environment: child }) });
+        expect(updated.kind).toBe('available');
+        if (updated.kind !== 'available') throw new Error(updated.reason);
+        const deploy = updated.definition.blocks[0];
+        if (deploy?.kind !== 'action') throw new Error('Expected preview-deploy Action');
+        expect(await bindings(deploy.input)).toMatchObject({
+            environmentId: 'existing-child', targetLinkId: 'existing-runtime', sha: latestSha, whenBusy: 'supersede',
+        });
+        const alreadyServing = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
+            readCurrentPullRequest: async () => ({ ...event, action: 'synchronize', headSha: latestSha }),
+            readServingHead: async () => latestSha,
+            readExistingPreview: async () => { throw new Error('Already serving current head must skip before reading existing child'); } });
+        expect(alreadyServing).toEqual({ kind: 'skipped', reason: 'already_deployed' });
+    });
+
+    it.each(['opened', 'reopened', 'synchronize'] as const)('skips %s when the exact PR reader reports the PR is no longer open', async action => {
+        const current = fixture(neon);
+        current.input.readTargetLink = async () => { throw new Error('Closed PR must not read template data'); };
+        const result = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action },
+            readCurrentPullRequest: async () => null,
+            readExistingPreview: async () => { throw new Error('Closed PR must not read existing child'); } });
+        expect(result).toEqual({ kind: 'skipped', reason: 'pull_request_closed' });
+    });
+
+    it('skips a stale closed delivery when the exact PR reader reports the PR was reopened', async () => {
+        const current = fixture(neon);
+        const result = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'closed' },
+            readCurrentPullRequest: async () => ({ ...event, action: 'reopened' }),
+            readCloseDefinition: async () => { throw new Error('Reopened PR must not compose close teardown'); } });
+        expect(result).toEqual({ kind: 'skipped', reason: 'pull_request_reopened' });
+        expect(current.reads()).toBe(0);
+    });
+
+    it('pins an opted-in fork Create approval root to the exact current PR head', async () => {
+        const current = fixture(neon);
+        current.detail.content.previewTemplate!.forkPreviews = 'approveEachCommit';
+        const latestSha = 'd'.repeat(40);
+        const fork = { ...event, headRepository: { ...repository, repository: 'contributor/widgets' } };
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, event: fork,
+            readCurrentPullRequest: async () => ({ ...fork, action: 'synchronize', headSha: latestSha }) });
+        expect(workflow.kind).toBe('available');
+        if (workflow.kind !== 'available') throw new Error(workflow.reason);
+        const root = workflow.definition.blocks[0];
+        if (root?.kind !== 'action') throw new Error('Expected fork Create approval root');
+        expect(await bindings(root.input)).toMatchObject({ preview: { headSha: latestSha } });
     });
 
     it('skips a synchronize delivery for the head its preview is already serving', async () => {
