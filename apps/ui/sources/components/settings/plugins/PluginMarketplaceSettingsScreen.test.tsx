@@ -22,8 +22,10 @@ import {
     installMachineAdministrationTargetSelectionBoundary,
 } from '@/dev/testkit/mocks/machineAdministrationTargetSelection';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
+import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
@@ -34,10 +36,10 @@ import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers
 function inAppPanes(element: React.ReactElement): React.ReactElement {
     // The native navigation SDK is a presentation boundary. Its context must be present for the
     // real optional-focus owner to read useIsFocused instead of its outside-a-screen default.
-    const navigation = {
+    const navigation = createNavigationPropMock({
         isFocused: () => screenFocusState.value,
         setOptions: (options: Readonly<Record<string, unknown>>) => navigationSetOptionsSpy(options),
-    } as unknown as NonNullable<React.ContextType<typeof NavigationContext>>;
+    });
     return React.createElement(NavigationContext.Provider, { value: navigation },
         React.createElement(AppPaneProvider, null, element));
 }
@@ -744,7 +746,8 @@ vi.mock('@/hooks/server/useMachineCapabilitiesCache', () => ({
     prefetchMachineCapabilities: (...args: unknown[]) => prefetchMachineCapabilitiesMock(...args),
 }));
 
-vi.mock('@/sync/store/hooks', async () => {
+vi.mock('@/sync/store/hooks', async (importOriginal) => {
+    const { useMachineField, useRetainArtifactBodies } = await importOriginal<typeof import('@/sync/store/hooks')>();
     const { createStorageModuleStub, createUseLocalSettingMock, createUseLocalSettingMutableMock } = await import('@/dev/testkit/mocks/storage');
     const useLocalSetting = createUseLocalSettingMock({ values: {
         pluginsCollectionViewV1: { installed: 'list', discover: 'list' },
@@ -755,12 +758,14 @@ vi.mock('@/sync/store/hooks', async () => {
     ...createStorageModuleStub({ useLocalSetting, useLocalSettingMutable: createUseLocalSettingMutableMock(useLocalSetting) }),
     useEndpointStatus: () => endpointConnectivityState.status,
     useMachineCliDetectionTarget: (...args: unknown[]) => useMachineCliDetectionTargetMock(...args),
+    useMachineField,
     useMachineRecordValues: () => machineAdministrationFixture.activeMachines,
     useMachineRecordListsByServerId: () => machineAdministrationFixture.machineListByServerId,
     useMachineListStatusByServerId: () => machineAdministrationFixture.machineListStatusByServerId,
     useIsDataReady: () => true,
     useActiveServerAccountScope: () => activeAccountScopeState.current,
     useActiveServerAccountScopeLifetime: () => activeAccountScopeState.current ? activeAccountLifetime : null,
+    useRetainArtifactBodies,
     useProfile: () => ({ id: 'prof_1', firstName: '', connectedServices: [] }),
     useSetting: () => machineAdministrationFixture.selections,
     // The administration-target owner persists a sole-candidate initialization
@@ -795,6 +800,7 @@ vi.mock('@/sync/ops/machineContributionRegistryProjection', async () => {
     // that same owner here, so a test can never assert against a projection
     // shape the daemon boundary could not have produced.
     const { PluginProjectionV2Schema} = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { getMachineContributionRegistryProjectionAuthorityRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
     const normalizeDescribeResult = (result: unknown): unknown => {
         if (
             result === null
@@ -820,6 +826,7 @@ vi.mock('@/sync/ops/machineContributionRegistryProjection', async () => {
         };
     };
     return ({
+    getMachineContributionRegistryProjectionAuthorityRevision,
     getMachineContributionRegistryProjectionRevision: () => 0,
     subscribeMachineContributionRegistryProjectionInvalidation: () => () => {},
     machineContributionRegistryProjectionDescribe: async (...args: unknown[]) =>
@@ -1620,7 +1627,7 @@ describe('PluginSettingsHomeScreen', () => {
 
         await act(async () => {
             findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress();
-            await flushAsync();
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalled());
         });
 
         expect(invokeWithAlertsMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -1640,7 +1647,8 @@ describe('PluginSettingsHomeScreen', () => {
             pathname: '/new',
             params: { draftId: expect.any(String) },
         });
-        expect(readNewSessionDraftFromRepository({ scope: accountScope, draftId: route.params.draftId })).toMatchObject({
+        const draftScope = { ...accountScope, serverId: resolveServerProfileScopeIdForIdentifier(accountScope.serverId) };
+        expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId: route.params.draftId })).toMatchObject({
             input: '/plugins/current-development-plugin\n\nsettingsPlugins.developmentEditWithAgentPrompt(pluginId=development-plugin)',
             selectedMachineId: 'machine-1',
             targetServerId: 'server-a',
@@ -1693,14 +1701,15 @@ describe('PluginSettingsHomeScreen', () => {
 
         await act(async () => {
             findDevelopmentPluginAction(screen, 'development-plugin', 'editWithAgent')?.onPress();
-            await flushAsync();
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalled());
         });
 
         const route = routerPushSpy.mock.calls.at(-1)?.[0] as Readonly<{
             pathname: string;
             params: Readonly<{ draftId: string }>;
         }>;
-        expect(readNewSessionDraftFromRepository({ scope: accountScope, draftId: route.params.draftId })).toMatchObject({
+        const draftScope = { ...accountScope, serverId: resolveServerProfileScopeIdForIdentifier(accountScope.serverId) };
+        expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId: route.params.draftId })).toMatchObject({
             input: '/plugins/current-plugin.ts\n\nsettingsPlugins.developmentEditWithAgentPrompt(pluginId=development-plugin)',
             selectedMachineId: 'machine-1',
             targetServerId: 'server-a',
@@ -1784,7 +1793,10 @@ describe('PluginSettingsHomeScreen', () => {
         });
         const agentForm = modalShowMock.mock.calls.at(-1)?.[0]?.props?.form as import('@/components/plugins/actions/actionInputForm').ActionInputForm;
         agentForm.replaceInput({ targetDir: '/workspace/plugins/agent-plugin', displayName: 'Agent Plugin', pluginId: 'acme.agent-plugin', ui: 'reactNative' });
-        await act(async () => { await agentForm.submit(); await flushAsync(); });
+        await act(async () => {
+            await agentForm.submit();
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalled());
+        });
 
         expect(lifecycleHomes.requestsFor('/v1/actions/plugins.scaffold')).toEqual([
             expect.objectContaining({ input: expect.objectContaining({
@@ -1803,7 +1815,8 @@ describe('PluginSettingsHomeScreen', () => {
             params: Readonly<{ draftId: string }>;
         }>;
         expect(route.pathname).toBe('/new');
-        expect(readNewSessionDraftFromRepository({ scope: accountScope, draftId: route.params.draftId })).toMatchObject({
+        const draftScope = { ...accountScope, serverId: resolveServerProfileScopeIdForIdentifier(accountScope.serverId) };
+        expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId: route.params.draftId })).toMatchObject({
             input: 'settingsPlugins.developmentCreateWithAgentPrompt(pluginId=acme.agent-plugin)',
             selectedMachineId: 'machine-1',
             targetServerId: 'server-a',
