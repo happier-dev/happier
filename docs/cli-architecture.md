@@ -354,9 +354,9 @@ updated CLI daemon and uses the existing spawn RPC and session metadata format.
 Action machine discovery and `happier machine list` share the authenticated
 account inventory on the selected relay. Revoked and replaced rows are excluded.
 Offline machines remain visible with `daemonRunning: false` in action results and
-`active: false` in CLI JSON. Both report an unreadable inventory as
-`machine_inventory_unavailable`. The action limits its options while the CLI
-lists the full inventory.
+`active: false` in CLI JSON. When the inventory cannot be read, the action reports
+`action_failed` and the CLI reports `machine_inventory_unavailable`. The action
+limits its options while the CLI lists the full inventory.
 
 An explicit `machineId` in session creation dispatches and resolves its launch nonce
 through exact-machine RPC. An unavailable target fails without local execution or
