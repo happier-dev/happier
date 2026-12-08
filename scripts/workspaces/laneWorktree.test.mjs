@@ -51,7 +51,7 @@ test('lane creator records its detached worktree and reports pressure before sta
   await assert.rejects(run('create', 'lane-one'), /already exists/u);
   await run('create', 'LANE-TWO');
   assert.ok(log.some(message => /1 registered lane worktree.*4096 bytes/u.test(message)), log.join('\n'));
-  assert.ok(log.some(message => /64424509440 bytes/u.test(message)), log.join('\n'));
+  assert.ok(log.some(message => message.includes(`${2 * CONTROLLER_DISK_FLOOR_BYTES} bytes`)), log.join('\n'));
   assert.equal(repo.git('rev-parse', 'HEAD'), before);
 });
 
@@ -148,6 +148,19 @@ test('sweep reports old idle unregistered worktrees without closing them', async
   }
 });
 
+test('release closes an idle registered worktree immediately and preserves unregistered trees', async t => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-RELEASE-NOW');
+  const arbitrary = join(dirname(repo.repo), 'unregistered');
+  repo.git('worktree', 'add', '--detach', '--', arbitrary);
+  const released = await run('release', item.path);
+  await assert.rejects(readFile(join(item.path, 'source.txt')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(released.archive, 'HEAD'), 'utf8'), `${item.base}\n`);
+  assert.deepEqual(await run('list'), []);
+  assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
+});
+
 test('a pressure sweep only archives and removes a tree released by its lane', async (t) => {
   const repo = await fixture(t);
   let blockedPath;
@@ -166,8 +179,8 @@ test('a pressure sweep only archives and removes a tree released by its lane', a
 
   assert.deepEqual((await run('sweep')).removed, []);
   await assert.rejects(run('release', arbitrary), /not a registered lane worktree/u);
-  await run('release', released.path);
   blockedPath = released.path;
+  await run('release', released.path);
   assert.deepEqual((await run('sweep')).removed, []);
   blockedPath = undefined;
   const { removed: [result] } = await run('sweep');
@@ -250,7 +263,6 @@ test('list and sweep reconcile lanes already closed outside the registry', async
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
   const removed = await run('create', 'LANE-CLOSED');
   const live = await run('create', 'LANE-LIVE');
-  await run('release', removed.path);
   repo.git('worktree', 'remove', '--', removed.path);
 
   assert.deepEqual(await run('list'), [live]);
@@ -297,9 +309,9 @@ test('a real descriptor keeps a released worktree until its holder closes it', {
   const repo = await fixture(t);
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
   const item = await run('create', 'LANE-HELD');
-  await run('release', item.path);
   const descriptor = await open(join(item.path, 'source.txt'));
   try {
+    await run('release', item.path);
     await assert.rejects(run('remove', item.path), /registered lane worktree is in use/u);
   } finally {
     await descriptor.close();
@@ -323,9 +335,11 @@ test('a hard-linked dependency used outside a released worktree does not hold it
     await link(dependency, linked);
     const descriptor = await open(dependency);
     try {
-      await run('release', item.path);
       const laneDescriptor = await open(linked);
-      try { await assert.rejects(run('remove', item.path), /registered lane worktree is in use/u); }
+      try {
+        await run('release', item.path);
+        await assert.rejects(run('remove', item.path), /registered lane worktree is in use/u);
+      }
       finally { await laneDescriptor.close(); }
       assert.equal((await run('remove', item.path)).lane, item.lane);
       assert.equal(await descriptor.readFile('utf8'), 'module.exports = true;\n');

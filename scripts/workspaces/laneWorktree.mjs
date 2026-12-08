@@ -484,7 +484,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
       await publishRegistry(registry, current);
     }
     if (operation !== 'create') {
-      const selected = operation === 'sweep' ? current.filter(record => record.releasedAt)
+      let selected = operation === 'sweep' ? current.filter(record => record.releasedAt)
         : current.filter(record => record.path === normalize(lane) || record.lane === lane);
       if (operation !== 'sweep' && selected.length !== 1) throw new Error('not a registered lane worktree');
       if (operation === 'release') {
@@ -492,7 +492,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
         const released = { ...record, releasedAt: record.releasedAt ?? now().toISOString() };
         assertOwned();
         await publishRegistry(registry, current.map(item => item === record ? released : item));
-        return released;
+        selected = [released];
       }
       const removed = [];
       const held = [];
@@ -508,9 +508,13 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
           continue;
         }
         assertOwned();
-        remaining = remaining.filter(item => item !== record);
+        remaining = remaining.filter(item => item.path !== record.path);
         await publishRegistry(registry, remaining);
         removed.push(result);
+      }
+      if (operation === 'release') {
+        if (held.length) write(`Released lane ${lane} retained (${held[0].reason}); sweep will retry`);
+        return removed[0] ?? selected[0];
       }
       return operation === 'remove' ? removed[0] : { inventory, removed, held };
     }

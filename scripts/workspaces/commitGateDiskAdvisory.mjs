@@ -58,22 +58,20 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), env =
   if (process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION === '1') return;
   const scratch = commitGateScratchRoot(env);
   const first = observe(scratch);
-  if (first.availableBytes >= advisoryBytes) return;
   const board = join(repo, BOARD_PATH);
   const content = await readFile(board, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return null;
   });
-  if (content === null) return;
   const day = now.toISOString().slice(0, 10);
-  const warningPublished = readBoardHeadings(content).some(entry => entry.sender === sender && entry.kind === 'URGENT'
+  const warningPublished = readBoardHeadings(content ?? '').some(entry => entry.sender === sender && entry.kind === 'URGENT'
     && entry.subject === subject && entry.heading.startsWith(`### ${day} `));
 
   const laneLines = [];
   let removed = 0;
   try {
     const laneWorktrees = await runLaneWorktreeCommand({
-      args: ['sweep'], repo, env, now: () => now, write() {}, includeInventory: !warningPublished,
+      args: ['sweep'], repo, env, now: () => now, write() {}, includeInventory: first.availableBytes < advisoryBytes && !warningPublished,
     });
     removed = laneWorktrees.removed.length;
     for (const { lane, path, archive, bytes } of laneWorktrees.removed) {
@@ -86,6 +84,7 @@ export async function postCommitGateDiskAdvisory({ repo, home = homedir(), env =
   } catch (error) {
     laneLines.push(`Registered P03 worktree inventory or sweep unavailable (${error.code ?? error.name}).`);
   }
+  if (content === null || first.availableBytes >= advisoryBytes) return;
   if (warningPublished && !removed) return;
 
   const cache = join(home, '.happier-stack', 'cache');
