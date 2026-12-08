@@ -1,7 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from "@/modules/serverKeyring";
 
 const TOKEN_PREFIX = "psm1";
 const TOKEN_MAX_LENGTH = 4096;
+const readPurposeKeys = createServerAuthPurposeKeyReader("public-share-messages-access");
 
 export const PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER = "x-public-share-messages-access-token";
 export const PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_TTL_MS = 10 * 60 * 1000;
@@ -26,15 +28,7 @@ export function resolvePublicShareUseLimit(maxUses: number | null | undefined): 
     return { type: "capped", maxUses };
 }
 
-export function requirePublicShareAccessGrantSecret(env: NodeJS.ProcessEnv = process.env): string {
-    const secret = (env.HANDY_MASTER_SECRET ?? "").toString().trim();
-    if (!secret) {
-        throw new Error("HANDY_MASTER_SECRET is required for public share message access grants");
-    }
-    return secret;
-}
-
-function signGrantPayload(secret: string, payloadHex: string): string {
+function signGrantPayload(secret: string | Buffer, payloadHex: string): string {
     return createHmac("sha256", secret).update(payloadHex, "utf8").digest("hex");
 }
 
@@ -79,13 +73,14 @@ function parsePayload(payloadHex: string): GrantPayload | null {
 }
 
 export function createPublicShareMessagesAccessToken(input: Readonly<{
-    secret: string;
     publicShareId: string;
     sessionId: string;
     tokenHashHex: string;
     nowMs?: number;
     ttlMs?: number;
-}>): string {
+}>, env: NodeJS.ProcessEnv = process.env): string {
+    const secret = readPurposeKeys(env)?.active ?? readLegacyServerMasterSecret(env);
+    if (!secret) throw new Error("A server signing key is required for public share message access grants");
     const nowMs = Number.isFinite(input.nowMs) ? Math.trunc(input.nowMs as number) : Date.now();
     const ttlMs = Number.isFinite(input.ttlMs) ? Math.trunc(input.ttlMs as number) : PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_TTL_MS;
     const payload: GrantPayload = {
@@ -97,23 +92,25 @@ export function createPublicShareMessagesAccessToken(input: Readonly<{
         exp: nowMs + Math.max(1, ttlMs),
     };
     const payloadHex = Buffer.from(JSON.stringify(payload), "utf8").toString("hex");
-    return `${TOKEN_PREFIX}.${payloadHex}.${signGrantPayload(input.secret, payloadHex)}`;
+    return `${TOKEN_PREFIX}.${payloadHex}.${signGrantPayload(secret, payloadHex)}`;
 }
 
 export function validatePublicShareMessagesAccessToken(input: Readonly<{
-    secret: string;
     token: string | null | undefined;
     publicShareId: string;
     sessionId: string;
     tokenHashHex: string;
     nowMs?: number;
-}>): boolean {
+}>, env: NodeJS.ProcessEnv = process.env): boolean {
     const token = typeof input.token === "string" ? input.token.trim() : "";
     if (!token || token.length > TOKEN_MAX_LENGTH) return false;
     const parts = token.split(".");
     if (parts.length !== 3 || parts[0] !== TOKEN_PREFIX) return false;
     const [, payloadHex, signature] = parts;
-    if (!signaturesMatch(signature, signGrantPayload(input.secret, payloadHex))) return false;
+    const keys = readPurposeKeys(env);
+    const legacy = readLegacyServerMasterSecret(env);
+    const candidates = [...(keys ? [keys.active, ...keys.previous] : []), ...(legacy ? [legacy] : [])];
+    if (!candidates.some(key => signaturesMatch(signature, signGrantPayload(key, payloadHex)))) return false;
 
     const payload = parsePayload(payloadHex);
     if (!payload) return false;

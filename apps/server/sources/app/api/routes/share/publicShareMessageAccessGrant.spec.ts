@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
     createPublicShareMessagesAccessToken,
-    requirePublicShareAccessGrantSecret,
     resolvePublicShareUseLimit,
     validatePublicShareMessagesAccessToken,
 } from "./publicShareMessageAccessGrant";
@@ -11,17 +10,16 @@ const SECRET = "public-share-message-grant-test-secret";
 const PUBLIC_SHARE_ID = "ps_1";
 const SESSION_ID = "session_1";
 const TOKEN_HASH_HEX = "0".repeat(64);
+const LEGACY_ENV = { HANDY_MASTER_SECRET: SECRET };
 
-function createToken(overrides: Partial<Parameters<typeof createPublicShareMessagesAccessToken>[0]> = {}): string {
+function createToken(env: NodeJS.ProcessEnv = LEGACY_ENV): string {
     return createPublicShareMessagesAccessToken({
-        secret: SECRET,
         publicShareId: PUBLIC_SHARE_ID,
         sessionId: SESSION_ID,
         tokenHashHex: TOKEN_HASH_HEX,
         nowMs: 1_000,
         ttlMs: 500,
-        ...overrides,
-    });
+    }, env);
 }
 
 describe("public share message access grants", () => {
@@ -29,37 +27,33 @@ describe("public share message access grants", () => {
         const token = createToken();
 
         expect(validatePublicShareMessagesAccessToken({
-            secret: SECRET,
             token,
             publicShareId: PUBLIC_SHARE_ID,
             sessionId: SESSION_ID,
             tokenHashHex: TOKEN_HASH_HEX,
             nowMs: 1_499,
-        })).toBe(true);
+        }, LEGACY_ENV)).toBe(true);
         expect(validatePublicShareMessagesAccessToken({
-            secret: SECRET,
             token,
             publicShareId: "ps_other",
             sessionId: SESSION_ID,
             tokenHashHex: TOKEN_HASH_HEX,
             nowMs: 1_499,
-        })).toBe(false);
+        }, LEGACY_ENV)).toBe(false);
         expect(validatePublicShareMessagesAccessToken({
-            secret: SECRET,
             token,
             publicShareId: PUBLIC_SHARE_ID,
             sessionId: "session_other",
             tokenHashHex: TOKEN_HASH_HEX,
             nowMs: 1_499,
-        })).toBe(false);
+        }, LEGACY_ENV)).toBe(false);
         expect(validatePublicShareMessagesAccessToken({
-            secret: SECRET,
             token,
             publicShareId: PUBLIC_SHARE_ID,
             sessionId: SESSION_ID,
             tokenHashHex: "1".repeat(64),
             nowMs: 1_499,
-        })).toBe(false);
+        }, LEGACY_ENV)).toBe(false);
     });
 
     it("rejects expired or tampered grants", () => {
@@ -67,28 +61,41 @@ describe("public share message access grants", () => {
         const tamperedToken = token.replace(/.$/, token.endsWith("0") ? "1" : "0");
 
         expect(validatePublicShareMessagesAccessToken({
-            secret: SECRET,
             token,
             publicShareId: PUBLIC_SHARE_ID,
             sessionId: SESSION_ID,
             tokenHashHex: TOKEN_HASH_HEX,
             nowMs: 1_500,
-        })).toBe(false);
+        }, LEGACY_ENV)).toBe(false);
         expect(validatePublicShareMessagesAccessToken({
-            secret: SECRET,
             token: tamperedToken,
             publicShareId: PUBLIC_SHARE_ID,
             sessionId: SESSION_ID,
             tokenHashHex: TOKEN_HASH_HEX,
             nowMs: 1_499,
-        })).toBe(false);
+        }, LEGACY_ENV)).toBe(false);
     });
 
-    it("requires a configured master secret", () => {
-        expect(requirePublicShareAccessGrantSecret({ HANDY_MASTER_SECRET: "  configured-secret  " })).toBe("configured-secret");
-        expect(() => requirePublicShareAccessGrantSecret({ HANDY_MASTER_SECRET: "   " })).toThrow(
-            "HANDY_MASTER_SECRET is required for public share message access grants",
-        );
+    it("requires a configured signing key to issue a grant", () => {
+        expect(() => createToken({ HANDY_MASTER_SECRET: "   " })).toThrow();
+    });
+
+    it("issues with the active key and accepts grants from retained and pre-keyring keys", () => {
+        const claims = { publicShareId: PUBLIC_SHARE_ID, sessionId: SESSION_ID, tokenHashHex: TOKEN_HASH_HEX, nowMs: 1_100 };
+        const legacy = createToken();
+        const first = { id: "first", secret: "first-signing-key" };
+        const second = { id: "second", secret: "second-signing-key" };
+        const configure = (active: typeof first, previous: typeof first[] = []) => ({
+            ...LEGACY_ENV, HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active, previous }),
+        });
+        const firstToken = createToken(configure(first));
+        const rotated = configure(second, [first]);
+        expect(firstToken).not.toEqual(legacy);
+        expect(createToken(rotated)).not.toEqual(firstToken);
+        for (const token of [legacy, firstToken]) {
+            expect(validatePublicShareMessagesAccessToken({ ...claims, token }, rotated)).toBe(true);
+        }
+        expect(validatePublicShareMessagesAccessToken({ ...claims, token: firstToken }, configure(second))).toBe(false);
     });
 
     it("distinguishes unlimited, capped, and malformed persisted use limits", () => {

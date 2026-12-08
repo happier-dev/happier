@@ -38,7 +38,7 @@ import { registerSessionFollowSourceRoutes } from './registerSessionFollowSource
 import { registerSessionFollowRoutes } from './registerSessionFollowRoutes';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { registerPublicShareReadRoutes } from '../share/registerPublicShareReadRoutes';
-import { createPublicShareMessagesAccessToken, PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER, requirePublicShareAccessGrantSecret } from '../share/publicShareMessageAccessGrant';
+import { createPublicShareMessagesAccessToken, PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } from '../share/publicShareMessageAccessGrant';
 
 async function createAccount() {
     return await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
@@ -1473,7 +1473,6 @@ describe('Session Follow source routes', () => {
             expiresAt: new Date(Date.now() + 60_000),
         } });
         const messagesAccessToken = createPublicShareMessagesAccessToken({
-            secret: requirePublicShareAccessGrantSecret(),
             publicShareId: publication.id,
             sessionId: destination.id,
             tokenHashHex: tokenHash.toString('hex'),

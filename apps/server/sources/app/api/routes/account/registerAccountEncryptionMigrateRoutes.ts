@@ -90,8 +90,8 @@ import {
     projectSessionMetadataForRecipient,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import {
-    accountEncryptionMigrationReplayBindingsEqualV1,
     createAccountEncryptionMigrationReplayBindingV1,
+    matchesAccountEncryptionMigrationReplayBindingV1,
 } from "@/app/encryption/accountEncryptionMigrationReplayBindingV1";
 import { consumePasswordMutationKeyChallengeInTx, readAccountContinuationProof } from "@/app/auth/keyChallengeV2";
 import {
@@ -1141,11 +1141,6 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             accountId: userId,
                             sourceMode,
                         });
-                    const expectedReplayBinding =
-                        createAccountEncryptionMigrationReplayBindingV1({
-                            accountId: userId,
-                            protocolRequestDigest,
-                        });
                     const finalAccountChange =
                         await tx.accountChange.findUnique({
                             where: {
@@ -1172,8 +1167,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             !== replayRequest.expectedAccountVersion
                         || replayHint.data.settingsVersion
                             !== account.settingsVersion
-                        || !accountEncryptionMigrationReplayBindingsEqualV1(
-                            expectedReplayBinding,
+                        || !matchesAccountEncryptionMigrationReplayBindingV1(
+                            { accountId: userId, protocolRequestDigest },
                             replayHint.data
                                 .accountEncryptionMigrationReplayBinding,
                         )

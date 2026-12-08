@@ -23,7 +23,6 @@ import { tryParseEncryptedDataKeyV0Bytes } from "./encryptedDataKeyValidation";
 import {
     createPublicShareMessagesAccessToken,
     PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER,
-    requirePublicShareAccessGrantSecret,
     resolvePublicShareUseLimit,
     validatePublicShareMessagesAccessToken,
 } from "./publicShareMessageAccessGrant";
@@ -281,7 +280,6 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
             );
             const messagesAccessToken = useLimit.type === "capped"
                 ? createPublicShareMessagesAccessToken({
-                    secret: requirePublicShareAccessGrantSecret(),
                     publicShareId: publicShare.id,
                     sessionId: publicShare.sessionId,
                     tokenHashHex,
@@ -456,7 +454,6 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
             }
             if (useLimit.type === "capped") {
                 const hasMessageAccess = validatePublicShareMessagesAccessToken({
-                    secret: requirePublicShareAccessGrantSecret(),
                     token: messagesAccessToken,
                     publicShareId: publicShare.id,
                     sessionId: publicShare.sessionId,

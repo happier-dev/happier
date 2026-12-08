@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 export type ServerKey = Readonly<{ id: string; secret: string }>;
 export type ServerKeyring = Readonly<{ active: ServerKey; previous: readonly ServerKey[] }>;
 
@@ -19,4 +21,24 @@ export function parseServerKeyring(value: unknown): ServerKeyring {
         throw new Error('Duplicate server key ID');
     }
     return { active, previous };
+}
+
+export function readLegacyServerMasterSecret(env: NodeJS.ProcessEnv): string | undefined {
+    return env.HANDY_MASTER_SECRET?.trim() || undefined;
+}
+
+/** Reuse the derived keys while a process's configured signing keyring is unchanged. */
+export function createServerAuthPurposeKeyReader(purpose: string) {
+    let cached: Readonly<{ raw: string; keys: { active: Buffer; previous: readonly Buffer[] } }> | undefined;
+    return (env: NodeJS.ProcessEnv = process.env) => {
+        const raw = env.HAPPIER_SERVER_AUTH_KEYRING;
+        if (!raw) return undefined;
+        if (cached?.raw === raw) return cached.keys;
+        const ring = parseServerKeyring(JSON.parse(raw) as unknown);
+        const derive = (key: ServerKey) => createHmac('sha256', key.secret)
+            .update('happier.server-auth.purpose.v1\0').update(purpose).digest();
+        const keys = { active: derive(ring.active), previous: ring.previous.map(derive) };
+        cached = { raw, keys };
+        return keys;
+    };
 }

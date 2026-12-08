@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { AccountEncryptionMigrateRequestBindingDigestV1Schema, type AccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from "@/modules/serverKeyring";
 
 const SERVER_REPLAY_BINDING_PATTERN =
     /^aemrsb1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
@@ -7,15 +8,11 @@ const SERVER_REPLAY_BINDING_PREFIX = "aemrsb1_";
 const HMAC_DOMAIN =
     "happier.account-encryption-migration.replay-binding.v1";
 
-function requireMasterSecret(env: NodeJS.ProcessEnv): string {
-    const secret = (env.HANDY_MASTER_SECRET ?? "").toString().trim();
-    if (!secret) {
-        throw new Error(
-            "HANDY_MASTER_SECRET is required for Account encryption migration replay binding",
-        );
-    }
-    return secret;
-}
+const readPurposeKeys = createServerAuthPurposeKeyReader(HMAC_DOMAIN);
+type ReplayBindingInput = Readonly<{
+    accountId: string;
+    protocolRequestDigest: AccountEncryptionMigrateRequestBindingDigestV1;
+}>;
 
 function requireCanonicalAccountId(accountId: string): string {
     if (
@@ -46,15 +43,7 @@ function requireProtocolRequestDigest(
     return parsed.data;
 }
 
-export function createAccountEncryptionMigrationReplayBindingV1(
-    input: Readonly<{
-        accountId: string;
-        protocolRequestDigest:
-            AccountEncryptionMigrateRequestBindingDigestV1;
-    }>,
-    env: NodeJS.ProcessEnv = process.env,
-): string {
-    const secret = requireMasterSecret(env);
+function signReplayBinding(input: ReplayBindingInput, secret: Buffer | string): string {
     const accountId = requireCanonicalAccountId(input.accountId);
     const protocolRequestDigest = requireProtocolRequestDigest(
         input.protocolRequestDigest,
@@ -69,21 +58,24 @@ export function createAccountEncryptionMigrationReplayBindingV1(
     return `${SERVER_REPLAY_BINDING_PREFIX}${digest}`;
 }
 
-export function accountEncryptionMigrationReplayBindingsEqualV1(
-    left: string,
-    right: string,
-): boolean {
-    if (
-        typeof left !== "string"
-        || typeof right !== "string"
-        || !SERVER_REPLAY_BINDING_PATTERN.test(left)
-        || !SERVER_REPLAY_BINDING_PATTERN.test(right)
-    ) {
-        return false;
-    }
+export function createAccountEncryptionMigrationReplayBindingV1(
+    input: ReplayBindingInput,
+    env: NodeJS.ProcessEnv = process.env,
+): string {
+    const secret = readPurposeKeys(env)?.active ?? readLegacyServerMasterSecret(env);
+    if (!secret) throw new Error("HAPPIER_SERVER_AUTH_KEYRING or HANDY_MASTER_SECRET is required for migration replay binding");
+    return signReplayBinding(input, secret);
+}
 
-    return timingSafeEqual(
-        Buffer.from(left, "utf8"),
-        Buffer.from(right, "utf8"),
-    );
+export function matchesAccountEncryptionMigrationReplayBindingV1(
+    input: ReplayBindingInput,
+    stored: string,
+    env: NodeJS.ProcessEnv = process.env,
+): boolean {
+    if (!SERVER_REPLAY_BINDING_PATTERN.test(stored)) return false;
+    const keys = readPurposeKeys(env);
+    const legacy = readLegacyServerMasterSecret(env);
+    const candidates = [...(keys ? [keys.active, ...keys.previous] : []), ...(legacy ? [legacy] : [])];
+    const storedBytes = Buffer.from(stored, "utf8");
+    return candidates.some(key => timingSafeEqual(storedBytes, Buffer.from(signReplayBinding(input, key), "utf8")));
 }

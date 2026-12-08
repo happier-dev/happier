@@ -20,7 +20,7 @@ import { consumePublicShareUse, publicShareMessagesMatchSessionMode } from "./re
 import { tryParseEncryptedDataKeyV0Bytes } from "./encryptedDataKeyValidation";
 import { buildShareableSessionMessagePublicationWhere, isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
-import { createPublicShareMessagesAccessToken, validatePublicShareMessagesAccessToken, requirePublicShareAccessGrantSecret, PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } from "./publicShareMessageAccessGrant";
+import { createPublicShareMessagesAccessToken, validatePublicShareMessagesAccessToken, PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } from "./publicShareMessageAccessGrant";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { acquireArtifactPublicationLocksInTx } from "@/app/artifacts/artifactAccessService";
 import { readArtifactBlob } from '@/app/artifacts/artifactBlobService';
@@ -59,7 +59,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             if (rate !== 'allowed') return { type: rate };
             if (share.isConsentRequired && request.query.consent !== 'true') return { type: 'consent' as const };
             const header = request.headers[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER];
-            if (!validatePublicShareMessagesAccessToken({ secret: requirePublicShareAccessGrantSecret(), token: typeof header === 'string' ? header : undefined,
+            if (!validatePublicShareMessagesAccessToken({ token: typeof header === 'string' ? header : undefined,
                 publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString('hex') })) return { type: 'missing' as const };
             const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({ encryptionMode: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }) }).then(decodeSessionStoredContent);
             if (!session || !isSessionTranscriptShareable(session) || (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee')) return { type: 'missing' as const };
@@ -178,10 +178,10 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                 catch (error) { if (isSessionMetadataPrivacyUpgradeRequiredError(error)) return { type: "privacy-error" as const }; throw error; }
                 const grantHeader = request.headers[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER];
                 if (request.query.beforeSeq !== undefined) {
-                    pageGrant = validatePublicShareMessagesAccessToken({ secret: requirePublicShareAccessGrantSecret(), token: typeof grantHeader === "string" ? grantHeader : undefined, publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
+                    pageGrant = validatePublicShareMessagesAccessToken({ token: typeof grantHeader === "string" ? grantHeader : undefined, publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
                     if (!pageGrant) return { type: "missing" as const };
                 }
-                messagesAccessToken = createPublicShareMessagesAccessToken({ secret: requirePublicShareAccessGrantSecret(), publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
+                messagesAccessToken = createPublicShareMessagesAccessToken({ publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
                 const rows = await tx.sessionMessage.findMany({ where: buildShareableSessionMessagePublicationWhere({ where: { sessionId: share.sessionId, sidechainId: null, ...(request.query.beforeSeq ? { seq: { lt: request.query.beforeSeq } } : {}) }, publication: session }), orderBy: { seq: "desc" }, take: request.query.limit + 1 }).then(row => decodeStoredSessionMessages(row));
                 const hasMore = rows.length > request.query.limit;
                 if (!publicShareMessagesMatchSessionMode(rows.slice(0, request.query.limit), encryptionMode)) return { type: "missing" as const };

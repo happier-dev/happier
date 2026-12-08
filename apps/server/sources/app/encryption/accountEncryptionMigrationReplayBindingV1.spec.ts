@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-    accountEncryptionMigrationReplayBindingsEqualV1,
     createAccountEncryptionMigrationReplayBindingV1,
+    matchesAccountEncryptionMigrationReplayBindingV1,
 } from "./accountEncryptionMigrationReplayBindingV1";
 
 const ACCOUNT_ID = "account-1";
@@ -71,6 +71,26 @@ describe("account encryption migration replay binding v1", () => {
             .not.toBe(original);
     });
 
+    it("uses the active signing key for a new migration binding", () => {
+        const claims = { accountId: ACCOUNT_ID, protocolRequestDigest: PROTOCOL_REQUEST_DIGEST };
+        const first = { id: "first", secret: "first-replay-signing-key" };
+        const second = { id: "second", secret: "second-replay-signing-key" };
+        const env = (active: typeof first, previous: typeof first[] = []) => ({
+            HANDY_MASTER_SECRET: "server-master-secret",
+            HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active, previous }),
+        });
+        const initial = createAccountEncryptionMigrationReplayBindingV1(claims, env(first));
+        expect(initial).not.toBe(createBinding());
+        const rotated = env(second, [first]);
+        const current = createAccountEncryptionMigrationReplayBindingV1(claims, rotated);
+        expect(current).not.toBe(initial);
+        for (const binding of [createBinding(), initial, current]) {
+            expect(matchesAccountEncryptionMigrationReplayBindingV1(claims, binding, rotated)).toBe(true);
+            expect(matchesAccountEncryptionMigrationReplayBindingV1({ ...claims, accountId: "other-account" }, binding, rotated)).toBe(false);
+        }
+        expect(matchesAccountEncryptionMigrationReplayBindingV1(claims, initial, env(second))).toBe(false);
+    });
+
     it.each([
         ["empty account id", ""],
         ["whitespace account id", "   "],
@@ -116,40 +136,13 @@ describe("account encryption migration replay binding v1", () => {
         ).toThrow(/HANDY_MASTER_SECRET/u);
     });
 
-    it("compares only strict canonical bindings", () => {
-        const original = createBinding();
-        const same = createBinding();
-        const different = createBinding({ accountId: "account-2" });
-
-        expect(
-            accountEncryptionMigrationReplayBindingsEqualV1(
-                original,
-                same,
-            ),
-        ).toBe(true);
-        expect(
-            accountEncryptionMigrationReplayBindingsEqualV1(
-                original,
-                different,
-            ),
-        ).toBe(false);
-        expect(
-            accountEncryptionMigrationReplayBindingsEqualV1(
-                original,
-                "malformed",
-            ),
-        ).toBe(false);
-        expect(
-            accountEncryptionMigrationReplayBindingsEqualV1(
-                `aemrsb1_${"A".repeat(42)}=`,
-                original,
-            ),
-        ).toBe(false);
-        expect(
-            accountEncryptionMigrationReplayBindingsEqualV1(
-                `aemrsb1_${"A".repeat(42)}B`,
-                original,
-            ),
-        ).toBe(false);
+    it("rejects malformed or mismatched persisted bindings", () => {
+        const claims = { accountId: ACCOUNT_ID, protocolRequestDigest: PROTOCOL_REQUEST_DIGEST };
+        const legacyEnv = { HANDY_MASTER_SECRET: "server-master-secret" };
+        expect(matchesAccountEncryptionMigrationReplayBindingV1(claims, createBinding(), legacyEnv)).toBe(true);
+        for (const binding of [createBinding({ accountId: "account-2" }), "malformed",
+            `aemrsb1_${"A".repeat(42)}=`, `aemrsb1_${"A".repeat(42)}B`]) {
+            expect(matchesAccountEncryptionMigrationReplayBindingV1(claims, binding, legacyEnv)).toBe(false);
+        }
     });
 });
