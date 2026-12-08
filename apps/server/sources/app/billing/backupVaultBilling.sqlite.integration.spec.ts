@@ -87,6 +87,12 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             const account = await db.account.create({ data: { id: '91af2c4a-0fda-4a80-b770-1d42289634c0', publicKey: `pk-${randomUUID()}` }, select: { id: true } });
             const headers = { "x-test-user-id": account.id };
             const webReturnUrl = "https://app.happier.dev/settings/plan";
+            const offers = await app.inject({ method: "GET", url: "/v1/account/plan", headers });
+            expect(offers.statusCode, offers.body).toBe(200);
+            expect(offers.json().offers.backupVault).toEqual([
+                { offerId: "backup_vault:vault_100gb", storageBytes: 100 * GB, amountMinor: 500, currency: "usd" },
+                { offerId: "backup_vault:vault_500gb", storageBytes: 500 * GB, amountMinor: 1500, currency: "usd" },
+            ]);
 
             // 1. Web-only checkout compliance (Apple 3.1.1) + SKU validation
             const nativeRefusal = await app.inject({

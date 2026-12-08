@@ -1,5 +1,7 @@
 import { z } from "zod/mini";
 
+import { readPolarConfig } from "@/app/billing/polarClient";
+
 export const BACKUP_VAULT_TIER_IDS = ["vault_100gb", "vault_500gb"] as const;
 export type BackupVaultTierId = (typeof BACKUP_VAULT_TIER_IDS)[number];
 
@@ -53,4 +55,15 @@ export function resolveBackupVaultTierByProductId(
     if (!config || !productId) return null;
     return config.tiers.find(tier => tier.polarProductId === productId
         || tier.legacyPolarProductIds?.includes(productId)) ?? null;
+}
+
+export function backupVaultCheckoutOfferId(tier: BackupVaultTier): string {
+    return `backup_vault:${tier.id}`;
+}
+
+export function readBackupVaultCheckoutCatalog(env: NodeJS.ProcessEnv): BackupVaultConfigRead {
+    const vault = readBackupVaultConfig(env);
+    if (!vault.ok) return vault;
+    if (!readPolarConfig(env)?.webhookSecret) return { ok: false, error: "Polar webhook is unavailable" };
+    return vault;
 }

@@ -12,6 +12,7 @@ import type { Tx } from "@/storage/inTx";
 import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
+import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog } from "./backupVaultConfig";
 import { defaultSupporterOffer } from "./plansConfig";
 import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
 import { readScheduledPlanLowering } from './planEditor';
@@ -67,6 +68,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const supporterActive = isActiveSupporterRecord(record);
     const config = table.ok ? table.config : null;
     const { billingReference, polar, revenueCat } = readBillingConfig(params.env);
+    const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
     const quota = params.includeQuota && params.bits.plans
@@ -127,6 +129,12 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             },
             portalUrl: config?.portalUrl ?? null,
             billingReference,
+            ...(vault?.ok && vault.config && { backupVault: vault.config.tiers.map(tier => ({
+                offerId: backupVaultCheckoutOfferId(tier),
+                storageBytes: tier.storageBytes,
+                amountMinor: tier.amountMinor,
+                currency: tier.currency,
+            })) }),
             ...(showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {
                 homeKind: alwaysOnCapacity.selfHosted ? "self_hosted" as const : "cloud" as const,
                 homeName: resolvePublishedHomeDisplayName(params.env),
