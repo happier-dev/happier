@@ -883,6 +883,7 @@ jobs:
     name: Project independent product results from verified artifacts and shared suites
     needs: [verify_candidate_identity, resolve_validation_profile, verify]
     if: ${{ !cancelled() && (needs.resolve_validation_profile.result == 'success' || needs.verify_candidate_identity.outputs.needs_verification == 'false') }}
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     outputs:
       cli_verified: ${{ steps.products.outputs.cli_verified }}

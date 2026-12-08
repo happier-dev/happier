@@ -92,6 +92,44 @@ const expected = {
   channel: 'dev',
 };
 
+for (const channel of ['dev', 'alpha']) test(`${channel} nightly replays real source and complete policy proof across chained resumes`, () => {
+  const workflowPath = `.github/workflows/nightly-${channel}.yml`;
+  const policy = { profileId: 'integrated', includeSuiteIds: [], waiveSuiteIds: [] };
+  const env = { RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
+    RELEASE_RUN_NAME: `NIGHTLY ${channel}`, RELEASE_CHANNEL: channel, SOURCE_SHA,
+    VERIFICATION_PROFILE: 'integrated', IMMUTABLE_VERIFICATION_RESULT: 'success',
+    CLI_CANDIDATE_RESULT: 'success', CLI_CANDIDATE_VERSION: `0.3.0-${channel}.73`,
+    RUNNER_CANDIDATE_RESULT: 'success', RUNNER_CANDIDATE_VERSION: `0.3.0-${channel}.73`,
+    SOURCE_PLATFORM_RESULT: 'success', SOURCE_MYSQL_RESULT: 'skipped', SOURCE_TRUST_ROOTS_RESULT: 'success' };
+  const input = { originRun: originRun({ path: workflowPath }), artifacts: [statusArtifact()], downloadedDigest: DIGEST,
+    status: projectReleaseStatus('nightly', env), expected: { repository: REPOSITORY, workflowPath, channel, sourceSha: SOURCE_SHA, verificationPolicy: policy } };
+  const first = resolveReleaseResume(input);
+  assert.equal(first.verifiedVersions.cli, env.CLI_CANDIDATE_VERSION);
+  assert.equal(first.verifiedVersions.runner, env.RUNNER_CANDIDATE_VERSION);
+  assert.deepEqual(first.sourceValidationGates, { platform: true, mysql: false, trustRoots: true });
+  const later = resolveReleaseResume({ ...input, status: projectReleaseStatus('nightly', { ...env,
+    SOURCE_PLATFORM_RESULT: first.sourceValidationGates.platform ? 'success' : 'failed' }) });
+  assert.deepEqual(later.verifiedVersions, first.verifiedVersions);
+  assert.deepEqual(later.sourceValidationGates, first.sourceValidationGates);
+  for (const overrides of [{ VERIFICATION_PROFILE: '' }, { VERIFICATION_PROFILE: 'stable' },
+    { IMMUTABLE_VERIFICATION_RESULT: 'failure', CLI_RESUME_VERIFIED: 'true', RUNNER_RESUME_VERIFIED: 'true' }]) {
+    const resolved = resolveReleaseResume({ ...input, status: projectReleaseStatus('nightly', { ...env, ...overrides }) });
+    assert.equal(resolved.versions.cli, env.CLI_CANDIDATE_VERSION, 'candidate bytes remain reusable for fresh verification');
+    assert.equal(resolved.verifiedVersions.cli, '', 'identity-only or missing policy proof must not waive suites');
+  }
+  const jobs = [
+    ['Project exact source-validation evidence', 'Verify and project source-validation results'],
+    ['Platform service validation / CI result summary (all lanes)', 'Collect every lane conclusion'],
+  ].map(([name, step], i) => ({ id: i + 1, run_id: RUN_ID, head_sha: SOURCE_SHA,
+    status: 'completed', conclusion: 'success', name: `Validate exact nightly source once / ${name}`,
+    steps: [{ name: step, status: 'completed', conclusion: 'success' }] }));
+  const historical = { ...input, jobs, status: projectReleaseStatus('nightly', { ...env,
+    SOURCE_PLATFORM_RESULT: undefined, SOURCE_MYSQL_RESULT: undefined, SOURCE_TRUST_ROOTS_RESULT: undefined }) };
+  assert.equal(resolveReleaseResume(historical).sourceValidationGates.platform, true);
+  assert.equal(resolveReleaseResume({ ...historical, jobs: jobs.map(job => ({ ...job, run_id: RUN_ID + 1 })) }).sourceValidationGates.platform, false);
+  assert.equal(resolveReleaseResume({ ...historical, expected: { ...input.expected, sourceSha: '' } }).sourceValidationGates.platform, false);
+});
+
 function standardInput(surfaces = [], extra = {}) {
   const operationId = 'rel_resumeports37';
   return {
@@ -139,8 +177,16 @@ test('resume distinguishes verified immutable proof from published candidates st
     VERIFICATION_PROFILE: 'integrated', INCLUDE_VALIDATION_SUITES: '', WAIVE_VALIDATION_SUITES: '',
   });
   const resolved = resolveReleaseResume(input);
-  assert.deepEqual(resolved.verifiedVersions, { cli: '0.3.0-preview.73', stack: '', server: '', runner: '', 'ui-web': '' });
+  assert.deepEqual(resolved.verifiedVersions, { cli: '', stack: '', server: '', runner: '', 'ui-web': '' },
+    'identity-only sibling proof cannot waive the failed policy suites');
   assert.equal(resolved.versions.server, '0.3.0-preview.74');
+  input.status = projectReleaseStatus('standard', {
+    HMAINT_OPERATION_ID: input.expected.operationId, SOURCE_SHA, RELEASE_CHANNEL: 'preview',
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: input.originRun.html_url, RELEASE_RUN_NAME: input.status.run.name,
+    IMMUTABLE_VERIFICATION_RESULT: 'success', REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success',
+    CLI_VERSION: '0.3.0-preview.73', VERIFICATION_PROFILE: 'integrated',
+  });
+  assert.equal(resolveReleaseResume(input).verifiedVersions.cli, '0.3.0-preview.73');
   for (const verificationPolicy of [undefined, { ...policy, profileId: 'stable' },
     { ...policy, includeSuiteIds: ['session-continuity'] }, { ...policy, waiveSuiteIds: ['session-continuity'] }]) {
     assert.equal(resolveReleaseResume({ ...input, expected: { ...input.expected, verificationPolicy } }).verifiedVersions.cli, '');

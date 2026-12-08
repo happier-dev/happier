@@ -240,13 +240,18 @@ per-channel resume facts are admitted by the canonical resume resolver. Shared
 source validation uses that same owner to consume completed source platform,
 MySQL, and trust-root gates from the exact origin's successful jobs and decisive
 steps. The status projection carries those results through later resumes.
+Dev and alpha nightlies consume the same source-gate proof, bound to their own
+origin workflow, channel and exact candidate source.
 Missing, ambiguous, or unsuccessful evidence retains the selected gate. Current
 exact-SHA CI and source-contract admission still run; neither source policy nor
 Binary Smoke success is inferred from a source SHA or a skipped job.
 
 Immutable product verification can consume the origin's verified exact version
-when its saved validation profile and included/waived suites match the current
-request. That context lives in the existing status artifact. Historical origins
+when the origin completed full immutable verification and its saved validation
+profile and included/waived suites match the current request. Standard releases
+and both nightlies carry that context in the existing status artifact.
+Identity/archive-only sibling recovery after a failed verification does not
+prove that policy's suites passed. Historical origins
 without the context, changed policy, and failed or unverified products retain
 verification. The internal reuse input is unavailable to manual verification
 dispatches. Mutable rolling references and deployments always receive fresh

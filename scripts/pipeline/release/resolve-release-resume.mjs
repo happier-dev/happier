@@ -173,7 +173,7 @@ function resolveUiFlowCompletion(value, identity) {
  * Missing historical jobs retain normal validation. These gates have the same source-only
  * contract in integrated and stable; hotfix continues to consume its own exact CI evidence.
  * @param {unknown} value
- * @param {{ runId: number; workflowSha: string; admitted: boolean; savedGates?: unknown }} identity
+ * @param {{ runId: number; workflowSha: string; workflowPath: string; admitted: boolean; savedGates?: unknown }} identity
  */
 function resolveSourceGateCompletion(value, identity) {
   const completed = { platform: false, mysql: false, trustRoots: false };
@@ -190,7 +190,9 @@ function resolveSourceGateCompletion(value, identity) {
   }).map(job => asRecord(job, 'resume job'));
   /** @param {string} name @param {string} stepName */
   const accepted = (name, stepName) => {
-    const matches = jobs.filter(job => job.name === `Validate shared exact source once / ${name}`);
+    const sourceJob = STANDARD_RELEASE_WORKFLOWS.has(identity.workflowPath)
+      ? 'Validate shared exact source once' : 'Validate exact nightly source once';
+    const matches = jobs.filter(job => job.name === `${sourceJob} / ${name}`);
     if (matches.length !== 1) return false;
     const job = matches[0];
     if (!Number.isSafeInteger(job.id) || Number(job.id) < 1 || job.run_id !== identity.runId
@@ -395,7 +397,8 @@ export function resolveReleaseResume(input) {
   }
   if (!Array.isArray(status.surfaces)) throw new Error('[release] resume status surfaces must be an array');
   const policyIdentity = status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification'
-    && surface.identity?.sourceSha === statusSourceSha)?.identity;
+    && surface.state === 'complete' && surface.result === 'success' && surface.identity?.verified === true
+    && surface.identity.sourceSha === statusSourceSha)?.identity;
   const verificationPolicyMatches = input.expected.verificationPolicy !== undefined && policyIdentity?.verificationPolicy !== undefined
     && JSON.stringify(parseReleaseVerificationPolicy(input.expected.verificationPolicy))
       === JSON.stringify(parseReleaseVerificationPolicy(policyIdentity.verificationPolicy));
@@ -518,11 +521,11 @@ export function resolveReleaseResume(input) {
     : parseReleaseVerificationRisks(snapshot);
   return { sourceSha: statusSourceSha, verificationRisks, versions: validated.versions, verifiedVersions, requested, completed, uiExpoAction,
     sourceValidationGates: resolveSourceGateCompletion(input.jobs, {
-      runId: Number(originRun.id), workflowSha: inspected.workflowSha,
+      runId: Number(originRun.id), workflowSha: inspected.workflowSha, workflowPath: input.expected.workflowPath,
       savedGates: status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification'
         && surface.identity?.sourceSha === statusSourceSha)?.identity?.sourceValidationGates,
-      admitted: Boolean(expectedOperationId) && statusSourceSha === input.expected.sourceSha
-        && input.expected.workflowPath === '.github/workflows/release.yml',
+      admitted: statusSourceSha === input.expected.sourceSha && (STANDARD_RELEASE_WORKFLOWS.has(input.expected.workflowPath)
+        ? Boolean(expectedOperationId) : RESUMABLE_WORKFLOW_EVENTS.has(input.expected.workflowPath)),
     }),
     ...(STANDARD_RELEASE_WORKFLOWS.has(input.expected.workflowPath)
       ? { requestedDeployUi: desktopRequested, uiIntentRecorded, resumeInputs } : {}),

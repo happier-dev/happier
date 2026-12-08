@@ -12,6 +12,7 @@ permissions:
 jobs:
   release_priority:
     name: Yield nightly work to active releases
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
       actions: read

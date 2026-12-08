@@ -18,6 +18,20 @@ function needs(job) {
   return Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [];
 }
 
+test('reusable resume wrapper carries requested policy and admitted immutable versions through its declared seam', () => {
+  const parsed = workflow('resolve-release-resume.yml');
+  const input = parsed.on.workflow_call.inputs.verification_profile;
+  assert.equal(input?.type, 'string');
+  assert.equal(input?.required, false);
+  assert.equal(input?.default, '');
+  const resolveJob = parsed.jobs.resolve;
+  assert.equal(resolveJob.steps.find(step => step.id === 'resolve').with.verification_profile,
+    '${{ inputs.verification_profile }}');
+  assert.equal(resolveJob.outputs.verified_versions_json, '${{ steps.resolve.outputs.verified_versions_json }}');
+  assert.equal(parsed.on.workflow_call.outputs.verified_versions_json?.value,
+    '${{ jobs.resolve.outputs.verified_versions_json }}');
+});
+
 test('immutable verification consumes admitted version proof without exposing a manual proof override', () => {
   const parsed = workflow('release-verify.yml');
   assert.equal(parsed.on.workflow_dispatch.inputs.resume_verified_versions_json, undefined);

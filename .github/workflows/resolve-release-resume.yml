@@ -3,6 +3,10 @@ name: RELEASE — Resolve resumable candidates
 on:
   workflow_call:
     inputs:
+      verification_profile:
+        required: false
+        default: ''
+        type: string
       origin_run_id:
         required: false
         default: ''
@@ -26,6 +30,8 @@ on:
         default: ''
         type: string
     outputs:
+      verified_versions_json:
+        value: ${{ jobs.resolve.outputs.verified_versions_json }}
       verification_risks_json:
         value: ${{ jobs.resolve.outputs.verification_risks_json }}
       desktop_run_number:
@@ -110,6 +116,7 @@ jobs:
       contents: read
       actions: read
     outputs:
+      verified_versions_json: ${{ steps.resolve.outputs.verified_versions_json }}
       verification_risks_json: ${{ steps.resolve.outputs.verification_risks_json }}
       desktop_run_number: ${{ steps.resolve.outputs.desktop_run_number }}
       desktop_artifacts: ${{ steps.resolve.outputs.desktop_artifacts }}
@@ -161,6 +168,7 @@ jobs:
         id: resolve
         uses: ./.github/actions/resolve-release-resume
         with:
+          verification_profile: ${{ inputs.verification_profile }}
           origin_run_id: ${{ inputs.origin_run_id }}
           expected_workflow: ${{ inputs.expected_workflow }}
           expected_channel: ${{ inputs.expected_channel }}

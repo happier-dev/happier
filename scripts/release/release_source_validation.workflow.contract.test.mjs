@@ -16,6 +16,8 @@ test('resume consumes admitted source-gate proof while retaining current exact-S
   assert.equal(resume?.uses, './.github/actions/resolve-release-resume');
   assert.equal(resume.with.expected_source_sha, '${{ inputs.source_sha }}');
   assert.equal(resume.with.expected_operation_id, '${{ inputs.hmaint_operation_id }}');
+  assert.equal(resume.with.expected_workflow, '${{ inputs.resume_workflow }}');
+  assert.equal(source.on.workflow_call.inputs.resume_workflow.default, '.github/workflows/release.yml');
   for (const [gate, output] of [['platform', 'source_platform_complete'], ['mysql', 'source_mysql_complete'], ['trust_roots', 'source_trust_roots_complete']]) {
     assert.match(source.jobs[gate].if, new RegExp(`needs\\.source_plan\\.outputs\\.${output} != 'true'`));
     assert.equal(source.jobs.source_plan.outputs[output], `\${{ steps.source_resume.outputs.${output} }}`);

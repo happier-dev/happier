@@ -278,7 +278,7 @@ test('release-verify executes candidate identity verification only from trusted 
   assert.ok(verifierStep, 'identity verification must have one executable verifier step');
   assert.match(
     verifierStep.run,
-    /node "\$GITHUB_WORKSPACE\/\.release-control\/scripts\/pipeline\/release\/verify-release-candidate-identity\.mjs"/,
+    /(?:^|\n)\s*node(?: --conditions=happier-source --import "\$GITHUB_WORKSPACE\/\.release-control\/packages\/cli-common\/registerSourceRuntime\.mjs")? "\$GITHUB_WORKSPACE\/\.release-control\/scripts\/pipeline\/release\/verify-release-candidate-identity\.mjs"/,
     'candidate-modified root verifier bytes must never select the release verification decision',
   );
   assert.doesNotMatch(

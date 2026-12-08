@@ -3,6 +3,10 @@ name: RELEASE — Validate exact source once
 on:
   workflow_call:
     inputs:
+      resume_workflow:
+        required: false
+        default: .github/workflows/release.yml
+        type: string
       resume_run_id:
         required: false
         default: ""
@@ -130,7 +134,7 @@ jobs:
         uses: ./.github/actions/resolve-release-resume
         with:
           origin_run_id: ${{ inputs.resume_run_id }}
-          expected_workflow: .github/workflows/release.yml
+          expected_workflow: ${{ inputs.resume_workflow }}
           expected_channel: ${{ inputs.resume_channel }}
           expected_source_sha: ${{ inputs.source_sha }}
           expected_operation_id: ${{ inputs.hmaint_operation_id }}
