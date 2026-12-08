@@ -20,6 +20,7 @@ import {
 import type { ProviderConnectionId } from "@happier-dev/protocol/providers/ids";
 import tweetnacl from "tweetnacl";
 import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
+import { readSealedKeyId } from '@/modules/encrypt';
 
 const TEST_CONTRIBUTION_CONTRACT_VERSION = "artifact-example-1";
 const TEST_DIRECT_CONTRIBUTION_CONTRACT_VERSION = computeCanonicalDomainSeparatedDigest(
@@ -150,13 +151,19 @@ describe("Team credential recipient material", () => {
         // to model a database which has every predecessor migration already applied.
         await db.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name = ${TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION}`;
 
-        const deploy = () => runSqliteMigrationDeploy({ runSchemaSync: async () => {} });
+        const keyring = { active: { id: 'migration-test-storage', secret: 'independent-test-storage-secret' }, previous: [] };
+        const deploy = () => runSqliteMigrationDeploy({
+            env: { ...process.env, HAPPIER_SERVER_STORAGE_KEYRING: JSON.stringify(keyring) },
+            runSchemaSync: async () => {},
+        });
         await expect(deploy()).resolves.toMatchObject({ applied: [TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION] });
 
         const migrated = await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where });
-        expect(JSON.parse(new TextDecoder().decode(migrated.storedMaterial))).toEqual({
+        const container = JSON.parse(new TextDecoder().decode(migrated.storedMaterial));
+        expect(container).toEqual({
             v: 1, storage: "server_sealed_json_v1", ciphertext: expect.any(String),
         });
+        expect(readSealedKeyId(new Uint8Array(Buffer.from(container.ciphertext, 'base64')))).toBe(keyring.active.id);
         await expect(fixture.readCurrent()).resolves.toMatchObject({ ok: true, stored: fixture.stored });
         await expect(deploy()).resolves.toEqual({ applied: [] });
         expect((await db.teamCredentialRecipientMaterial.findUniqueOrThrow({ where })).storedMaterial)
@@ -470,9 +477,10 @@ describe("Team credential recipient material", () => {
         }]);
 
         // Removing visibility preserves the durable selection intent but denies
-        // the very next material open through the current Session-use owner.
+        // the very next material open through the current Session-use owner,
+        // which keeps Home's typed Team-visibility refusal (1425a73bbe0).
         await db.sessionGrant.delete({ where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: team.id } } });
-        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
+        await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: "operation_error", error: "team_visibility_required" });
         await expect(db.sessionTeamCredentialBinding.count({ where: { sessionId: session.id } })).resolves.toBe(1);
         await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id, teamId: team.id, accessLevel: "edit",

@@ -270,7 +270,7 @@ describe("Session access owner/direct authority (SQLite)", () => {
             content: { t: "plain", v: { role: "user", content: { type: "text", text: "denied" } } },
             inputAdmission: "authenticatedAccount",
             authentication,
-        })).toEqual({ ok: false, error: "forbidden" });
+        })).toEqual({ ok: false, error: "forbidden", code: "session_access_forbidden" });
         expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
         expect(await canApprovePermissions(actor.id, session.id, authentication)).toBe(false);
     });
