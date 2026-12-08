@@ -28,4 +28,5 @@ export type MachineSetupRetryV1 = z.infer<typeof MachineSetupRetryV1Schema>;
 
 export const MachineSetupApplyResultV1Schema = lazyZodSchema(() => z.extend(MachineSetupOperationReferenceV1Schema, {
     backupReceivers: z.optional(z.array(MachineSetupBackupReceiverResultV1Schema)),
+    repairSetups: z.optional(z.array(z.strictObject({ machineId: id(), status: z.enum(['active', 'unavailable']) }))),
 }));

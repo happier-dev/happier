@@ -159,6 +159,8 @@ const alwaysOnMachineId = () => z.string().check(z.trim(), z.minLength(1), z.max
 export const AlwaysOnServerEnrollmentSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: alwaysOnMachineId(),
   enabled: z.boolean(),
+  /** Explicit Remote Host repair access opt-in; absence keeps ordinary enrollment unchanged. */
+  requestRepairAccess: z.optional(z.boolean()),
   termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
 }));
 export const AlwaysOnServerEnrollmentSetResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -166,6 +168,7 @@ export const AlwaysOnServerEnrollmentSetResultV1Schema = lazyZodSchema(() => z.s
   machineId: alwaysOnMachineId(),
   enabled: z.boolean(),
   canControlPower: z.boolean(),
+  repairPublicKey: z.optional(z.string().check(z.regex(/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$/u))),
 }));
 export const AlwaysOnServerEnrollmentSetFailureV1Schema = lazyZodSchema(() => z.union([
   AlwaysOnLimitFailureV1Schema,
@@ -203,10 +206,13 @@ export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {
     managedServers: z.object({
       ...allowance,
       unitPriceCents: z.nullable(count),
+      /** Present on Cloud Homes with the dedicated Remote Host repair setup flow. */
+      repairAccessSupported: z.optional(z.literal(true)),
       /** Absent on older Homes. An empty list means no Machines are enrolled. */
       enrolledMachines: z.optional(z.readonly(z.array(z.strictObject({
         machineId: alwaysOnMachineId(),
         canControlPower: z.boolean(),
+        repairSetupStatus: z.optional(z.enum(['ready', 'needs_setup'])),
       })))),
     }),
     serverMonitors: z.object({ ...allowance, addOnPackSize: z.literal(SERVER_MONITOR_ADD_ON_PACK_SIZE), packPriceCents: z.nullable(count) }),

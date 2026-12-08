@@ -478,6 +478,7 @@ export function useMachineSetup(
       : resolution.kind === 'resolving' || resolution.kind === 'bound' ? null : resolution.kind
     : null;
   return {
+    readyToPrepare: binding?.isCurrent() === true && homeId !== null,
     observation,
     presetUpdates,
     plan,

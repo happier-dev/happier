@@ -35,3 +35,8 @@ export const BACKUP_RECEIVER_RECIPE_REF_V1 = Object.freeze({
 export const SSH_HARDENING_RECIPE_REF_V1 = Object.freeze({
     pluginId: DOCKER_ENGINE_RECIPE_REF_V1.pluginId, recipeId: 'ssh-hardening', revision: '1',
 } as const) satisfies MachineRecipeReferenceV1;
+
+/** Dedicated, user-approved restricted SSH fallback for a managed Remote host. */
+export const REPAIR_ACCESS_RECIPE_REF_V1 = Object.freeze({
+    pluginId: DOCKER_ENGINE_RECIPE_REF_V1.pluginId, recipeId: 'repair-access', revision: '2',
+} as const) satisfies MachineRecipeReferenceV1;

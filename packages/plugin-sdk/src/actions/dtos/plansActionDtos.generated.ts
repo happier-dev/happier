@@ -7,6 +7,7 @@ export type PlansActionInputById = {
     readonly "machines.alwaysOn.enrollment.set": {
         machineId: string;
         enabled: boolean;
+        requestRepairAccess?: boolean | undefined;
         termsAcceptance?: undefined | {
             version: '2026-12-06';
         };
@@ -144,6 +145,7 @@ export type PlansActionResultById = {
         machineId: string;
         enabled: boolean;
         canControlPower: boolean;
+        repairPublicKey?: string | undefined;
     };
     readonly "deployments.health.monitorPlacement.set": {
         ok: true;
@@ -240,9 +242,11 @@ export type PlansActionResultById = {
                     active: number;
                     included: null | number;
                     addOnUnits: number;
+                    repairAccessSupported?: true | undefined;
                     enrolledMachines?: readonly {
                         machineId: string;
                         canControlPower: boolean;
+                        repairSetupStatus?: 'needs_setup' | 'ready' | undefined;
                     }[] | undefined;
                 };
                 serverMonitors: {

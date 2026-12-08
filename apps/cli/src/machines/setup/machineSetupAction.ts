@@ -1,4 +1,6 @@
 import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
+import { projectRepairSetupReceipts } from './repairAccessResult';
+import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { observeMachineSetupInitialPresence } from './initialPresence';
@@ -728,8 +730,31 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           const backupReceivers = projectBackupReceiverPlanResults({ machineId: params.machineId,
             installationId: params.installation.installationId, entries: input.recipePlans,
             nativeHostKeys: receiverHostKeys, planIndexOffset: planned.removalPlans?.length ?? 0 });
-          if (backupReceivers.length) return { ok: true, result: {
-            ...result.result, backupReceivers,
+          const repairRequested = input.recipePlans.some(entry => {
+            const selection = entry.plan.basis.kind === 'setup' ? entry.plan.basis.selection : undefined;
+            return selection?.ref.pluginId === REPAIR_ACCESS_RECIPE_REF_V1.pluginId
+              && selection.ref.recipeId === REPAIR_ACCESS_RECIPE_REF_V1.recipeId
+              && selection.ref.revision === REPAIR_ACCESS_RECIPE_REF_V1.revision;
+          });
+          const repairBodies = repairRequested ? projectRepairSetupReceipts({ machineId: params.machineId,
+            installationId: params.installation.installationId, entries: input.recipePlans,
+            nativeHostKeys: receiverHostKeys, planIndexOffset: planned.removalPlans?.length ?? 0 }) : [];
+          let repairSetups: Array<{ machineId: string; status: 'active' | 'unavailable' }> = [];
+          if (repairRequested) {
+            let status: 'active' | 'unavailable' = 'unavailable';
+            if (repairBodies.length === 1) {
+              try {
+                await params.apiMachine.publishMachineRepairSetupReceipt(repairBodies[0]!, params.installation.privateKey);
+                status = 'active';
+              } catch {
+                logger.warn('[Machine setup] Repair access receipt publication failed');
+              }
+            }
+            repairSetups = [{ machineId: params.machineId, status }];
+          }
+          if (backupReceivers.length || repairSetups.length) return { ok: true, result: {
+            ...result.result, ...(backupReceivers.length ? { backupReceivers } : {}),
+            ...(repairSetups.length ? { repairSetups } : {}),
           } };
         }
         return result;

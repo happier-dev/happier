@@ -671,7 +671,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         : others;
     }, [allMachines, answers, lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
-      caretakerMachines, enabled: machineLookAfterDemanded, testID: 'project-deployments.draft' });
+      scope: props.lifetime?.scope, caretakerMachines, enabled: machineLookAfterDemanded, testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && source?.repository != null;
@@ -2245,6 +2245,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             })()}
             {alwaysOn.token}
             {alwaysOn.notice}
+            {alwaysOn.repairSetup}
             {/* Setup names a platform's Machine only when it waits for one; the Home's offer is the place's choice. */}
             {onPlatform && !placeMachine ? deployFromField : null}
             {placeMachine ? hostNeedsSetupLine : null}

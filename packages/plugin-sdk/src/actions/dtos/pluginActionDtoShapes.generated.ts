@@ -19537,6 +19537,9 @@ export type ActionDtoShape_5fb8db2f776083eb = [
         name: ActionDtoShape_fbeeee5e329ed409;
     }
 ][0];
+export type ActionDtoShape_5fbe739c5436bec9 = [
+    undefined | ActionDtoShape_e1e9b837a0f029b1[]
+][0];
 export type ActionDtoShape_5fc4bcc4482a8c19 = [
     {
         serverId: string;
@@ -34168,6 +34171,15 @@ export type ActionDtoShape_ab8e211cfe1fc2a7 = [
         env?: Record<string, string> | undefined;
     }
 ][0];
+export type ActionDtoShape_ab93cab19a3c7ad6 = [
+    {
+        operationId: string;
+        terminalId?: string | undefined;
+        runId?: string | undefined;
+        backupReceivers?: ActionDtoShape_801d84e818c8ba9a;
+        repairSetups?: ActionDtoShape_5fbe739c5436bec9;
+    }
+][0];
 export type ActionDtoShape_ab948ff1d00aa7ec = [
     {
         v: 1;
@@ -44948,6 +44960,12 @@ export type ActionDtoShape_e1d4a72c99001e2e = [
 ][0];
 export type ActionDtoShape_e1ddef124a1ed127 = [
     undefined | ActionDtoShape_3aaa3974c9ab7d9e
+][0];
+export type ActionDtoShape_e1e9b837a0f029b1 = [
+    {
+        machineId: string;
+        status: 'active' | 'unavailable';
+    }
 ][0];
 export type ActionDtoShape_e1f335a6ed747447 = [
     {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import {
     ALWAYS_ON_OFFER_UNAVAILABLE,
     HomeTokenInformation,
@@ -13,9 +14,18 @@ import {
 } from '@happier-dev/plugin-ui/components';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { MachineSetupReviewInPlace } from '@/components/machines/setup/MachineSetupReviewInPlace';
+import { MachineSetupRunProgress } from '@/components/machines/setup/MachineSetupRunRegion';
+import { useMachineSetup } from '@/components/machines/setup/useMachineSetup';
+import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -72,6 +82,8 @@ export type AlwaysOnLookAfter = Readonly<{
     billing: React.ReactElement | null;
     /** The last press's typed outcome, or what a purchase this app cannot make needs; null when there is nothing to say. */
     notice: React.ReactElement | null;
+    /** The Machine's existing reviewed Setup path for its dedicated repair access. */
+    repairSetup: React.ReactElement | null;
     /** The choice differs from what the Home does now, so a press would change it. */
     changed: boolean;
     /** The change needs a purchase this app cannot make here (App Store 3.1.1(a)): no press applies it. */
@@ -119,6 +131,7 @@ export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: str
 export function useAlwaysOnLookAfter(params: Readonly<{
     serverId: string | null;
     machine: AlwaysOnLookAfterMachine | null;
+    scope?: ServerAccountScope | null;
     /** Optional list of the person's own machines that can look after `machine` (defaults to `[machine]`). */
     caretakerMachines?: readonly LookedAfterByMachine[];
     disabled?: boolean;
@@ -132,9 +145,16 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     const offer = useActiveHomeAlwaysOnOffer(params.serverId, { enabled: params.enabled });
     const machine = offer.kind === 'unavailable' ? null : params.machine;
     const machineId = machine?.id ?? null;
+    const repairScope = machineId !== null && offer.kind !== 'unavailable'
+        && offer.repairAccessSupported === true ? params.scope : null;
+    const remoteHosts = useRemoteHostCatalogSnapshot(repairScope);
+    const linkedRemoteHost = remoteHosts?.catalog.status === 'ready'
+        && remoteHosts.data?.some(host => host.linkedMachineId === machineId) === true;
     const enrolled = machineId !== null && isMachineLookedAfterByHome(offer, machineId);
     const [choice, setChoice] = React.useState<Readonly<{ machineId: string; home: boolean; caretakerMachineId?: string }> | null>(null);
     const [outcome, setOutcome] = React.useState<Readonly<{ machineId: string; line: string }> | null>(null);
+    const [repair, setRepair] = React.useState<Readonly<{ machineId: string; publicKey: string }> | null>(null);
+    const [repairReadyFor, setRepairReadyFor] = React.useState<string | null>(null);
     const byHome = choice && choice.machineId === machineId ? choice.home : enrolled;
     const changed = machineId !== null && byHome !== enrolled;
     const billing = changed && byHome
@@ -145,6 +165,7 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     const provider = machine?.provider ?? null;
     const enrollment = offer.kind === 'unavailable' ? undefined
         : (offer.enrolledMachines ?? []).find(entry => entry.machineId === machineId);
+    const repairStatus = enrollment?.repairSetupStatus;
     const canControlPower = offer.kind !== 'unavailable'
         && (enrollment ? enrollment.canControlPower : provider?.canControlPower === true);
     const purchase = billing?.kind === 'requiresAlwaysOn' ? 'plan' : billing?.kind === 'extraServer' ? 'addOn' : null;
@@ -153,6 +174,8 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     const onChange = React.useCallback((next: LookedAfterByChoice) => {
         if (machineId === null) return;
         setOutcome(null);
+        setRepairReadyFor(null);
+        if (next.kind === 'machine') setRepair(null);
         setChoice({
             machineId,
             home: next.kind === 'home',
@@ -165,15 +188,41 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         setChoice(null);
     }, []);
 
+    const onRepairReady = React.useCallback((readyMachineId: string) => {
+        setRepairReadyFor(readyMachineId);
+        setRepair(current => current?.machineId === readyMachineId ? null : current);
+        setChoice(current => current?.machineId === readyMachineId ? null : current);
+        void refreshAccountPlan();
+    }, []);
+
     const apply = React.useCallback(async (scope: ServerAccountScope) => {
+        if (byHome && repair?.machineId === machineId) return false;
+        if (enrolled && byHome && linkedRemoteHost && repairStatus !== 'ready' && repairReadyFor !== machineId) return false;
+        if (byHome && repairReadyFor === machineId) return true;
         if (machineId === null || !changed) return true;
         if (waitsForPurchase) return false;
-        const result: AlwaysOnLookAfterOutcome = await setMachineLookedAfterByHome({ scope, offer, machineId, enabled: byHome })
+        const result: AlwaysOnLookAfterOutcome = await setMachineLookedAfterByHome({ scope, offer, machineId, enabled: byHome, requestRepairAccess: byHome && linkedRemoteHost })
             .catch(() => ({ kind: 'refused', code: null }));
         const line = alwaysOnOutcomeLine(result, home);
         setOutcome(line ? { machineId, line } : null);
+        if (result.kind === 'done' && byHome && result.repairPublicKey) {
+            setRepair({ machineId, publicKey: result.repairPublicKey });
+            return false;
+        }
         return result.kind === 'done';
-    }, [machineId, changed, waitsForPurchase, offer, byHome, home]);
+    }, [machineId, changed, waitsForPurchase, offer, byHome, home, repair, repairStatus, repairReadyFor, linkedRemoteHost, enrolled]);
+
+    const resumeRepair = React.useCallback(async () => {
+        if (!params.scope || !machineId || repair?.machineId === machineId) return;
+        const result = await setMachineLookedAfterByHome({ scope: params.scope, offer, machineId, enabled: true, requestRepairAccess: true })
+            .catch((): AlwaysOnLookAfterOutcome => ({ kind: 'refused', code: null }));
+        const line = alwaysOnOutcomeLine(result, home);
+        setOutcome(line ? { machineId, line } : null);
+        if (result.kind === 'done') {
+            if (result.repairPublicKey) setRepair({ machineId, publicKey: result.repairPublicKey });
+            else setOutcome({ machineId, line: t('alwaysOnLookAfter.repairSetupFailed') });
+        }
+    }, [params.scope, machineId, repair, offer, home]);
 
     const chargeTitle = React.useCallback((withDeploy: boolean) => {
         if (!billing || billing.kind === 'none' || waitsForPurchase) return null;
@@ -235,8 +284,70 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     const notice = line
         ? <SurfaceStateCard testID={`${testID}.lookedAfterBy.notice`} kind="unavailable" size="line" title={line} />
         : null;
+    const repairForMachine = repair?.machineId === machineId ? repair : null;
+    const repairSetup = repairForMachine && params.serverId && machine ? (
+        <RepairAccessSetup serverId={params.serverId} machine={machine} publicKey={repairForMachine.publicKey}
+            onReady={onRepairReady} />
+    ) : enrolled && linkedRemoteHost && repairStatus !== 'ready' && repairReadyFor !== machineId && params.scope ? (
+        <AttentionBanner testID={`${testID}.repairSetup`} placement="inline" tone="neutral"
+            title={t('alwaysOnLookAfter.repairSetupNeeded')}
+            description={t('alwaysOnLookAfter.repairSetupDescription')}
+            action={{ label: t('alwaysOnLookAfter.reviewRepairAccess'), onPress: () => void resumeRepair(),
+                testID: `${testID}.repairSetup.review` }} />
+    ) : enrolled && linkedRemoteHost && (repairStatus === 'ready' || repairReadyFor === machineId) ? (
+        <SurfaceStateCard testID={`${testID}.repairSetup.ready`} kind="success" size="line"
+            title={t('alwaysOnLookAfter.repairSetupReady')} />
+    ) : null;
     const current = offer.kind === 'unavailable' || machine === null ? null
         : enrolled ? { kind: 'home' as const, name: home } : { kind: 'machine' as const, name: machine.name };
     return { field, current, token: params.presentation === 'rows' ? null : token,
-        billing: params.presentation === 'rows' ? null : billingBlock, notice, changed, waitsForPurchase, chargeTitle, apply, reset };
+        billing: params.presentation === 'rows' ? null : billingBlock, notice, repairSetup,
+        changed, waitsForPurchase, chargeTitle, apply, reset };
+}
+
+function RepairAccessSetup(props: Readonly<{
+    serverId: string;
+    machine: AlwaysOnLookAfterMachine;
+    publicKey: string;
+    onReady: (machineId: string) => void;
+}>) {
+    const setup = useMachineSetup({ serverId: props.serverId, machineId: props.machine.id,
+        active: true, online: props.machine.online, canCheck: true });
+    const projection = useAppShellPluginUiDeclarationProjection();
+    const localize = usePluginLocalizedTextResolver({ projection });
+    const preparedKey = React.useRef<string | null>(null);
+    const [preparing, setPreparing] = React.useState(false);
+    const { prepare } = setup;
+    const review = React.useCallback(() => {
+        setPreparing(true);
+        void prepare({ kind: 'sources', sources: [{ kind: 'direct', setup: { items: [{ kind: 'setupRecipe',
+            selection: { ref: REPAIR_ACCESS_RECIPE_REF_V1, inputs: { publicKey: props.publicKey } },
+        }] } }] }).finally(() => setPreparing(false));
+    }, [prepare, props.publicKey]);
+    React.useEffect(() => {
+        if (!setup.readyToPrepare || preparedKey.current === props.publicKey) return;
+        preparedKey.current = props.publicKey;
+        review();
+    }, [props.publicKey, review, setup.readyToPrepare]);
+    const applied = MachineSetupApplyResultV1Schema.safeParse(setup.operation?.snapshot.result);
+    const ready = setup.operation?.snapshot.state === 'succeeded' && applied.success
+        && applied.data.repairSetups?.some(entry => entry.machineId === props.machine.id && entry.status === 'active');
+    React.useEffect(() => { if (ready) props.onReady(props.machine.id); }, [ready, props.onReady, props.machine.id]);
+    if (setup.review) return <MachineSetupReviewInPlace setup={setup} machineId={props.machine.id} machineName={props.machine.name} />;
+    if (setup.operationId && setup.reviewedSteps) return <MachineSetupRunProgress serverId={props.serverId}
+        machineId={props.machine.id} machineName={props.machine.name} setup={setup} localize={localize} onRetry={review} />;
+    if (setup.failure) return <AttentionBanner testID="machine-repair-setup.failure" placement="inline" tone="warning"
+        title={t('alwaysOnLookAfter.repairSetupFailed')}
+        description={presentActionFailureOutcome(setup.failure.failure ?? {
+            errorCode: setup.failure.code, error: setup.failure.code,
+        }).reason ?? t('common.requestFailed')}
+        action={{ label: t('common.retry'), onPress: review, testID: 'machine-repair-setup.retry' }} />;
+    return preparing || setup.pending === 'review'
+        ? <SurfaceStateCard testID="machine-repair-setup.preparing" kind="loading" size="line"
+            title={t('alwaysOnLookAfter.repairSetupPreparing')} />
+        : <AttentionBanner testID="machine-repair-setup.review" placement="inline" tone="neutral"
+            title={t('alwaysOnLookAfter.repairSetupNeeded')}
+            description={t('alwaysOnLookAfter.repairSetupDescription')}
+            action={{ label: t('alwaysOnLookAfter.reviewRepairAccess'), onPress: review,
+                testID: 'machine-repair-setup.reviewAgain' }} />;
 }

@@ -116,7 +116,7 @@ it('uses purchased capacity before asking for another monthly add-on', () => {
           homeKind: 'cloud',
           homeName: 'Fathom Cloud',
           alwaysOn: { status: 'active', monthlyPriceCents: 1900, currency: 'USD' },
-          managedServers: { active: 3, included: 3, addOnUnits: 1, unitPriceCents: 400, enrolledMachines },
+          managedServers: { active: 3, included: 3, addOnUnits: 1, unitPriceCents: 400, enrolledMachines, repairAccessSupported: true },
           serverMonitors: { active: 25, included: 25, addOnPackSize: 25, addOnUnits: 1, packPriceCents: 500 },
         },
       },
@@ -126,7 +126,7 @@ it('uses purchased capacity before asking for another monthly add-on', () => {
   });
   expect(offer).toMatchObject({
     homeName: 'Fathom Cloud', status: 'active', price: { amount: '$19' }, managedServerCapacity: 4,
-    enrolledMachines, activeManagedServers: 3,
+    enrolledMachines, activeManagedServers: 3, repairAccessSupported: true,
   });
   expect(resolveManagedServerBilling({ offer, activeManagedServers: 3 })).toEqual({ kind: 'none' });
   expect(resolveManagedServerBilling({ offer, activeManagedServers: 4 })).toMatchObject({ kind: 'extraServer', included: 3 });

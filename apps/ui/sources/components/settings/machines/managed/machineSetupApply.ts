@@ -96,12 +96,22 @@ export async function prepareMachineSetupPresetApplyInput(params: Readonly<{
 export async function prepareMachineSetupSourcesAdditionApplyInput(params: Omit<Parameters<typeof prepareMachineSetupPresetApplyInput>[0], 'preset'> & Readonly<{
     sources: MachineSetupSourceApplyV1;
     candidatePreset?: MachineSetupPlanInputV1['candidatePreset'];
-}>): Promise<MachineSetupPreparedApply> {
+}>): Promise<MachineSetupPreparedApply | null> {
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
+    const reviewedSources: MachineSetupSourceApplyV1 = [];
+    for (const source of params.sources) {
+        if (source.kind !== 'direct') {
+            reviewedSources.push(source);
+            continue;
+        }
+        const setup = await reviewMachineSetupRecipeInputs({ setup: source.setup, context: params.context, isCurrent: current });
+        if (!setup) return null;
+        reviewedSources.push({ ...source, setup });
+    }
     const plan = await readMachineSetupApplyBaseline(params, current);
     if ('errorCode' in plan) return plan;
     let sources = plan.sources;
-    for (const addition of params.candidatePreset === undefined ? params.sources : []) {
+    for (const addition of params.candidatePreset === undefined ? reviewedSources : []) {
         if (addition.kind !== 'direct') {
             sources = attachMachineSetupSource(sources, addition);
             continue;

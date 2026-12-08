@@ -30,6 +30,28 @@ const recipe = { id: 'example.host/journal', pluginId: ref.pluginId, pluginVersi
     inputHints: { fields: [{ path: 'maximumUse', title: 'Maximum disk use', widget: 'text', required: true }] }, steps: [],
 }) };
 
+it('asks for the repair destination and administrator facts after the Home supplies only its public key', async () => {
+    const [{ PLUGIN_MANIFEST }, { REPAIR_ACCESS_RECIPE_REF_V1 }, { readMachineSetupRecipeInputState }] = await Promise.all([
+        import('../../../../../../../packages/plugins/machine-recipes/src/manifest'),
+        import('@happier-dev/protocol/machines/setup/machineRecipeReferenceV1'),
+        import('./machineSetupRecipeInputsModel'),
+    ]);
+    const definition = PLUGIN_MANIFEST.contributes.machineRecipes!.find(recipe => recipe.id === REPAIR_ACCESS_RECIPE_REF_V1.recipeId)!;
+    const id = `${REPAIR_ACCESS_RECIPE_REF_V1.pluginId}/${REPAIR_ACCESS_RECIPE_REF_V1.recipeId}`;
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: {
+        [id]: { id, pluginId: REPAIR_ACCESS_RECIPE_REF_V1.pluginId, pluginVersion: '1', definition },
+    } };
+    const state = readMachineSetupRecipeInputState({ items: [{ kind: 'setupRecipe', selection: {
+        ref: REPAIR_ACCESS_RECIPE_REF_V1, inputs: { publicKey: 'ssh-ed25519 AAAA' },
+    } }] }, projection);
+    expect(state.valid).toBe(false);
+    expect(state.rows[0]?.input).toEqual({ publicKey: 'ssh-ed25519 AAAA' });
+    expect(state.rows[0]?.fields.map(field => field.path)).toEqual(expect.arrayContaining([
+        'repairTarget.address', 'repairTarget.port', 'administrator.username',
+        'administrator.host', 'administrator.address', 'sshServiceUnit',
+    ]));
+});
+
 it.each([2222, null])('reviews standalone Firewall with an inspected SSH port of %s', async (port) => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-recipes/src/manifest');
     const definition = PLUGIN_MANIFEST.contributes.machineRecipes!.find(recipe => recipe.id === 'firewall')!;

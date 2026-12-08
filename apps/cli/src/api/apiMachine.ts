@@ -6209,6 +6209,23 @@ export class ApiMachineClient {
         });
     }
 
+    /** A successful native repair Apply publishes its installed host-key witness to the Home's sealed custody. */
+    async publishMachineRepairSetupReceipt(
+        body: import('@happier-dev/protocol/machines/managed/repairCredentialV1').MachineRepairSetupReceiptBodyV1,
+        installationPrivateKey: string,
+    ): Promise<void> {
+        const accountId = readAccountIdFromToken(this.token);
+        if (!accountId || body.machineId !== this.machine.id) throw new Error('repair_setup_unavailable');
+        const { computeMachineRepairSetupReceiptDigestV1 } = await import('@happier-dev/protocol/machines/managed/repairCredentialV1');
+        const proof = signMachineInstallationProof({ privateKey: installationPrivateKey, payload: {
+            version: 1, machineId: body.machineId, installationId: body.installationId, accountId,
+            machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) },
+        } });
+        await axios.post(`${this.readMachineRuntimeServerHttpBaseUrl()}/v1/machines/${encodeURIComponent(body.machineId)}/repair/setup-receipt`,
+            { ...body, proof }, { headers: { Authorization: `Bearer ${this.token}` },
+                timeout: configuration.sessionControlHttpTimeoutMs });
+    }
+
     /** Setup-native observations are published through the Machine state owner. */
     async publishMachineSetupUpdates(
         updates: NonNullable<import('@happier-dev/protocol').MachineSetupObservationV1['updates']>,

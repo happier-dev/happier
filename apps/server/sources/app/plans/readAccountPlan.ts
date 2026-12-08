@@ -132,6 +132,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 managedServers: {
                     active: enrolledMachines.length,
                     enrolledMachines,
+                    ...(!alwaysOnCapacity.selfHosted ? { repairAccessSupported: true as const } : {}),
                     included: alwaysOnCapacity.managedServers.included,
                     addOnUnits: alwaysOnCapacity.managedServers.addOnUnits,
                     unitPriceCents: alwaysOnCapacity.monthlyOffer?.addOns.managedServers.amountMinor ?? null,

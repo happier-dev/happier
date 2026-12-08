@@ -1,10 +1,15 @@
 import * as React from 'react';
 import { Linking, Platform } from 'react-native';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
 
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -45,6 +50,9 @@ const { MachineLookedAfterBySection } = await import('./MachineLookedAfterBySect
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
+const { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -62,14 +70,15 @@ const PRO = {
   prices: [{ interval: 'month' as const, amountMinor: 1900, currency: 'USD', checkoutUrl: CHECKOUT_URL }],
 };
 
-type HomeState = 'free' | 'proWithRoom' | 'proAtLimit' | 'proEnrolled' | 'selfHosted';
+type HomeState = 'free' | 'proWithRoom' | 'proAtLimit' | 'proEnrolled' | 'proNeedsRepair' | 'proReadyRepair' | 'selfHosted';
 
 /** The Home's plan for one Always-On state; `enrolled` are the Machines it already looks after. */
-function plan(state: HomeState): AccountPlanResponseV1 {
+function plan(state: HomeState, repairSupported = true): AccountPlanResponseV1 {
   const active = state !== 'free' && state !== 'selfHosted';
   const enrolled = state === 'proWithRoom' ? ['other-1']
     : state === 'proAtLimit' ? ['other-1', 'other-2', 'other-3']
-      : state === 'proEnrolled' ? ['other-1', 'other-2', 'vps'] : [];
+    : state === 'proEnrolled' || state === 'proNeedsRepair' || state === 'proReadyRepair'
+      ? ['other-1', 'other-2', 'vps'] : [];
   return {
     plan: active ? { id: 'always-on', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true,
       graceEndsAt: null, overdue: false } : null,
@@ -83,8 +92,10 @@ function plan(state: HomeState): AccountPlanResponseV1 {
       ...(state === 'selfHosted' ? {} : { alwaysOn: {
         homeKind: 'cloud' as const, homeName: 'Fathom Cloud',
         alwaysOn: { status: active ? 'active' as const : 'available' as const, monthlyPriceCents: 1900, currency: 'USD' },
-        managedServers: { active: enrolled.length, included: 3, addOnUnits: 0, unitPriceCents: 400,
-          enrolledMachines: enrolled.map(machineId => ({ machineId, canControlPower: false })) },
+        managedServers: { active: enrolled.length, included: 3, addOnUnits: 0, unitPriceCents: 400, ...(repairSupported ? { repairAccessSupported: true as const } : {}),
+          enrolledMachines: enrolled.map(machineId => ({ machineId, canControlPower: false,
+            ...(machineId === 'vps' && (state === 'proNeedsRepair' || state === 'proReadyRepair')
+              ? { repairSetupStatus: state === 'proReadyRepair' ? 'ready' as const : 'needs_setup' as const } : {}) })) },
         serverMonitors: { active: 0, included: 25, addOnPackSize: 25 as const, addOnUnits: 0, packPriceCents: 500 },
       } }),
     },
@@ -102,19 +113,29 @@ afterEach(() => {
 
 let mounts = 0;
 async function mount(state: HomeState, provider: Readonly<{ name: string; canControlPower: boolean }> | null = null,
-  cloud = false) {
+  cloud = false, linkedRemoteHost = false, repairSupported = true) {
   // One Home per mount: the request log spans the file, so each test reads only its own Home's requests.
-  const serverUrl = cloud ? 'https://api.happier.dev' : `https://always-on-${state.toLowerCase()}-${++mounts}.example`;
+  const mountIndex = ++mounts;
+  const serverUrl = cloud ? 'https://api.happier.dev' : `https://always-on-${state.toLowerCase()}-${mountIndex}.example`;
   const serverId = await homes.addHome({
     name: `Always-On ${state}`, serverUrl, accountId: 'alice',
-    serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true,
+    serverIdentityId: `srv_${mountIndex.toString(16).padStart(32, 'a')}`, currentAccount: true,
   });
-  homes.answer(serverId, '/v1/account/plan', { body: plan(state) });
+  homes.answer(serverId, '/v1/account/plan', { body: plan(state, repairSupported) });
   homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: CHECKOUT_URL } });
+  homes.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: linkedRemoteHost
+    ? { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, hosts: [{
+      id: 'remote-vps', name: 'VPS', ssh: { target: 'operator@repair.example', port: 2222, authMode: 'agent' },
+      linkedMachineId: 'vps', linkedRelayProfileId: null, createdAt: 1, updatedAt: 1, lastUsedAt: null,
+    }] } } } : { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, hosts: [] } } } });
   const account = await captureLazyActionAccountContext(serverId);
-  await publishMachineInventoryForTest(account.accountLifetime.scope, [
-    createMachineFixture({ id: 'vps', installationId: 'vps-installation', activeAt: Date.now() }),
-  ]);
+  const machineRow = createMachineFixture({ id: 'vps', installationId: 'vps-installation', activeAt: Date.now(),
+    access: { role: 'manage', resourceMode: 'plain', accessState: 'ready',
+      custodian: { accountId: 'alice', displayName: 'Alice' } } });
+  homes.answer(serverId, '/v1/machines/vps', { body: { machine: createPlainMachineRowFixture({
+    id: 'vps', accountId: 'alice', machine: machineRow,
+  }) } });
+  await publishMachineInventoryForTest(account.accountLifetime.scope, [machineRow]);
   const screen = await renderScreen(
     <MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online provider={provider}
       accountScope={account.accountLifetime.scope} />,
@@ -146,7 +167,7 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
   const notice = () => screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.lookedAfterBy.notice'
     && typeof candidate.props.title === 'string')[0]?.props.title as string | undefined;
   await settle(() => field());
-  return { serverId, serverUrl, screen, settle, field, row, choose, has, text, apply, actionRequests, notice };
+  return { serverId, serverUrl, scope: account.accountLifetime.scope, screen, settle, field, row, choose, has, text, apply, actionRequests, notice };
 }
 
 describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
@@ -180,6 +201,112 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.settle(() => expect(view.actionRequests()).toEqual([
       { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true } },
     ]));
+  });
+
+  it('requests repair access when enrolling a Machine linked to a Remote Host', async () => {
+    const view = await mount('proWithRoom', null, false, true);
+    homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: true,
+      canControlPower: false } });
+    const { getRemoteHostCatalogSnapshot } = await import('@/sync/store/settings/remoteHostCatalogSnapshot');
+    await view.settle(() => expect(getRemoteHostCatalogSnapshot(view.scope)?.catalog.status).toBe('ready'));
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.actionRequests()).toEqual([
+      { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true, requestRepairAccess: true } },
+    ]));
+  });
+
+  it('resumes repair review after enrollment was interrupted without choosing an SSH endpoint', async () => {
+    const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-recipes/src/manifest');
+    const definition = PLUGIN_MANIFEST.contributes.machineRecipes!.find(recipe => recipe.id === REPAIR_ACCESS_RECIPE_REF_V1.recipeId)!;
+    const recipeId = `${REPAIR_ACCESS_RECIPE_REF_V1.pluginId}/${REPAIR_ACCESS_RECIPE_REF_V1.recipeId}`;
+    const view = await mount('proNeedsRepair', null, false, true);
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION,
+      machineRecipesById: { [recipeId]: { id: recipeId, pluginId: REPAIR_ACCESS_RECIPE_REF_V1.pluginId,
+        pluginVersion: PLUGIN_MANIFEST.version, definition } },
+    })));
+    expect(readCurrentAppShellPluginUiProjection({ scope: view.scope, declarationsOnly: true })?.machineRecipesById[recipeId]?.definition.revision)
+      .toBe(REPAIR_ACCESS_RECIPE_REF_V1.revision);
+    homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: true,
+      canControlPower: false, repairPublicKey: 'ssh-ed25519 AAAA' } });
+    homes.answer(view.serverId, '/v1/actions/machines.setup.plan', { select: input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      const request = MachineSetupPlanInputV1Schema.parse(envelope.input);
+      const baseline = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0,
+        sources: [{ kind: 'direct', setup: {} }], exclusions: [], support: [] });
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId,
+        execution: request.mode === 'effects'
+          ? { ok: false, errorCode: 'fixture_stop_after_review', error: 'fixture_stop_after_review' }
+          : { ok: true, result: baseline } } };
+    } });
+    await view.settle(() => expect(view.has('machine-detail.alwaysOn.repairSetup.review')).toBe(true));
+    await act(async () => view.screen.pressByTestIdAsync('machine-detail.alwaysOn.repairSetup.review'));
+    await view.settle(() => expect(view.actionRequests()).toEqual([
+      { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true, requestRepairAccess: true } },
+    ]));
+    const review = await view.settle(() => {
+      const config = vi.mocked(Modal.show).mock.calls.map(([config]) => config).find(config =>
+        'props' in config && config.props && 'onReviewed' in config.props);
+      expect(config).toBeDefined();
+      return config as unknown as Readonly<{ props: { setup: MachineSetupV1; onReviewed: (setup: MachineSetupV1) => void } }>;
+    });
+    const inputItem = review.props.setup.items?.[0];
+    expect(inputItem).toMatchObject({ kind: 'setupRecipe', selection: {
+      ref: REPAIR_ACCESS_RECIPE_REF_V1, inputs: { publicKey: 'ssh-ed25519 AAAA' },
+    } });
+    if (inputItem?.kind !== 'setupRecipe') throw new Error('Expected repair recipe review');
+    expect(inputItem.selection.inputs).toMatchObject({ publicKey: 'ssh-ed25519 AAAA' });
+    expect(inputItem.selection.inputs).not.toHaveProperty('repairTarget.address');
+    expect(homes.requests.filter(request => request.serverUrl === view.serverUrl
+      && request.path === '/v1/actions/machines.setup.plan' &&
+      MachineSetupPlanInputV1Schema.parse(ExternalActionRequestEnvelopeV1Schema.parse(request.input).input).mode === 'effects')).toEqual([]);
+    const reviewedInputs = { publicKey: 'ssh-ed25519 AAAA', repairTarget: {
+      address: 'repair.example', port: 2222 }, administrator: {
+      username: 'operator', host: 'laptop', address: '192.0.2.15' }, sshServiceUnit: 'sshd.service' };
+    const reviewedSetup: MachineSetupV1 = { ...review.props.setup, items: [{ ...inputItem, selection: {
+      ...inputItem.selection, inputs: reviewedInputs,
+    } }] };
+    await act(async () => review.props.onReviewed(reviewedSetup));
+    await view.settle(() => {
+      const effects = homes.requests.filter(request => request.serverUrl === view.serverUrl
+        && request.path === '/v1/actions/machines.setup.plan').map(request =>
+        MachineSetupPlanInputV1Schema.parse(ExternalActionRequestEnvelopeV1Schema.parse(request.input).input))
+        .find(request => request.mode === 'effects');
+      expect(effects?.sources).toMatchObject([{ kind: 'direct', setup: { items: [{ selection: {
+        ref: REPAIR_ACCESS_RECIPE_REF_V1, inputs: reviewedInputs,
+      } }] } }]);
+    });
+  });
+
+  it('keeps linked Machines on the ordinary path when an older Home lacks repair support', async () => {
+    const view = await mount('proEnrolled', null, false, true, false);
+    expect(view.has('machine-detail.alwaysOn.repairSetup.review')).toBe(false);
+    expect(view.has('machine-detail.alwaysOn.repairSetup.ready')).toBe(false);
+    expect(view.actionRequests()).toEqual([]);
+  });
+
+  it('offers repair review when a Remote Host link arrives after enrollment', async () => {
+    const { getRemoteHostCatalogSnapshot } = await import('@/sync/store/settings/remoteHostCatalogSnapshot');
+    const { refreshRemoteHostCatalog } = await import('@/sync/engine/settings/remoteHostCatalogEngine');
+    const view = await mount('proEnrolled');
+    await view.settle(() => expect(getRemoteHostCatalogSnapshot(view.scope)?.catalog.status).toBe('ready'));
+    expect(view.has('machine-detail.alwaysOn.repairSetup.review')).toBe(false);
+    homes.answer(view.serverId, '/v1/account/entity-rows/remote-hosts', { body: {
+      status: 'present', revision: 2, content: { t: 'plain', v: { v: 1, hosts: [{
+        id: 'remote-vps', name: 'VPS', ssh: { target: 'operator@repair.example', port: 2222, authMode: 'agent' },
+        linkedMachineId: 'vps', linkedRelayProfileId: null, createdAt: 1, updatedAt: 2, lastUsedAt: null,
+      }] } },
+    } });
+    await act(async () => refreshRemoteHostCatalog(view.scope));
+    await view.settle(() => expect(view.has('machine-detail.alwaysOn.repairSetup.review')).toBe(true));
+    expect(view.actionRequests()).toEqual([]);
+  });
+
+  it('shows the Home-confirmed repair readiness without another setup prompt', async () => {
+    const view = await mount('proReadyRepair', null, false, true);
+    await view.settle(() => expect(view.has('machine-detail.alwaysOn.repairSetup.ready')).toBe(true));
+    expect(view.has('machine-detail.alwaysOn.repairSetup.review')).toBe(false);
+    expect(view.actionRequests()).toEqual([]);
   });
 
   it('Pro at its limit: the press names the added server, buys it, then enrolls the Machine', async () => {

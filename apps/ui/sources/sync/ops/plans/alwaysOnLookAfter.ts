@@ -30,7 +30,7 @@ import { tLoose } from '@/text';
  * `homeUnsupported` means the check is not one the Home can run.
  */
 export type AlwaysOnLookAfterOutcome =
-    | Readonly<{ kind: 'done' }>
+    | Readonly<{ kind: 'done'; repairPublicKey?: string }>
     | Readonly<{ kind: 'checkout' }>
     | Readonly<{ kind: 'checkoutUnavailable' }>
     | Readonly<{ kind: 'capacityPending' }>
@@ -118,8 +118,9 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
     offer: AlwaysOnOffer;
     machineId: string;
     enabled: boolean;
+    requestRepairAccess?: boolean;
 }>): Promise<AlwaysOnLookAfterOutcome> {
-    const { scope, offer, machineId, enabled } = params;
+    const { scope, offer, machineId, enabled, requestRepairAccess } = params;
     if (offer.kind === 'unavailable') return refused(null);
     let addedServer = false;
     try {
@@ -135,16 +136,17 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
             }
         }
         let set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
-            input: { machineId, enabled }, outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
+            input: { machineId, enabled, ...(enabled && requestRepairAccess ? { requestRepairAccess: true } : {}) }, outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
         if (enabled && set.kind === 'failed' && set.failure.code === 'terms_acceptance_required') {
             const accepted = await requestHostedTermsAcceptance(undefined,
                 tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'));
             if (!accepted) return refused(set.failure);
             set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
-                input: { machineId, enabled, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+                input: { machineId, enabled, ...(enabled && requestRepairAccess ? { requestRepairAccess: true } : {}), termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
                 outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
         }
-        if (set.kind === 'succeeded') return DONE;
+        if (set.kind === 'succeeded') return set.value.repairPublicKey
+            ? { kind: 'done', repairPublicKey: set.value.repairPublicKey } : DONE;
         // The subscription grew, but the Home raises capacity only once its signed webhook lands: a press, not a limit.
         return addedServer && set.failure.code === 'managed_server_limit' ? CAPACITY_PENDING : refused(set.failure);
     } catch (error) {

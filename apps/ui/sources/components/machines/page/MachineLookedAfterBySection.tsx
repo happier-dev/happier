@@ -30,7 +30,7 @@ export function MachineLookedAfterBySection(props: Readonly<{
     const machine = React.useMemo(() => ({ id: props.machineId, name: props.machineName, online: props.online, provider: props.provider }),
         [props.machineId, props.machineName, props.online, props.provider]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.serverId, machine, disabled: busy || props.accountScope === null,
-        testID: 'machine-detail.alwaysOn', presentation: 'rows' });
+        scope: props.accountScope, testID: 'machine-detail.alwaysOn', presentation: 'rows' });
     const { accountScope } = props;
     const { apply } = alwaysOn;
     const onApply = React.useCallback(async () => {
@@ -58,6 +58,7 @@ export function MachineLookedAfterBySection(props: Readonly<{
                 <View style={styles.body}>
                     {alwaysOn.field}
                     {alwaysOn.notice}
+                    {alwaysOn.repairSetup}
                     {alwaysOn.changed && !alwaysOn.waitsForPurchase ? (
                         <View testID="machine-detail.alwaysOn.footer" style={styles.footer}>
                             {charge ? (

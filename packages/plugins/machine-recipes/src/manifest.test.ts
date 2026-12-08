@@ -19,9 +19,10 @@ it('offers repair access only through a locked account and one fixed reboot comm
   const declaration = parsed.manifest.contributes.machineRecipes?.find(recipe => recipe.id === 'repair-access');
   expect(declaration).toBeDefined();
   const recipe = MachineRecipeV1Schema.parse(declaration);
+  expect(recipe.revision).toBe('2');
   const inputs = { publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
     previousPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
-    connection: { host: 'repair-host', address: '192.0.2.1' },
+    repairTarget: { address: 'repair-host', port: 22 },
     administrator: { username: 'operator', host: 'repair-host', address: '192.0.2.2' },
     sshServiceUnit: 'ssh.service' };
   const resolved = recipe.steps.map(step => resolveMachineRecipeStepInputsV1(step, inputs));
@@ -31,12 +32,12 @@ it('offers repair access only through a locked account and one fixed reboot comm
       content: { kind: 'literal', value: expect.stringContaining('restrict,command="/opt/happier/bin/happier-repair" ssh-ed25519 ') } }),
     expect.objectContaining({ kind: 'file', path: '/opt/happier/bin/happier-repair', owner: 'root', mode: 0o755 }),
     expect.objectContaining({ kind: 'file', path: '/etc/ssh/sshd_config.d/00-happier-repair.conf', owner: 'root',
-      validate: { kind: 'sshd', contexts: expect.arrayContaining([
+      validate: expect.objectContaining({ kind: 'sshd', publicHostKeyEvidence: true, contexts: expect.arrayContaining([
         expect.objectContaining({ user: 'happier-repair', expected: expect.objectContaining({
           forcecommand: '/opt/happier/bin/happier-repair', authorizedkeysfile: '/etc/ssh/happier-repair-keys/happier-repair',
           passwordauthentication: 'no', permittty: 'no', disableforwarding: 'yes',
         }) }),
-      ]) } }),
+      ]) }) }),
   ]));
   const command = resolved.find(step => step.id === 'repair-script');
   if (command?.kind !== 'file' || command.content?.kind !== 'literal') throw new Error('Missing fixed repair command');
