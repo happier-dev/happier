@@ -841,6 +841,11 @@ export type AgentDeferredStartupEligibilityInputV1 = Readonly<{
  */
 export type AgentSessionStartupContributionV1 = Readonly<{
   shouldUseDeferredBootstrap(input: AgentDeferredStartupEligibilityInputV1): boolean;
+  /** Opts into controller launch with only the supplied Session WorkspaceSource tools. */
+  resolveControllerWorkspaceToolPolicy?(toolNames: readonly string[]): Readonly<{
+    allowedTools: readonly string[];
+    unlistedTools: 'deny';
+  }>;
 }>;
 
 /**

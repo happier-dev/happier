@@ -1,5 +1,6 @@
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CommandHandler } from '@/cli/commandRegistry';
+import type { AgentSessionStartupContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
 import type {
   BackendTargetRefV1,
@@ -248,6 +249,8 @@ export type AgentCatalogEntry = Readonly<{
    * The host retains API/session initialization, buffering, attachment, and cleanup.
    */
   shouldUseDeferredSessionStartup?: (params: ProviderDeferredSessionStartupParams) => boolean;
+  resolveControllerWorkspaceToolPolicy?: (toolNames: readonly string[]) =>
+    ReturnType<NonNullable<AgentSessionStartupContributionV1['resolveControllerWorkspaceToolPolicy']>> | undefined;
   /**
    * Optional daemon spawn hooks for this agent.
    *

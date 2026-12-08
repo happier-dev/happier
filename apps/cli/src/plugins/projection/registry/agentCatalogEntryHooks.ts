@@ -114,11 +114,17 @@ export function projectAgentDaemonSpawnHooksCatalogEntry(
 export function projectAgentSessionStartupCatalogEntry(params: Readonly<{
     sessionStartup: AgentSessionStartupContributionV1;
     isCurrent(): boolean;
-}>): Pick<ResolvedCatalogEntry, 'shouldUseDeferredSessionStartup'> {
+}>): Pick<ResolvedCatalogEntry, 'shouldUseDeferredSessionStartup' | 'resolveControllerWorkspaceToolPolicy'> {
+    const resolveControllerWorkspaceToolPolicy = params.sessionStartup.resolveControllerWorkspaceToolPolicy;
     return Object.freeze({
         shouldUseDeferredSessionStartup: (input) => (
             params.isCurrent() && params.sessionStartup.shouldUseDeferredBootstrap(input)
         ),
+        ...(resolveControllerWorkspaceToolPolicy ? {
+            resolveControllerWorkspaceToolPolicy: (toolNames: readonly string[]) => (
+                params.isCurrent() ? resolveControllerWorkspaceToolPolicy(toolNames) : undefined
+            ),
+        } : {}),
     });
 }
 

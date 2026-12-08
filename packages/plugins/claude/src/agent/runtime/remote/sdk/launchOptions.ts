@@ -65,7 +65,6 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
             ...advancedOptions,
             allowedTools: params.allowedTools, unlistedTools: params.unlistedTools,
             settingSources: params.unlistedTools === 'deny' && !state.hookPluginDir ? [] : params.settingSources,
-            ...(params.unlistedTools === 'deny' ? { strictMcpConfig: true } : {}),
             ...(params.startupInstructions ? { appendSystemPrompt: params.startupInstructions, appendSystemPromptFile: true } : {}),
         },
     };

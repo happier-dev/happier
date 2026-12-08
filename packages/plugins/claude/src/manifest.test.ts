@@ -206,6 +206,8 @@ describe('Claude plugin manifest', () => {
     expect(agentId).toBe('claude');
     expect(factory).toBeTypeOf('function');
     expect(options.sessionStartup.shouldUseDeferredBootstrap).toBeTypeOf('function');
+    expect(options.sessionStartup.resolveControllerWorkspaceToolPolicy?.(['daemon_filesystem_read_file', 'workspace_files_exec']))
+      .toEqual({ allowedTools: ['mcp__happier__daemon_filesystem_read_file', 'mcp__happier__workspace_files_exec'], unlistedTools: 'deny' });
     expect(options.terminalPromptSubmitVerification.shouldVerifyAfterSubmit).toBeTypeOf('function');
     expect(options.terminalPromptSubmitVerification.verifyAfterSubmit).toBeTypeOf('function');
     expect(options).not.toHaveProperty('releasedOverridesCacheV1');

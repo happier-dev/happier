@@ -308,6 +308,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
       expect(settings.permissions.deny).toContain('REPL');
       expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+      expect(args).toContain('--strict-mcp-config');
       expect(args).not.toContain('--allow-dangerously-skip-permissions');
       const pluginFiles = hooks.service.createPluginDir.mock.calls[0]?.[0].files ?? [];
       const installedHooks = pluginFiles.find((file: { path: string }) => file.path === 'hooks/hooks.json')?.json;

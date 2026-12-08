@@ -78,6 +78,13 @@ function projectClaudeNativeToolRules(allowedTools: readonly string[], confined 
   return { builtins: [...builtins], rules };
 }
 
+export function resolveClaudeControllerWorkspaceToolPolicy(toolNames: readonly string[]) {
+  return {
+    allowedTools: toolNames.map((toolName) => formatMcpToolWireNameV1('happier', toolName)),
+    unlistedTools: 'deny' as const,
+  };
+}
+
 /** Native availability only; argument/path decisions stay with the host permission owner. */
 export function resolveClaudeNativeToolPolicyArgs(
   args: readonly string[],
@@ -88,7 +95,7 @@ export function resolveClaudeNativeToolPolicyArgs(
   }
   const managedFlags = new Set(['--tools', '--allowedTools', '--allowed-tools', '--permission-mode',
     '--permission-prompt-tool', '--permission-prompts']);
-  const booleanFlags = new Set(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions']);
+  const booleanFlags = new Set(['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--strict-mcp-config']);
   const confinedArgs: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -105,7 +112,7 @@ export function resolveClaudeNativeToolPolicyArgs(
   // --tools is a native allow-only list of built-in names, including an empty list.
   // Preserve scoped arguments while using native names; PreToolUse enforces scope.
   const { builtins, rules } = projectClaudeNativeToolRules(policy.allowedTools ?? [], true);
-  return [...confinedArgs, '--tools', builtins.join(','), '--allowedTools', rules.join(','),
+  return [...confinedArgs, '--strict-mcp-config', '--tools', builtins.join(','), '--allowedTools', rules.join(','),
     '--permission-mode', 'dontAsk'];
 }
 

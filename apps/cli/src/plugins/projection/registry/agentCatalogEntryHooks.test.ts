@@ -352,7 +352,7 @@ describe('Agent registration catalog projections', () => {
     const supportsVendorResume = vi.fn(() => true);
     let current = true;
     const startup = projectAgentSessionStartupCatalogEntry({
-      sessionStartup: { shouldUseDeferredBootstrap },
+      sessionStartup: { shouldUseDeferredBootstrap, resolveControllerWorkspaceToolPolicy: () => ({ allowedTools: [], unlistedTools: 'deny' }) },
       isCurrent: () => current,
     });
     const resume = projectAgentExperimentalVendorResumeSupportCatalogEntry({
@@ -372,9 +372,11 @@ describe('Agent registration catalog projections', () => {
     const supportsResume = await resume.getVendorResumeSupport?.();
 
     expect(startup.shouldUseDeferredSessionStartup?.(input)).toBe(true);
+    expect(startup.resolveControllerWorkspaceToolPolicy?.([])).toEqual({ allowedTools: [], unlistedTools: 'deny' });
     expect(supportsResume?.({ agentRuntimeSelection: { mode: 'acp' } })).toBe(true);
     current = false;
     expect(startup.shouldUseDeferredSessionStartup?.(input)).toBe(false);
+    expect(startup.resolveControllerWorkspaceToolPolicy?.([])).toBeUndefined();
     expect(supportsResume?.({ agentRuntimeSelection: { mode: 'acp' } })).toBe(false);
     expect(shouldUseDeferredBootstrap).toHaveBeenCalledTimes(1);
     expect(supportsVendorResume).toHaveBeenCalledTimes(1);

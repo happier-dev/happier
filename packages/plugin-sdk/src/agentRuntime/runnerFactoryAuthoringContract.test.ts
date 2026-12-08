@@ -226,7 +226,7 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
     expectTypeOf<NonNullable<AgentRuntimeRegistrationOptions['sessionStartup']>>()
       .toEqualTypeOf<AgentSessionStartupContributionV1>();
     expectTypeOf<keyof AgentSessionStartupContributionV1>()
-      .toEqualTypeOf<'shouldUseDeferredBootstrap'>();
+      .toEqualTypeOf<'shouldUseDeferredBootstrap' | 'resolveControllerWorkspaceToolPolicy'>();
     expectTypeOf<keyof AgentDeferredStartupEligibilityInputV1>().toEqualTypeOf<
       | 'startedBy'
       | 'startingMode'

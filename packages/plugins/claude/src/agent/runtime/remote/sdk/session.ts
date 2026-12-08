@@ -927,7 +927,7 @@ export function createClaudeAgentSdkTurnOperations(
     let contextUsageRefreshPromise: Promise<boolean> | null = null;
     const noTools = params.unlistedTools === 'deny' && params.allowedTools?.length === 0;
     const noToolsLaunchOptions = noTools
-        ? { tools: [], allowedTools: [], unlistedTools: 'deny' as const, strictMcpConfig: true }
+        ? { tools: [], allowedTools: [], unlistedTools: 'deny' as const }
         : null;
     const mcpServers = noTools ? undefined : params.mcpServers;
     // Claude Code's non-interactive SDK omits interaction tools such as AskUserQuestion unless
@@ -2608,7 +2608,6 @@ export function createClaudeAgentSdkTurnOperations(
                                 ...(currentProviderModel ? { providerModel: currentProviderModel } : {}) }),
                             ...buildClaudePermissionModeArgs(currentPermissionMode),
                             ...terminalMcpConfig.args,
-                            ...(noToolsLaunchOptions ? ['--strict-mcp-config'] : []),
                         ],
                         interactionKind: 'interactive_terminal',
                         launchEnv: params.launchEnv,

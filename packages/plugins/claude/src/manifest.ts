@@ -37,6 +37,7 @@ import {
   resolveClaudeDaemonSpawnPrerequisites,
 } from './agent/lifecycle/spawnHooks.js';
 import { shouldUseClaudeDeferredBootstrap } from './agent/lifecycle/deferredStartup.js';
+import { resolveClaudeControllerWorkspaceToolPolicy } from './agent/runtime/launchSettings.js';
 import { readClaudeMcpConfigServers } from './agent/mcp/configServers.js';
 import {
   CLAUDE_PROVIDER_BINDING_ADAPTER_V1,
@@ -592,6 +593,7 @@ export const CLAUDE_PLUGIN = definePlugin({
       terminalPromptSubmitVerification: createClaudePromptSubmitVerificationPolicy(),
       sessionStartup: {
         shouldUseDeferredBootstrap: shouldUseClaudeDeferredBootstrap,
+        resolveControllerWorkspaceToolPolicy: resolveClaudeControllerWorkspaceToolPolicy,
       },
       providerBinding: CLAUDE_PROVIDER_BINDING_ADAPTER_V1,
       sessionRunnerFactory: {
