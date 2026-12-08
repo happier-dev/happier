@@ -111,6 +111,8 @@ export type AutomationRefreshOptions = Readonly<{
     runsOnly?: true;
     /** Targeted Automation id when a Run update identifies one; null means a direct Workflow Run without an Automation. */
     automationId?: string | null;
+    /** Targeted Automation ids when a Run-summary page updates multiple Automations without definition changes. */
+    automationIds?: readonly string[];
     /** Highest AccountChange cursor this refresh must cover. */
     maxCursor?: number;
 }>;

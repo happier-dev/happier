@@ -154,7 +154,7 @@ async function publishCurrentViews(params: Parameters<typeof publishSessionCurre
         await Promise.all(recipientCursors
             .filter(({ accountId }) => publishesSessionCurrentViewForAccount(source, accountId))
             .map(async ({ accountId, cursor }) => {
-                eventRouter.emitUpdate({
+                await eventRouter.emitUpdate({
                     userId: accountId,
                     payload: buildUpdateSessionUpdate(
                         sessionId,
@@ -165,7 +165,9 @@ async function publishCurrentViews(params: Parameters<typeof publishSessionCurre
                         source.runtimeProjection,
                     ),
                     recipientFilter: { type: "all-interested-in-session", sessionId },
-                    skipSenderConnection: params.skipSenderConnection,
+                    ...(params.skipSenderConnection && accountId === params.skipSenderConnection.userId
+                        ? { skipSenderConnection: params.skipSenderConnection }
+                        : {}),
                 });
             }));
         return { ok: true };
@@ -215,7 +217,7 @@ async function publishCurrentViews(params: Parameters<typeof publishSessionCurre
     }
 
     await Promise.all(publications.map(async ({ accountId, cursor, projection }) => {
-        eventRouter.emitUpdate({
+        await eventRouter.emitUpdate({
             userId: accountId,
             payload: buildSessionMetadataRecipientUpdate(
                 sessionId,
@@ -226,6 +228,9 @@ async function publishCurrentViews(params: Parameters<typeof publishSessionCurre
                 ...(source.changed ? [source.changed] as const : []),
             ),
             recipientFilter: { type: "all-interested-in-session", sessionId },
+            ...(params.skipSenderConnection && accountId === params.skipSenderConnection.userId
+                ? { skipSenderConnection: params.skipSenderConnection }
+                : {}),
         });
     }));
     return { ok: true };

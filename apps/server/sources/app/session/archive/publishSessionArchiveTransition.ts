@@ -40,7 +40,7 @@ export async function publishSessionArchiveTransition(
             undefined,
             projection.value,
         );
-        eventRouter.emitUpdate({
+        await eventRouter.emitUpdate({
             userId: accountId,
             payload,
             recipientFilter: {

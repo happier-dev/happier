@@ -15,7 +15,7 @@ import { runTasksWithLimit } from './runTasksWithLimit';
 import { materializeProjectAccountRowPage } from './projectAccountRowPage';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { canonicalSessionDraftAddressV2, type SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1, readAutomationRunSummaryAutomationIdV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { log } from '@/log';
 
 export type TodoSocketUpdate = Readonly<{
@@ -275,12 +275,35 @@ export async function applyPlannedChangeActions(params: {
     if (planned.invalidate.automations) {
         const automationChanges = planned.changes.filter(change => change.kind === 'automation');
         // The canonical status writer names this sentinel and never writes Runs.
+        // Run-summary rows update only the named Automation Run windows and never alter definitions.
         // Unknown, mixed and ordinary Automation ids retain the full recovery read.
         const summariesOnly = automationChanges.length > 0
             && automationChanges.every(change => change.entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID);
+        const runSummaryAutomationIds = !summariesOnly && automationChanges.length > 0
+            ? (() => {
+                const ids = new Set<string>();
+                for (const change of automationChanges) {
+                    const automationId = readAutomationRunSummaryAutomationIdV1(change.entityId);
+                    if (automationId === null) return null;
+                    ids.add(automationId);
+                }
+                return [...ids].sort();
+            })()
+            : null;
         const maxCursor = automationChanges.reduce((max, change) => Math.max(max, change.cursor), 0);
-        const options: AutomationRefreshOptions | undefined = summariesOnly || maxCursor > 0
-            ? { ...(summariesOnly ? { summariesOnly: true as const } : {}), ...(maxCursor > 0 ? { maxCursor } : {}) }
+        const options: AutomationRefreshOptions | undefined = summariesOnly || runSummaryAutomationIds || maxCursor > 0
+            ? {
+                ...(summariesOnly ? { summariesOnly: true as const } : {}),
+                ...(runSummaryAutomationIds
+                    ? {
+                        runsOnly: true as const,
+                        ...(runSummaryAutomationIds.length === 1
+                            ? { automationId: runSummaryAutomationIds[0]! }
+                            : { automationIds: runSummaryAutomationIds }),
+                    }
+                    : {}),
+                ...(maxCursor > 0 ? { maxCursor } : {}),
+            }
             : undefined;
         tasks.push(() => params.invalidate.automations?.(options) ?? Promise.resolve());
     }

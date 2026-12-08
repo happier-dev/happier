@@ -150,7 +150,7 @@ export async function emitPendingChanged(params: {
     const results = await Promise.allSettled(params.recipientCursors.map(async ({ accountId, cursor }) => {
         const projection = projectSessionTranscriptPublicationPendingProjection(rawProjection, session, accountId);
         if (projection.kind === 'suppress') return;
-        eventRouter.emitUpdate({
+        await eventRouter.emitUpdate({
             userId: accountId,
             payload: buildPendingChangedUpdate(
                 { sessionId: params.sessionId, ...projection.value,

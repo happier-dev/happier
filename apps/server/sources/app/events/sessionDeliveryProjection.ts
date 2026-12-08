@@ -70,13 +70,57 @@ function isMessageUpdateAppend(value: unknown): value is Readonly<{ content: unk
     return Number.isSafeInteger(updatedAt) && Number.isSafeInteger(length) && (length as number) >= 0;
 }
 
+const VIEWER_ONLY_SESSION_UPDATE_KEYS = new Set(['t', 'id', 'sid', 'viewer', 'lastViewedSessionSeq']);
+
+function isScopedRpcSocket(data: Socket['data']): boolean {
+    return data.clientType === 'user-scoped' && data.clientPurpose === 'scoped-rpc';
+}
+
+function isNonSyncSessionScopedSocket(data: Socket['data']): boolean {
+    return data.clientType === 'session-scoped' && data.clientPurpose !== 'sync';
+}
+
+function isViewerOnlySessionUpdatePayload(payload: Readonly<Record<string, unknown>>): boolean {
+    const body = payload.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    const record = body as Readonly<Record<string, unknown>>;
+    if (record.t !== 'update-session') return false;
+    let hasViewerField = false;
+    for (const [key, value] of Object.entries(record)) {
+        if (value === undefined) continue;
+        if (!VIEWER_ONLY_SESSION_UPDATE_KEYS.has(key)) return false;
+        if (key === 'viewer' || key === 'lastViewedSessionSeq') hasViewerField = true;
+    }
+    return hasViewerField;
+}
+
 /**
  * Whether this socket reads this Session delivery at all. Decided before the per-socket
  * access decision, so a socket with no reader costs neither an admission nor an emit.
  */
 export function socketConsumesSessionDelivery(data: Socket['data'], eventName: SocketRoomEventName, payload: unknown): boolean {
-    if (eventName !== 'ephemeral' || !payload || typeof payload !== 'object') return true;
-    return (payload as Readonly<Record<string, unknown>>).type !== 'session-personal-event' || consumesSessionPersonalEvents(data);
+    if (!payload || typeof payload !== 'object') return true;
+    const record = payload as Readonly<Record<string, unknown>>;
+    if (eventName === 'update') {
+        if (isNonSyncSessionScopedSocket(data) && isViewerOnlySessionUpdatePayload(record)) return false;
+        return true;
+    }
+    if (eventName !== 'ephemeral') return true;
+    // The pooled UI RPC carrier only invokes rpc-call and never consumes Session ephemerals.
+    if (isScopedRpcSocket(data)) return false;
+    if (isLiveTranscriptSegmentDelivery(eventName, payload)) {
+        const sessionId = record.sessionId;
+        if (typeof sessionId === 'string' && sessionId.length > 0) {
+            const event = record.type === 'transcript-stream-segment' ? 'checkpoint' : 'delta';
+            return classifySessionEventDelivery({ event, consumption: readSessionSocketConsumption(data, sessionId) }).delivery !== 'skip';
+        }
+    }
+    const type = record.type;
+    if (type === 'session-personal-event') return consumesSessionPersonalEvents(data);
+    if (type === 'session-draft-updated' || type === 'session-draft-v2-updated') {
+        return !isNonSyncSessionScopedSocket(data);
+    }
+    return true;
 }
 
 /** Project content demand using the same current Session snapshot as delivery admission. */

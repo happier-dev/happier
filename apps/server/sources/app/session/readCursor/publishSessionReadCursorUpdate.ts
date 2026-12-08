@@ -31,7 +31,7 @@ export async function publishSessionReadCursorUpdate(params: Readonly<{
                 viewer,
             },
         );
-        eventRouter.emitUpdate({
+        await eventRouter.emitUpdate({
             userId: params.accountId,
             payload,
             recipientFilter: { type: "all-interested-in-session", sessionId: params.sessionId },
