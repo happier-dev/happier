@@ -1,4 +1,17 @@
 # Plugin platform and SDK ownership
+
+## Plugin flow sheet presentation (unreleased 0.3)
+
+Plugin UI's additive `FlowSheet` component delegates to the optional
+`renderFlowSheet` presentation-host binding. The app binds it to `CustomModal`
+and its real `ModalCardFrame`, retaining the host's question head, medium width,
+per-step content fit, phone bottom sheet, footer and BaseModal dismissal/focus
+owners. No plugin-owned sheet or browser Back handler is introduced. Hosts
+without the binding render the open head, body and footer in place. This adds
+no Host API method, runtime ABI version or wire epoch; matching development
+hosts and Plugin UI builds supply the modal presentation. Generated Plugin UI
+API records remain the public export authority. See the
+[authoring guide](../apps/docs/content/docs/plugins/ui/react-native.mdx#open-a-flow-sheet-03-development).
 ### Database capture development source
 
 The public Plugin UI `LogLine` owns row presentation for native service

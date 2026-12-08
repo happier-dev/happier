@@ -3,6 +3,7 @@ import { useCollectionShownFieldKeys } from '@/components/ui/lists/collection/us
 import type { HappierCodeEditorRequest } from '@happier-dev/plugin-ui/presentation';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { PluginModalCardFooterSlotContext } from './pluginModalCardFooterSlot';
+import { PluginFlowSheet } from './PluginFlowSheet';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import type { PluginSurfaceActionControls } from './pluginSurfaceActionControls';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -631,6 +632,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     useModalCardPhoneSheet() {
         return useIsBottomSheet();
+    },
+    renderFlowSheet(input: import('@happier-dev/plugin-ui/components').FlowSheetProps) {
+        return <PluginFlowSheet {...input} />;
     },
     useModalCardFooterSlot() {
         return React.useContext(PluginModalCardFooterSlotContext);

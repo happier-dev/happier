@@ -440,6 +440,8 @@ export type PluginUiPresentationHost = Readonly<{
   renderHorizontalScrollEdgeMask?(input: import('../components/HorizontalScrollEdgeMask.js').HorizontalScrollEdgeMaskProps): ReactNode;
   /** Hook into the containing card's existing phone-sheet binding. */
   useModalCardPhoneSheet?(): boolean;
+  /** The incumbent host modal; absent, FlowSheet renders its open content in place. */
+  renderFlowSheet?(input: import('../components/FlowSheet.js').FlowSheetProps): ReactElement | null;
   /**
    * The containing host card's footer, when that card hosts a plugin form: footer actions placed here stay pinned
    * beside the card's edge instead of scrolling with the form. Null where the card keeps its own footer.

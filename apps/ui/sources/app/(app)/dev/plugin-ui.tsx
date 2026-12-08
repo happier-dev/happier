@@ -52,6 +52,7 @@ import {
 import { CountedDisclosureItem as PluginCountedDisclosureItem } from '@happier-dev/plugin-ui/components';
 import { PluginCheckboxSpecimen } from '@/components/dev/pluginUi/CheckboxSpecimen';
 import { ReviewPublicationSheetSpecimen } from '@/components/dev/pluginUi/ReviewPublicationSheetSpecimen';
+import { FlowSheetSpecimen } from '@/components/dev/pluginUi/FlowSheetSpecimen';
 import {
     HappierBadge,
     HappierBanner,
@@ -484,6 +485,9 @@ function PluginStateSamples() {
             </Sample>
             <Sample title="Plugin ReviewPublicationSheet">
                 <ReviewPublicationSheetSpecimen />
+            </Sample>
+            <Sample title="Plugin and core flow sheets">
+                <FlowSheetSpecimen />
             </Sample>
             <PluginActionSamples />
             <PluginExpandedSamples />

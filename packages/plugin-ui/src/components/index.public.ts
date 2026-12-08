@@ -165,6 +165,7 @@ export { Icon, type IconName, type IconProps } from './Icon.js';
 export * from './Image.js';
 export { MotionFeedback, type MotionFeedbackProps } from './MotionFeedback.js';
 export { ModalHeader, type ModalHeaderProps } from './ModalHeader.js';
+export { FlowSheet, type FlowSheetProps } from './FlowSheet.js';
 export * from './StoredImage.js';
 export { PassiveDocument, type PassiveDocumentProps } from './PassiveDocument.js';
 export * from './Layout.js';

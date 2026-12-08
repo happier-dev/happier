@@ -340,6 +340,8 @@ Declaration: `dist/index.d.ts`
 - type `FloatingFramePictureProps` from `dist/index.d.ts`
 - type `FloatingFrameProps` from `dist/index.d.ts`
 - type `FloatingFrameRectChange` from `dist/index.d.ts`
+- value `FlowSheet` from `dist/index.d.ts`
+- type `FlowSheetProps` from `dist/index.d.ts`
 - value `FollowPolicyEditor` from `dist/index.d.ts`
 - type `FollowPolicyEditorDelivery` from `dist/index.d.ts`
 - type `FollowPolicyEditorEvent` from `dist/index.d.ts`
@@ -2451,6 +2453,8 @@ Declaration: `dist/components/index.d.ts`
 - type `FloatingFramePictureProps` from `dist/components/index.d.ts`
 - type `FloatingFrameProps` from `dist/components/index.d.ts`
 - type `FloatingFrameRectChange` from `dist/components/index.d.ts`
+- value `FlowSheet` from `dist/components/index.d.ts`
+- type `FlowSheetProps` from `dist/components/index.d.ts`
 - value `FollowPolicyEditor` from `dist/components/index.d.ts`
 - type `FollowPolicyEditorDelivery` from `dist/components/index.d.ts`
 - type `FollowPolicyEditorEvent` from `dist/components/index.d.ts`

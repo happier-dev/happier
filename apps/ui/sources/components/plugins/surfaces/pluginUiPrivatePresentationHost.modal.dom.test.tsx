@@ -361,6 +361,65 @@ function popoverElementProps(element: React.ReactNode): Record<string, unknown> 
 }
 
 describe('plugin private presentation carrier in BaseModal', () => {
+    it.each([1440, 390])('opens a plugin flow at %s in the real host frame and dismisses through Escape and Back', async (width) => {
+        const { FlowSheet } = await import('@happier-dev/plugin-ui/components');
+        const { PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
+        const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+        const { Dimensions } = await import('react-native');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        const { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport } = await import('@/components/appShell/workspace/workspaceBrowserTransport');
+        const { hasBrowserBackLayer, dispatchBrowserBackToLayerStack } = await import('@/keyboard/escape');
+        const originalHref = window.location.href;
+        let nextId = 0;
+        const transport = createWorkspaceBrowserTransport({ history: window.history, getHref: () => window.location.pathname,
+            accept: () => true, mirror: () => {}, createId: () => `plugin-flow:${++nextId}` });
+        const binding = { ...transport, hasBrowserBackLayer, dispatchBrowserBackToLayerStack };
+        const unbind = bindWorkspaceBrowserHistory(binding);
+        transport.enterHref('/before-plugin-flow', true);
+        transport.enterHref('/plugin-flow', false);
+        const host = createPluginUiPrivatePresentationHost(undefined);
+        function Placement() { return <span data-testid="flow-placement">{host.useModalCardPhoneSheet() ? 'sheet' : 'card'}</span>; }
+        const close = vi.fn();
+        function PluginSurface() {
+            const [open, setOpen] = React.useState(false);
+            return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(createSurfaceContext())} presentationHost={host}>
+                <button data-testid="flow-open" onClick={() => setOpen(true)}>Open flow</button>
+                <FlowSheet open={open} onOpenChange={(value) => { close(value); setOpen(value); }} title="Connect a source?" screenKey="source"
+                    footer={<button data-testid="flow-submit">Connect</button>} testID="plugin-flow">
+                    <input aria-label="Source name" /><Placement />
+                </FlowSheet>
+            </PluginUiHostPresentationScope>;
+        }
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(<PluginSurface />));
+            const opener = container.querySelector<HTMLButtonElement>('[data-testid="flow-open"]')!;
+            await act(async () => { opener.focus(); opener.click(); });
+            const dialog = document.querySelector('[role="dialog"]');
+            expect(dialog?.querySelector('[data-testid="plugin-flow"]')).not.toBeNull();
+            expect(dialog?.textContent).toContain('Connect a source?');
+            expect(dialog?.querySelector('[data-testid="modal-card-footer"] [data-testid="flow-submit"]')).not.toBeNull();
+            await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+            expect(close).toHaveBeenCalledWith(false);
+            expect(dialog?.querySelector('[data-testid="flow-placement"]')?.textContent).toBe(width === 390 ? 'sheet' : 'card');
+            await vi.waitFor(() => expect(document.querySelector('[data-testid="plugin-flow"]')).toBeNull());
+            close.mockClear();
+            await act(async () => opener.click());
+            window.history.back();
+            await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false));
+            await vi.waitFor(() => expect(document.querySelector('[data-testid="plugin-flow"]')).toBeNull());
+            expect(window.location.pathname).toBe('/plugin-flow');
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            unbind();
+            dimensions.mockRestore();
+            window.history.replaceState(null, '', originalHref);
+        }
+    });
+
     it.each([false, true])('reports bottom-sheet placement %s when dismissal is unavailable', async (isBottomSheet) => {
         const host = createPluginUiPrivatePresentationHost(undefined);
         const hook = await renderHook(() => ({
