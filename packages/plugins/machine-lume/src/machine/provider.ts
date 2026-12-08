@@ -3,7 +3,7 @@ import type {
   MachineProvisionerObservationV1, MachineProvisionerOptionsResultV1,
   MachineProvisionerPowerResultV1, MachineProvisionerNativeCauseV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { observeMachineProvisionerNativeRead } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, observeMachineProvisionerNativeRead } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { LumeCacheState, LumeNativeClient, LumeNativeInspection } from './nativeClient.js';
 import { LumeLaunchV1Schema, LumeResourceV1Schema, LumeNativeOperationV1Schema, LumeOptionsInputV1Schema, resolveLumeOptionsImageCandidate, type LumeResourceV1, type LumeLaunchV1, type LumeNativeOperationV1 } from './schemas.js';
@@ -210,7 +210,10 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
       }
       if (!locations.locations.some(location => location.name === launch.storage)) return { kind: 'rejected', code: 'invalid_request' };
       if (launch.image.kind === 'prepared') {
-        const cloned = await native.clone({ storage: launch.image.storage, vmName: launch.image.vmName }, nativeIdentity(resource), signal);
+        const source = { storage: launch.image.storage, vmName: launch.image.vmName };
+        const prepared = await native.inspect(source, signal);
+        if (prepared.kind === 'absent') return { kind: 'rejected', code: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 };
+        const cloned = await native.clone(source, nativeIdentity(resource), signal);
         if (cloned.kind !== 'clone-accepted') return pending(resource, nativeCauseOf(cloned));
         return configureAndStart(launch, resource, await native.inspect(nativeIdentity(resource), signal));
       }

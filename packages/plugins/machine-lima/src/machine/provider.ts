@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
 import type { LimaCommandResult, LimaExecutor, LimaInstance } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
 import type { MachineProvisionerOptionsResultV1, MachineProvisionerSizeV1, MachineProvisionerResizeResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { observeMachineProvisionerNativeRead, MachineProvisionerSizeV1Schema, projectMachineProvisionerActionFailure, MACHINE_PROVISIONER_CLOUD_SSH_USER } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { observeMachineProvisionerNativeRead, MachineProvisionerSizeV1Schema, projectMachineProvisionerActionFailure, MACHINE_PROVISIONER_CLOUD_SSH_USER, MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { LimaGuestMountsSchema, LimaLaunchSchema, LimaOptionsInputSchema, LimaResourceSchema } from './schemas.js';
 import type { LimaLaunch, LimaResource } from './schemas.js';
 import { machinePresentationLabel } from '../ui/translations.js';
@@ -321,9 +321,9 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
           }
           if (sourceResult.status === 'rejected') throw sourceResult.reason;
           const source = sourceResult.value;
-          if (!source?.ready) return { kind: 'rejected' as const, code: 'lima_preparation_incomplete' as const };
           if (existingResult.status === 'rejected') throw existingResult.reason;
           if (existingResult.value) return { kind: 'rejected' as const, code: 'resource_mismatch' as const };
+          if (!source?.ready) return { kind: 'rejected' as const, code: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 };
           // Lima 2.2.1 clone requires a stopped source and refuses an existing
           // destination. Only our clean build can supply this source identity.
           const cloned = await runLimaCommand({ executor, store: expected.store, instance: expected.instance, interactive: true,

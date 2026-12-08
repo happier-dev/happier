@@ -70,6 +70,7 @@ export const LIMA_MACHINE_PROVISIONER = {
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file', stream: 'stream' },
   preparation: { inputSchema: LimaPreparationInputSchema.jsonSchema, artifactSchema: LimaPreparedArtifactSchema.jsonSchema,
     nativeOperationSchema: LimaPreparationOperationSchema.jsonSchema, artifactLaunchPath: 'launch',
+    defaultOnFirstUse: 'background',
     actions: { build: 'prepare-build', inspect: 'prepare-inspect', destroy: 'prepare-destroy' } },
 } satisfies MachineProvisionerAuthorDefinitionV1;
 

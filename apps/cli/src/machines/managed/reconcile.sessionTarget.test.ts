@@ -183,21 +183,24 @@ describe('Session-target authority for managed provider channel roles', () => {
         'latest-configuration-changed', 'optin-removed', 'deferred-approval', 'latest-already-rebuilt',
         'cloud-same-cli', 'cloud-new-cli', 'cloud-stale',
         'lima-first-use', 'lima-ready', 'lima-missing-base', 'lima-stale', 'lima-off', 'lima-failed', 'lima-shutdown',
-        'lima-no-manage', 'lima-revision-drift'] as const)(
+        'lima-no-manage', 'lima-revision-drift', 'lume-missing-base', 'lume-ambiguous-clone', 'declared-background'] as const)(
       'selects prepared or cold launch through first acquisition (%s)', async scenario => {
         await withConfiguredDaemonTestHome({ prefix: 'first-use-preparation-' }, async () => {
             const cloud = scenario.startsWith('cloud-');
             const lima = scenario.startsWith('lima-');
+            const lume = scenario.startsWith('lume-');
+            const background = lima || scenario === 'declared-background';
+            const nativeFixtureAcquires = background || lume;
             const detaches = scenario === 'lima-first-use';
             const allowIdentityRead = createDeferred();
-            const schedules = lima && scenario !== 'lima-ready' && scenario !== 'lima-off';
+            const schedules = background && scenario !== 'lima-ready' && scenario !== 'lima-off';
             const homeRefusesPrepare = scenario === 'lima-no-manage' || scenario === 'lima-revision-drift';
             const shutdown = new AbortController();
             const prepareStarted = createDeferred();
             const releasePrepare = createDeferred();
             const prepareFinished = createDeferred();
             let observedPrepareAbort = false;
-            const warn = lima ? vi.spyOn(logger, 'warnLocalFile') : undefined;
+            const warn = background ? vi.spyOn(logger, 'warnLocalFile') : undefined;
             if (warn) onTestFinished(() => { warn.mockRestore(); });
             onTestFinished(() => { shutdown.abort(); allowIdentityRead.resolve(); releasePrepare.resolve(); });
             const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
@@ -206,9 +209,12 @@ describe('Session-target authority for managed provider channel roles', () => {
                 ...fixtureManifest.contributes, machineProvisioners: fixtureManifest.contributes.machineProvisioners.map(provisioner => ({
                     ...provisioner, preparation: { ...provisioner.preparation!, cliPayloadDelivery: 'guest-download' },
                 })),
-            } } : lima ? { ...fixtureManifest, id: 'happier.machine.lima', contributes: {
+            } } : nativeFixtureAcquires ? { ...fixtureManifest,
+                id: lima ? 'happier.machine.lima' : lume ? 'happier.machine.lume' : fixtureManifest.id,
+                contributes: {
                 ...fixtureManifest.contributes, machineProvisioners: fixtureManifest.contributes.machineProvisioners.map(entry => ({
-                    ...entry, id: 'lima', sessionPlacement: { kind: 'controller-local' },
+                    ...entry, id: lima ? 'lima' : lume ? 'lume' : entry.id, sessionPlacement: { kind: 'controller-local' },
+                    ...(background && { preparation: { ...entry.preparation!, defaultOnFirstUse: 'background' } }),
                 })),
             } } : fixtureManifest);
             const provisioner = manifest.contributes.machineProvisioners[0]!;
@@ -217,15 +223,20 @@ describe('Session-target authority for managed provider channel roles', () => {
             const artifact = (name: string) => ({ contributionRef: provider, schemaVersion: 1, value: { launch: { name } } });
             let retainedArtifact = artifact('old-image');
             let preparationInspectCalls = 0;
+            const nativeOperationRef = { contributionRef: provider, schemaVersion: 1, value: { claimId: 'native-image' } };
             const acquired: unknown[] = [];
             const h = harness({ nativeOptions: { fixtureManifest: manifest, nativeRoleResults: {
                 check: { available: true },
-                ...(lima ? {
+                ...(nativeFixtureAcquires ? {
                     acquire: (body: JsonValue | undefined): JsonValue => {
                         const selected = body as { launch: { name: string } };
-                        return scenario === 'lima-missing-base' && selected.launch.name === 'old-image'
-                            ? { kind: 'rejected', code: 'lima_preparation_incomplete' }
-                            : { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { name: 'new' } } };
+                        if (selected.launch.name === 'old-image') {
+                            if (scenario === 'lima-missing-base' || scenario === 'lume-missing-base') {
+                                return { kind: 'rejected', code: 'prepared_input_unavailable' };
+                            }
+                            if (scenario === 'lume-ambiguous-clone') return { kind: 'pending', nativeOperationRef };
+                        }
+                        return { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { name: 'new' } } };
                     },
                     bootstrap: { kind: 'native', transport: { contributionRef: provider, schemaVersion: 1 } },
                 } : {}),
@@ -241,7 +252,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                         expect(submittedContent?.v.reviewedFacts?.launch).toEqual(launch);
                     }
                     acquired.push(body);
-                    if (!lima) throw new Error('Fixture stops before guest allocation');
+                    if (!nativeFixtureAcquires) throw new Error('Fixture stops before guest allocation');
                 }
             } });
             let builtCliIdentity: string;
@@ -273,7 +284,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 await installableGuestCliPayload();
                 const localPayloadRoot = process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT!;
                 vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: localPayloadRoot, identity: 'a'.repeat(64) }));
-                const currentCli = lima || scenario === 'same-cli' || scenario.endsWith('-image');
+                const currentCli = nativeFixtureAcquires || scenario === 'same-cli' || scenario.endsWith('-image');
                 builtCliIdentity = `home-payload:${(currentCli ? 'a' : 'b').repeat(64)}`;
             }
             const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
@@ -284,10 +295,10 @@ describe('Session-target authority for managed provider channel roles', () => {
                 acquisitionMode: 'resource-bound', allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now',
                 intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
             const content = { t: 'plain' as const, v: ManagedMachinePresetContentV1Schema.parse({ v: 1, name: 'Admitted name', launch,
-                ...(lima ? scenario === 'lima-off' ? { preparation: { enabled: false } } : {}
+                ...(background ? scenario === 'lima-off' ? { preparation: { enabled: false } } : {}
                     : { preparation: { enabled: true, whenHappierUpdates: scenario === 'default' || scenario === 'cloud-new-cli'
                         ? 'update-at-start' : 'rebuild-automatically' } }),
-                ...(!lima || scenario === 'lima-ready' || scenario === 'lima-missing-base' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: retainedArtifact, cliBinaryPath: '/prepared/happier',
+                ...(!background || scenario === 'lima-ready' || scenario === 'lima-missing-base' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: retainedArtifact, cliBinaryPath: '/prepared/happier',
                     binding: createManagedMachinePresetPreparationBindingV1({ content: { launch: scenario === 'configuration-changed' || scenario === 'cloud-stale' || scenario === 'lima-stale'
                         ? { ...launch, choices: { name: 'other-configuration' } } : launch }, credentialConfigurations: [],
                         machineId: 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
@@ -403,7 +414,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     }
                     return { status: 200, data: { v: 1, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId, execution: result } };
                 }
-                if (lima && path.endsWith('/report')) {
+                if (nativeFixtureAcquires && path.endsWith('/report')) {
                     const { result, presetContent: reportedContent } = body as { result: { kind: string }; presetContent: typeof content };
                     if (scenario === 'lima-missing-base' && presetRevision === 1 && result.kind === 'bound') {
                         expect(reportedContent.v).not.toHaveProperty('preparationExecution');
@@ -412,7 +423,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     if (result.kind === 'bound') current = ManagedOpaquePresetMachineV1Schema.parse({ ...current, allocation: 'bound' });
                 }
                 if (path.endsWith('/submit')) {
-                    if (scenario === 'lima-missing-base') {
+                    if (scenario === 'lima-missing-base' || scenario === 'lume-missing-base') {
                         const submission = body as { presetContent: typeof content; replacesPresetContentDigest?: string };
                         if (current.allocation === 'may-exist') {
                             expect(submission.replacesPresetContentDigest).toBe(digestManagedControllerPresetContentV1(submittedContent!));
@@ -491,15 +502,15 @@ describe('Session-target authority for managed provider channel roles', () => {
                 actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
                     seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
                 managedMachineAction: async ({ context }) => {
-                    const opened = await hydrator.open(row, { content: lima ? presetContent : content, recipients: [] });
-                    const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, freshSession: lima, context, signal: context.signal };
+                    const opened = await hydrator.open(row, { content: background ? presetContent : content, recipients: [] });
+                    const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, freshSession: background, context, signal: context.signal };
                     if (context.operationAcceptance) {
                         acquisitionCustody.requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
                     }
                     await reconcileManagedMachine({ input, options, hydrator, machine: opened, action: 'machines.managed.acquire',
                         client: createManagedMachineControllerClient(input, options, 'machines.managed.acquire', hydrator) });
-                    return lima ? { managedId: row.id } : {};
                 } });
+                    return nativeFixtureAcquires ? { managedId: row.id } : {};
             const acquire = async (runActionOperation?: ActionExecutorContext['runActionOperation']) => {
                 current = row;
                 submittedContent = undefined;
@@ -527,7 +538,14 @@ describe('Session-target authority for managed provider channel roles', () => {
                 expect(prepareAdmissions).toHaveLength(0);
                 allowIdentityRead.resolve();
             }
-            if (lima) {
+            if (lume) {
+                expect(result.ok, JSON.stringify(result)).toBe(scenario === 'lume-missing-base');
+                const launches = scenario === 'lume-missing-base' ? ['old-image', 'local'] : ['old-image'];
+                expect(acquired).toEqual(launches.map(name => expect.objectContaining({ launch: { name } })));
+                expect(preparationInspectCalls).toBe(0);
+                return;
+            }
+            if (background) {
                 expect(result.ok, JSON.stringify(result)).toBe(true);
                 const launchAttempts = scenario === 'lima-missing-base' ? ['old-image', 'local']
                     : [scenario === 'lima-ready' ? 'old-image' : 'local'];

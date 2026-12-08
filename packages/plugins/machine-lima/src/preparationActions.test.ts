@@ -200,7 +200,7 @@ describe.skipIf(process.platform === 'win32')('Lima Prepare through public Actio
       expect(await kit.invokeAction('acquire', { managedId: 'session-two', launch: choices }, { surface: 'plugin' })).toMatchObject(
         cause === 'clone-failed'
           ? { kind: 'unknown', recovery: { reason: 'lima_clone_failed' } }
-          : { kind: 'rejected', code: 'lima_preparation_incomplete' },
+          : { kind: 'rejected', code: 'prepared_input_unavailable' },
       );
       expect(native.calls.filter(c => c.args[0] === 'clone')).toHaveLength(cause === 'clone-failed' ? 1 : 0);
       expect(native.calls.filter(c => c.args[0] === 'create')).toHaveLength(1);

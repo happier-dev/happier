@@ -27,7 +27,7 @@ import type { DevcontainerRebuildIntentV1 } from '@happier-dev/protocol/machines
 import type { ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { digestManagedControllerPresetContentV1, ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -49,7 +49,7 @@ import { readManagedOpaquePresetReview } from './presetHydration';
 import type { ManagedPresetHydrator } from './presetHydration';
 import { readManagedMachinePresetPreparationV1, resolveManagedMachinePresetPreparationV1,
     type ManagedMachinePresetPreparationDecisionV1 } from '@happier-dev/cli-common/machines/managed';
-import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 import { readMachineProvisionerActionRolesV1,
@@ -647,9 +647,10 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
     const retainedProvisioner = resolveRetainedMachineProvisioner(
         params.input.runtimeRegistry.contributes.machineProvisioners, params.machine.launch);
     const presetContent = params.hydrator?.readPresetDefinition(params.machine);
-    const preparationEnabled = readManagedMachinePresetPreparationPreferenceV1(presetContent?.launch?.provider, presetContent?.preparation)?.enabled;
-    const limaPreparation = isLimaPreparedDefaultV1(presetContent?.launch?.provider);
-    const backgroundLima = params.options.freshSession === true && limaPreparation;
+    const defaultPreparation = retainedProvisioner?.definition.preparation?.defaultOnFirstUse === 'background';
+    const preparation = presetContent?.preparation ?? { enabled: defaultPreparation };
+    const preparationEnabled = preparation.enabled;
+    const backgroundPreparation = params.options.freshSession === true && defaultPreparation;
     let schedulePreparation: (() => void) | undefined;
     let credentialConfigurations = params.credentialConfigurations;
     if (params.action !== 'machines.managed.inspect' && params.machine.allocation === 'unsubmitted'
@@ -693,7 +694,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                     const authoredContent = content;
                     let selectedCliIdentity: string | undefined;
                     const prepareLater = () => {
-                        if (backgroundLima && authoredContent.launch && credentialConfigurations) {
+                        if (backgroundPreparation && authoredContent.launch && credentialConfigurations) {
                             const definition = { ...authoredContent, launch: authoredContent.launch };
                             const credentials = credentialConfigurations;
                             schedulePreparation = () => scheduleManagedPresetPreparationAtFirstUse({
@@ -706,15 +707,15 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                             });
                         }
                     };
-                    if (backgroundLima) prepareAfterFallback = prepareLater;
+                    if (backgroundPreparation) prepareAfterFallback = prepareLater;
                     try {
-                        const initial = await resolveManagedMachinePresetPreparationV1({ content, credentialConfigurations: credentialConfigurations!,
+                        const initial = await resolveManagedMachinePresetPreparationV1({ content: { ...content, preparation }, credentialConfigurations: credentialConfigurations!,
                             readCliIdentity: () => readCliIdentity(params.options.signal) });
                         if (initial.kind !== 'cold') selectedCliIdentity = initial.cliIdentity;
                         let decision: ManagedMachinePresetPreparationDecisionV1 = initial;
                         if (initial.kind === 'cold' && initial.reason !== 'building' && initial.reason !== 'disabled') prepareLater();
-                        if (initial.kind === 'rebuild' && backgroundLima) prepareLater();
-                        if (initial.kind === 'rebuild' && !backgroundLima) {
+                        if (initial.kind === 'rebuild' && backgroundPreparation) prepareLater();
+                        if (initial.kind === 'rebuild' && !backgroundPreparation) {
                             const rebuilt = await rebuildManagedPresetAtFirstUse({ input: params.input, options: params.options, machine, hydrator });
                             if (rebuilt) {
                                 content = hydrator.readPresetDefinition(machine)!;
@@ -737,7 +738,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                         }
                         if (decision.kind === 'warm' && !preparationExecution) prepareLater();
                     } catch (error) {
-                        if (!backgroundLima || params.options.signal?.aborted) throw error;
+                        if (!backgroundPreparation || params.options.signal?.aborted) throw error;
                         prepareLater();
                     }
                 }
@@ -755,9 +756,9 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                 ...(preparationExecution === undefined ? {} : { preparationExecution }) });
             const coldFacts = configuration.facts;
             return { machine: hydrator.normalize(hydrator.structural(machine)), presetContent: contentReport,
-                ...(limaPreparation && preparationExecution !== undefined ? {
+                ...(preparationExecution !== undefined ? {
                     retryRejected: async (submitted: ManagedMachineFullV1, refusal: Extract<AcquireResultV1, { kind: 'rejected' }>) => {
-                        if (refusal.code !== 'lima_preparation_incomplete') return undefined;
+                        if (refusal.code !== MANAGED_PREPARED_INPUT_UNAVAILABLE_V1) return undefined;
                         params.options.signal?.throwIfAborted();
                         const cold = await writePresetContent({ reviewedFacts: coldFacts });
                         const retry = await params.client.submit(submitted, cold, digestManagedControllerPresetContentV1(contentReport));

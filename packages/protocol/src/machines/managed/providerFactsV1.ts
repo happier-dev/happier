@@ -294,6 +294,9 @@ export function projectMachineProvisionerGuestCommandFailure(
 }
 
 export const ManagedRecoveryHintV1Schema = lazyDefinition(() => z.strictObject({ reference: id(), reason: id(), consoleUrl: z.optional(z.url().check(z.refine((value) => { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password; }))) }));
+/** The prepared launch input is unusable, and this invocation issued no acquisition effect. */
+export const MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 = 'prepared_input_unavailable';
+
 export const AcquireResultV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('bound'), resource: ManagedResourceV1Schema,
     /** This acquire accepted a native start; transient until the first exact Running observation. */

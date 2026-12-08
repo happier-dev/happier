@@ -48,6 +48,32 @@ describe('Lume prepared launch', () => {
       diskBytes: 150 * 1024 ** 3 }, 'managed-1')).toEqual({ kind: 'rejected', code: 'invalid_request' });
     expect(effects).toBe(0);
   });
+  it.each([true, false])('distinguishes confirmed source absence (%s) from an uncertain clone', async missing => {
+    const source = { storage: 'home', vmName: 'happier-prepared-build' };
+    let clones = 0;
+    const native = createLumeNativeClient({ baseUrl: 'http://localhost:7777', fetch: async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/lume/host/status') return Response.json({ version: '0.6.1' });
+      if (path === '/lume/config/locations') return Response.json([{ name: 'home' }]);
+      if (path === '/lume/vms/clone') {
+        clones++;
+        throw new TypeError('clone response lost');
+      }
+      if (path.endsWith(source.vmName) && !missing) return Response.json({
+        ...details, name: source.vmName, locationName: source.storage, status: 'stopped',
+      });
+      return Response.json({ message: `Virtual machine not found: ${path.split('/').at(-1)}` }, { status: 400 });
+    } });
+    const result = await createLumeProvider({ native, observedAt: 1 }).acquire({
+      storage: 'home', image: { kind: 'prepared', ...source },
+      cpu: 2, memoryBytes: 4 * 1024 ** 3, diskBytes: 150 * 1024 ** 3,
+    }, 'managed-1');
+    expect(result).toMatchObject(missing
+      ? { kind: 'rejected', code: 'prepared_input_unavailable' }
+      : { kind: 'pending', nativeOperationRef: { value: { vmName: 'happier-managed-1' } } });
+    expect(clones).toBe(missing ? 0 : 1);
+  });
+
   it('clones the owned stopped prepared base and keeps the ordinary hardware/start owner', async () => {
     const source = { storage: 'prepared_disk', vmName: 'happier-prepared-operation-1' };
     const destination = { storage: 'home', vmName: 'happier-managed-1' };

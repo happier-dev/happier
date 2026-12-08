@@ -177,6 +177,8 @@ export const MachineProvisionerContributionV1Schema = lazyZodSchema(() => z.stri
   preparation: z.optional(z.strictObject({
     inputSchema: strictPortableSchema, artifactSchema: strictPortableSchema, nativeOperationSchema: strictPortableSchema,
     artifactLaunchPath: InputPathSchema,
+    /** Enable preparation by default and build in the background after a cold first Session. */
+    defaultOnFirstUse: z.optional(z.literal('background')),
     /** The image downloads Home payloads instead of receiving an inline archive in the Build context. */
     cliPayloadDelivery: z.optional(z.literal('guest-download')),
     actions: z.strictObject({ build: local(), inspect: local(), destroy: local() }),
