@@ -2225,6 +2225,7 @@
 | `./errors` | `ActionFailureCauseV1` | type | any |
 | `./errors` | `ActionFailureCauseV1ProtocolSchema` | value | any |
 | `./errors` | `ActionFailureCauseV1Schema` | value | any |
+| `./errors` | `PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE` | value | any |
 | `./errors` | `PluginError` | value | any |
 | `./errors` | `SessionGoalControlDiagnosticStage` | type | any |
 | `./errors` | `isActionApprovalDeclinedErrorCode` | value | any |

@@ -1096,6 +1096,9 @@ importers:
       '@happier-dev/plugins-deploy-vercel':
         specifier: 0.0.0
         version: link:../../packages/plugins/deploy-vercel
+      '@happier-dev/plugins-design':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/design
       '@happier-dev/plugins-kiro':
         specifier: 0.0.0
         version: link:../../packages/plugins/kiro

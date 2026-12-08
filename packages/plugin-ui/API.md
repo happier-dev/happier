@@ -353,6 +353,7 @@ Declaration: `dist/index.d.ts`
 - type `FreshnessLineProps` from `dist/index.d.ts`
 - value `HAPPIER_BADGE_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_BALANCED_TEXT_WRAP` from `dist/index.d.ts`
+- value `HAPPIER_BUTTON_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_CARRIED_PREVIEW_OFFSET` from `dist/index.d.ts`
 - value `HAPPIER_CARRIED_SOURCE_OPACITY` from `dist/index.d.ts`
 - value `HAPPIER_COLLECTION_DETAIL_SLIDE` from `dist/index.d.ts`
@@ -377,6 +378,7 @@ Declaration: `dist/index.d.ts`
 - value `HAPPIER_DROP_INDICATOR_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_EMPTY_SLOT_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_EMPTY_STATE_FRAME` from `dist/index.d.ts`
+- value `HAPPIER_FIELD_BOX_GEOMETRY` from `dist/index.d.ts`
 - value `HAPPIER_FIELD_BOX_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_FIELD_BOX_SHAPE` from `dist/index.d.ts`
 - value `HAPPIER_FIELD_TEXT_METRICS` from `dist/index.d.ts`
@@ -421,6 +423,7 @@ Declaration: `dist/index.d.ts`
 - value `HAPPIER_SCENE_VIEWBOX` from `dist/index.d.ts`
 - value `HAPPIER_SEARCH_FIELD_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_SEGMENTED_CHOICES_MAX` from `dist/index.d.ts`
+- value `HAPPIER_SEGMENTED_GEOMETRY` from `dist/index.d.ts`
 - value `HAPPIER_SEGMENTED_LABEL_MAX_CHARS` from `dist/index.d.ts`
 - value `HAPPIER_SEGMENTED_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_SELECTION_TILE_TEXT` from `dist/index.d.ts`
@@ -428,6 +431,7 @@ Declaration: `dist/index.d.ts`
 - value `HAPPIER_SETTING_INPUT_STYLE` from `dist/index.d.ts`
 - value `HAPPIER_SETTING_VALUE_SLOT_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_SKELETON_PULSE_V1` from `dist/index.d.ts`
+- value `HAPPIER_SLIDER_METRICS` from `dist/index.d.ts`
 - value `HAPPIER_SPINNER_PAUSE_IDS` from `dist/index.d.ts`
 - value `HAPPIER_SPINNER_SPEED_IDS` from `dist/index.d.ts`
 - value `HAPPIER_SPINNER_STYLE_IDS` from `dist/index.d.ts`
