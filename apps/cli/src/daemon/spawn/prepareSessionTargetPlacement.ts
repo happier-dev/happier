@@ -57,7 +57,7 @@ export function projectSessionTargetLaunchFailure(error?: unknown): Extract<Spaw
  * `onSessionEnd` steps, then the authority, every channel and the relay end.
  */
 export async function prepareSessionTargetPlacement(input: Readonly<{
-    request: Readonly<{ managedId: string }>;
+    request: Readonly<{ managedId: string; agent?: 'workspace' | 'controller' }>;
     /** Stable for this spawn (the tracking key / nonce); names the authority. */
     sessionKey: string;
     committedSessionId?: ManagedSessionTargetRequest['committedSessionId'];
@@ -80,6 +80,9 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
     onSessionEnd(step: () => Promise<void>): void }> | Readonly<{ ok: false; result: Extract<SpawnSessionResult, { type: 'error' }> }>> {
     const sessionKey = plainSessionTargetKey(input.sessionKey);
     const refused = (error?: unknown) => ({ ok: false as const, result: projectSessionTargetLaunchFailure(error) });
+    if (input.request.agent === 'controller') {
+        return refused(refusal('controller_workspace_agent_unavailable', 'Controller Agent workspace tools are unavailable'));
+    }
     if (!input.openManagedSessionTarget || !input.requesterAccountId) return refused();
     const lifetime = new AbortController();
     const endSteps: Array<() => Promise<void>> = [];

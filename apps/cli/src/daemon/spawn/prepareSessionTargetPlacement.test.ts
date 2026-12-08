@@ -197,7 +197,21 @@ describe('Session placement on a managed target at spawn', () => {
         } } });
         expect(JSON.stringify(result)).not.toContain(credential);
     });
-
+    it('refuses an unavailable controller Agent before opening a guest launch authority', async () => {
+        const request = { managedId: 'managed', agent: 'controller' as const };
+        let guestAuthorityRequested = false;
+        const result = await prepareSessionTargetPlacement({ request, sessionKey: 'controller-resume', requesterAccountId: 'owner',
+            holderVersion: 'v', readTrustedCallerPid: () => null, runnerExit: Promise.resolve(),
+            launchResourceScope: createProviderLaunchResourceScope({ onCleanupError: () => undefined }),
+            openManagedSessionTarget: async () => {
+                guestAuthorityRequested = true;
+                throw new Error('a guest Agent launch would access this authority');
+            } });
+        expect(result).toMatchObject({ ok: false, result: { errorDetail: {
+            kind: 'launch_error', code: 'controller_workspace_agent_unavailable',
+        } } });
+        expect(guestAuthorityRequested).toBe(false);
+    });
     it.each(['copy_once', 'sync'] as const)('retains the exact %s native workspace identity even when kept reuse has no baseline in memory', async kind => {
         const target = await fakeCustody().open({} as ManagedSessionTargetRequest);
         const sourceWorkspace = { serverId: 'home', machineId: 'original', workspaceId: 'source', rootPath: 'C:\\Users\\person\\project' };
