@@ -153,7 +153,9 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         }
         if (isVoicePack) {
             const quota = await inReadSnapshot(tx => readHostedVoiceQuota(tx, request.userId, requestEnv, new Date()));
-            if (!quota.ok && quota.error === "plan_config_unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+            if ((!quota.ok && quota.error === "plan_config_unavailable") || (quota.ok && !quota.packCheckoutReady)) {
+                return reply.code(503).send({ error: "provider_unavailable" });
+            }
             if (!quota.ok || !quota.balance.canPurchaseTopUp) return reply.code(404).send({ error: "checkout_unavailable" });
         }
         if (isBackupVault) {

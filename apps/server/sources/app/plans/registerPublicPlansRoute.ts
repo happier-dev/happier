@@ -5,7 +5,7 @@ import type { Fastify } from '@/app/api/types';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveLimitTable } from './accountLimits';
-import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
+import { isVoicePackCheckoutReady, readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { readPolarConfig } from '@/app/billing/polarClient';
 import { readBackupVaultConfig } from './backupVaultConfig';
 
@@ -56,7 +56,7 @@ export function registerPublicPlansRoute(app: Fastify): void {
         const vaultConfig = readBackupVaultConfig(env);
         const catalogAddOns = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns;
         const polar = readPolarConfig(env);
-        const voicePack = polar?.webhookSecret && voiceConfig.ok && voiceConfig.config?.packs.some(pack =>
+        const voicePack = voiceConfig.ok && isVoicePackCheckoutReady(env) && voiceConfig.config?.packs.some(pack =>
             pack.minutes === catalogAddOns.voicePack.minutes && pack.amountMinor === catalogAddOns.voicePack.amountMinor
             && pack.currency === catalogAddOns.voicePack.currency)
             ? catalogAddOns.voicePack : null;

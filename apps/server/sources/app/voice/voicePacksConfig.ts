@@ -3,7 +3,8 @@ import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happ
 import { z } from "zod/mini";
 
 import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
-import { PolarRequestError, type PolarClient, type PolarOrder } from "@/app/billing/polarClient";
+import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { PolarRequestError, readPolarConfig, type PolarClient, type PolarOrder } from "@/app/billing/polarClient";
 import { isCloudPlansCatalog } from "@/app/plans/plansConfig";
 import type { PolarVoicePackOrder } from "./voicePackLedger";
 
@@ -47,6 +48,11 @@ export function readVoicePacksConfig(env: NodeJS.ProcessEnv): VoicePacksConfigRe
         return { ok: false, error: "HAPPIER_VOICE_PACKS__CONFIG does not match the Cloud offer" };
     }
     return { ok: true, config: parsed.data };
+}
+
+/** New purchases require a working Voice configuration and verified billing ingestion. */
+export function isVoicePackCheckoutReady(env: NodeJS.ProcessEnv): boolean {
+    return Boolean(readPolarConfig(env)?.webhookSecret) && isServerFeatureEnabledForRequest("voice.happierVoice", env);
 }
 
 /** Re-read only pack orders' disputes; signed events supply identity, never credit or payment facts. */

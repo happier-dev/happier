@@ -107,7 +107,16 @@ it('publishes a configured Voice Pack for Lite and Plus even when neither includ
     await withAuthenticatedTestApp(registerPublicPlansRoute, async app => {
         const response = await app.inject({ method: 'GET', url: '/v1/plans' });
         expect(response.statusCode).toBe(200);
-        expect(response.json()).toMatchObject({ plans: [{ id: 'lite' }, { id: 'plus' }],
+        expect(response.json()).toMatchObject({ plans: [{ id: 'lite' }, { id: 'plus' }], addOns: null });
+        Object.assign(process.env, {
+            HAPPIER_FEATURE_VOICE__ENABLED: "true",
+            VOICE_BRIDGE_WS_URL: "wss://voice.example.test/v1/realtime",
+            VOICE_BRIDGE_SIGNING_SECRET: "test-signing-secret",
+            VOICE_BRIDGE_INTERNAL_SECRET: "test-internal-secret",
+        });
+        const ready = await app.inject({ method: 'GET', url: '/v1/plans' });
+        expect(ready.statusCode).toBe(200);
+        expect(ready.json()).toMatchObject({ plans: [{ id: 'lite' }, { id: 'plus' }],
             addOns: { voicePack: { minutes: 200, amountMinor: 1200 } } });
     });
 });

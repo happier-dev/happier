@@ -1,11 +1,10 @@
 import type { HostedVoiceBalance } from "@happier-dev/protocol/voice/hostedVoice";
-import { readPolarConfig } from "@/app/billing/polarClient";
 import { readHostedAccountLimitsInTx, type HostedAccountLimitsResult } from "@/app/plans/accountPlanEntitlement";
 import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
 import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx } from './voiceMonthlyUsageSql';
 import { readVoicePackBalanceInTx } from "./voicePackLedger";
-import { readVoicePacksConfig } from "./voicePacksConfig";
+import { isVoicePackCheckoutReady, readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
 
 /** Internal operator cost projection; it never enters a public balance or feature payload. */
@@ -87,7 +86,8 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     // Preserve unspent pack credit while billing blocks new sessions.
     const remainingSeconds = entitlement.voiceBillingBlocked ? 0 : monthlyRemainingSeconds + packRemainingSeconds;
     const packConfig = readVoicePacksConfig(env);
-    const packOffers = !entitlement.voiceBillingBlocked && readPolarConfig(env)?.webhookSecret && packConfig.ok
+    const packCheckoutReady = packConfig.ok && Boolean(packConfig.config?.packs.length) && isVoicePackCheckoutReady(env);
+    const packOffers = !entitlement.voiceBillingBlocked && packCheckoutReady
         ? packConfig.config?.packs.map(({ minutes, amountMinor, currency }) => ({ minutes, amountMinor, currency: currency.toUpperCase() }))
         : undefined;
     const balance: HostedVoiceBalance = {
@@ -104,5 +104,5 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
             : remainingSeconds < maxSessionSeconds && remainingSeconds < monthlyIncludedSeconds ? "low" : "ready",
     };
     return { ok: true as const, balance, periodKey, grantedBy, maxSessionSeconds, maxConcurrentSessions,
-        activeSessions, monthlyGrantSeconds, monthlyUsedSeconds, monthlyRemainingSeconds, monthlySessionLimitReached };
+        activeSessions, monthlyGrantSeconds, monthlyUsedSeconds, monthlyRemainingSeconds, monthlySessionLimitReached, packCheckoutReady };
 }

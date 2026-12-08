@@ -154,6 +154,17 @@ describe("Polar billing end to end on a real database", () => {
             headers: { "x-test-user-id": account.id }, payload: { product: "voice_pack:200", returnUrl } });
         try {
             await reconcileBillingForRef(account.id, { env, polar });
+            process.env.HAPPIER_FEATURE_VOICE__ENABLED = "true";
+            delete process.env.VOICE_BRIDGE_WS_URL;
+            const bridgeUnavailable = await openPackCheckout();
+            expect(bridgeUnavailable.statusCode, bridgeUnavailable.body).toBe(503);
+            expect(bridgeUnavailable.json()).toEqual({ error: "provider_unavailable" });
+            expect(checkout).not.toHaveBeenCalled();
+            Object.assign(process.env, {
+                VOICE_BRIDGE_WS_URL: "wss://voice.example.test/v1/realtime",
+                VOICE_BRIDGE_SIGNING_SECRET: "test-signing-secret",
+                VOICE_BRIDGE_INTERNAL_SECRET: "test-internal-secret",
+            });
             const allowed = await openPackCheckout();
             expect(allowed.statusCode, allowed.body).toBe(200);
             expect(allowed.json()).toEqual({ url: "https://buy.polar.sh/session" });
