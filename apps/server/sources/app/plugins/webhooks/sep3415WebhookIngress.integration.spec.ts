@@ -1,4 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
+import Fastify from "fastify";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     AutomationSourceSelectorIdV1Schema,
@@ -8,8 +10,14 @@ import {
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { McpUntrustedExternalEventEnvelopeV1Schema } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import {
+    chargePluginWebhookWorkingBytesV1,
+    createPluginWebhookProcessAdmissionV1,
+} from "./admission";
+import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import {
     admitSep3415StandardWebhookV1,
     buildSep3415EventSourceIdentityV1,
@@ -26,6 +34,7 @@ beforeAll(async () => {
     harness = await createLightSqliteHarness({
         tempDirPrefix: "happier-sep3415-webhook-",
         initAuth: false,
+        initEncrypt: true,
         env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID },
     });
 }, 120_000);
@@ -459,5 +468,133 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             now,
         });
         expect(result.kind).toBe("admitted");
+    });
+
+    it("P1-03: admits SEP-3415 Standard Webhooks through the public HTTP route with the Machine offline and deduplicates replays", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const sourceIdentity = buildSep3415EventSourceIdentityV1({
+            serverId: "linear-server",
+            eventName: "issues.opened",
+            inputArgs: { team: "ENG" },
+        });
+        const opaqueRouteId = `opaque_sep3415_${randomUUID()}`;
+        const endpointId = `wh_ep_${randomUUID()}`;
+        const route = await db.pluginWebhookRoute.create({
+            data: {
+                opaqueRouteId,
+                routingKind: "accountEndpoint",
+                verifierKind: "standard_webhooks_v1",
+                enabled: true,
+                policyVersion: 1,
+            },
+            select: { id: true },
+        });
+        await db.pluginWebhookEndpoint.create({
+            data: {
+                id: endpointId,
+                accountId: fixture.account.id,
+                pluginId: "happier.mcp.events",
+                webhookContributionId: "sep3415-standard-webhook",
+                handlerActionId: "happier.mcp.events/ingest",
+                sourceInstanceId: sourceIdentity,
+                setupKind: "accountEndpointV1",
+                routeId: route.id,
+                routingKind: "accountEndpoint",
+                enabled: true,
+                revision: 1,
+                targetMachineId: fixture.machineId,
+                targetMachineInstallationId: `inst_${randomUUID()}`,
+                targetMaterializationId: `mat_${randomUUID()}`,
+                targetPluginVersion: "1.0.0",
+            },
+        });
+        await db.pluginWebhookRoute.update({
+            where: { id: route.id },
+            data: { accountEndpointId: endpointId },
+        });
+        await createInitialPluginWebhookCredentialV1({
+            routeId: route.id,
+            credentialVersionId: `cred_${randomUUID()}`,
+            secret: SIGNING_SECRET,
+        });
+        await db.automationTrigger.update({
+            where: { id: fixture.triggerId },
+            data: { webhookEndpointId: endpointId },
+        });
+
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerPluginWebhookIngressRoute(app as never, {
+            env: {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            } as NodeJS.ProcessEnv,
+            processAdmission: createPluginWebhookProcessAdmissionV1({
+                maxRequests: 4,
+                maxWorkingBytes: chargePluginWebhookWorkingBytesV1(4_096),
+            }),
+            distributedAdmission: { acquire: async () => ({ ok: true as const, release: async () => {} }) },
+        });
+        await app.ready();
+
+        try {
+            const webhookTimestamp = String(Math.floor(Date.now() / 1_000));
+            const rawBody = Buffer.from(
+                JSON.stringify({
+                    eventId: "evt_http_route_001",
+                    name: "issues.opened",
+                    timestamp: new Date().toISOString(),
+                    data: { issueId: "ENG-777", title: "Public route SEP-3415 ingress" },
+                    cursor: "cur_http_1",
+                }),
+                "utf8",
+            );
+            const postSigned = async (webhookId: string, body: Buffer = rawBody, overrideSig?: string) =>
+                await app.inject({
+                    method: "POST",
+                    url: `/v1/plugins/webhooks/${opaqueRouteId}`,
+                    headers: {
+                        "content-type": "application/json",
+                        "content-length": String(body.byteLength),
+                        "webhook-id": webhookId,
+                        "webhook-timestamp": webhookTimestamp,
+                        "webhook-signature": overrideSig ?? signStandardWebhook({ webhookId, webhookTimestamp, rawBody: body }),
+                    },
+                    payload: body,
+                });
+
+            // 1. Invalid signature is rejected with 401 and 0 runs admitted.
+            const badSigRes = await postSigned("msg_http_bad", rawBody, "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+            expect(badSigRes.statusCode).toBe(401);
+            expect(await db.automationRun.findMany({ where: { automationId: fixture.automation.id } })).toHaveLength(0);
+
+            // 2. Valid signed SEP-3415 event admits 1 AutomationRun even with the Machine offline.
+            const firstRes = await postSigned("msg_http_1");
+            expect(firstRes.statusCode).toBe(202);
+            const runsAfterFirst = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
+            expect(runsAfterFirst).toHaveLength(1);
+            const storedEvidence = JSON.parse(runsAfterFirst[0]!.triggerEvidenceEnvelope!);
+            expect(storedEvidence.v.payload.trust).toBe("untrustedExternalEvent");
+            expect(storedEvidence.v.payload.sourceIdentity).toBe(sourceIdentity);
+            expect(storedEvidence.v.payload.eventId).toBe("evt_http_route_001");
+
+            // 3. Replaying the same event (both same webhook-id and a new webhook-id with same eventId)
+            // returns 202 and converges idempotently with 0 new runs.
+            const replaySameId = await postSigned("msg_http_1");
+            expect(replaySameId.statusCode).toBe(202);
+            const replayNewWebhookId = await postSigned("msg_http_1_retry");
+            expect(replayNewWebhookId.statusCode).toBe(202);
+            const runsAfterReplays = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
+            expect(runsAfterReplays).toHaveLength(1);
+
+            // 4. Malformed SEP-3415 event body returns 400 with 0 new runs.
+            const badBody = Buffer.from(JSON.stringify({ notAnEvent: true }), "utf8");
+            const badBodyRes = await postSigned("msg_http_bad_body", badBody);
+            expect(badBodyRes.statusCode).toBe(400);
+            expect(await db.automationRun.findMany({ where: { automationId: fixture.automation.id } })).toHaveLength(1);
+        } finally {
+            await app.close();
+        }
     });
 });

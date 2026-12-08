@@ -626,4 +626,196 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await manager.dispose();
     }
   });
+
+  it('P2-01: admits both subscriptions sharing (server, event, input) with canonical occurrenceId, advances each cursor only after its own admission settles, and deduplicates replays per subscription', async () => {
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'issues.opened', deliveryModes: ['stream'] }],
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    let failSubBFirstAttempt = true;
+
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async (occurrence) => {
+        if (occurrence.subscriptionId === 'sub-B' && failSubBFirstAttempt) {
+          failSubBFirstAttempt = false;
+          throw new Error('transient_sub_b_admission_failure');
+        }
+        admitted.push(occurrence);
+      },
+    });
+
+    try {
+      await manager.reconcileSubscriptions([
+        {
+          subscriptionId: 'sub-A',
+          serverId: 'linear-mcp',
+          eventName: 'issues.opened',
+          input: { team: 'ENG' },
+          mode: 'stream',
+        },
+        {
+          subscriptionId: 'sub-B',
+          serverId: 'linear-mcp',
+          eventName: 'issues.opened',
+          input: { team: 'ENG' },
+          mode: 'stream',
+        },
+      ]);
+
+      // 1st delivery: sub-A succeeds; sub-B fails admission transiently so its cursor must NOT advance.
+      await pair.emitEventNotification({
+        eventId: 'evt-shared-1',
+        name: 'issues.opened',
+        timestamp: '2026-12-06T23:40:00.000Z',
+        data: { issue: 'ENG-1' },
+        cursor: 'cur-1',
+      });
+
+      await vi.waitFor(() => {
+        expect(admitted.filter(a => a.subscriptionId === 'sub-A')).toHaveLength(1);
+      });
+      expect(admitted.filter(a => a.subscriptionId === 'sub-B')).toHaveLength(0);
+      expect(checkpointStore.cursors.get('sub-A')).toBe('cur-1');
+      expect(checkpointStore.cursors.get('sub-B')).toBeUndefined();
+
+      // Replay of the same event: sub-A must deduplicate (0 new admissions); sub-B must admit now and advance its cursor.
+      await pair.emitEventNotification({
+        eventId: 'evt-shared-1',
+        name: 'issues.opened',
+        timestamp: '2026-12-06T23:40:00.000Z',
+        data: { issue: 'ENG-1' },
+        cursor: 'cur-1',
+      });
+
+      await vi.waitFor(() => {
+        expect(admitted).toHaveLength(2);
+      });
+      const subAAdmission = admitted.find(a => a.subscriptionId === 'sub-A')!;
+      const subBAdmission = admitted.find(a => a.subscriptionId === 'sub-B')!;
+      // Both subscriptions pass the SAME canonical (sourceIdentity, eventId) occurrenceId to the admission owner.
+      expect(subAAdmission.occurrenceId).toBe(subBAdmission.occurrenceId);
+      expect(subAAdmission.sourceIdentity).toBe(subBAdmission.sourceIdentity);
+      expect(checkpointStore.cursors.get('sub-B')).toBe('cur-1');
+
+      // Second replay: both subscriptions deduplicate with 0 new admissions.
+      await pair.emitEventNotification({
+        eventId: 'evt-shared-1',
+        name: 'issues.opened',
+        timestamp: '2026-12-06T23:40:00.000Z',
+        data: { issue: 'ENG-1' },
+        cursor: 'cur-1-retry',
+      });
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(admitted).toHaveLength(2);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
+  it('P2-02: never orphans sibling streams when one checkpoint read fails during reconcileSubscriptions', async () => {
+    const closedStreams: string[] = [];
+    const transport: Sep3415ClientTransport = {
+      async listEvents() {
+        return { events: [] };
+      },
+      async pollEvents() {
+        return { events: [], cursor: null, hasMore: false };
+      },
+      async openEventStream(params) {
+        let closed = false;
+        return {
+          close() {
+            if (!closed) {
+              closed = true;
+              closedStreams.push(params.event);
+            }
+          },
+        };
+      },
+    };
+
+    const checkpointStore: Sep3415CheckpointStore = {
+      async loadCursor(subscriptionId) {
+        if (subscriptionId === 'sub-bad-checkpoint') {
+          throw new Error('checkpoint_store_read_failed');
+        }
+        return null;
+      },
+      async saveCursor() {},
+    };
+
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => {},
+    });
+
+    await expect(
+      manager.reconcileSubscriptions([
+        { subscriptionId: 'sub-good', serverId: 'srv', eventName: 'ev.good', mode: 'stream' },
+        { subscriptionId: 'sub-bad-checkpoint', serverId: 'srv', eventName: 'ev.bad', mode: 'stream' },
+      ]),
+    ).rejects.toThrow('checkpoint_store_read_failed');
+
+    // Sibling started in the same batch must remain tracked and close cleanly on dispose().
+    expect(manager.getActiveSubscriptionCount()).toBe(1);
+    expect(manager.getOpenConnectionCount()).toBe(1);
+
+    await manager.dispose();
+    expect(manager.getActiveSubscriptionCount()).toBe(0);
+    expect(manager.getOpenConnectionCount()).toBe(0);
+    expect(closedStreams).toEqual(['ev.good']);
+  });
+
+  it('P2-03: refreshes events/list exactly once per server when list_changed fires with multiple active subscriptions', async () => {
+    let listEventsCalls = 0;
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => {
+        listEventsCalls += 1;
+        return [
+          { name: 'ev.one', deliveryModes: ['stream'] },
+          { name: 'ev.two', deliveryModes: ['stream'] },
+          { name: 'ev.three', deliveryModes: ['stream'] },
+        ];
+      },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    const refreshedCatalogs: string[] = [];
+
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => {},
+      onCatalogRefreshed: (serverId) => {
+        refreshedCatalogs.push(serverId);
+      },
+    });
+
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'sub-1', serverId: 'shared-mcp', eventName: 'ev.one', mode: 'stream' },
+        { subscriptionId: 'sub-2', serverId: 'shared-mcp', eventName: 'ev.two', mode: 'stream' },
+        { subscriptionId: 'sub-3', serverId: 'shared-mcp', eventName: 'ev.three', mode: 'stream' },
+      ]);
+      expect(listEventsCalls).toBe(0);
+
+      await pair.emitListChangedNotification();
+      await vi.waitFor(() => {
+        expect(refreshedCatalogs).toHaveLength(1);
+      });
+      // Give any accidental duplicate refreshes a tick to fire so the count assertion catches O(S) fan-out.
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(listEventsCalls).toBe(1);
+      expect(refreshedCatalogs).toEqual(['shared-mcp']);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
 });

@@ -261,6 +261,7 @@ export async function startHappyServer(
     // HTTP requests and Agent relay connections (one MCP session per relay connection).
     const createRequestServer = (request: Readonly<{
         watchSession?: McpWatchSession;
+        supportsWatchSubscriptions?: boolean;
         pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
         toolExecutionSignal?: AbortSignal;
         toolInventory: ReturnType<typeof readToolInventory>;
@@ -268,6 +269,9 @@ export async function startHappyServer(
         toolCallOnly?: boolean;
     }>) => createHappierMcpServer(client, {
         ...(request.watchSession ? { watchSession: request.watchSession } : {}),
+        ...(request.supportsWatchSubscriptions !== undefined
+            ? { supportsWatchSubscriptions: request.supportsWatchSubscriptions }
+            : {}),
         ...(opts?.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
         mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
         happierToolsEnabled: opts?.happierToolsEnabled,
@@ -410,6 +414,7 @@ export async function startHappyServer(
         // one transport across requests can surface as client-side "Error POSTing to endpoint".
         const mcp = createRequestServer({
             ...(notificationSession ? { watchSession: notificationSession.watch } : {}),
+            supportsWatchSubscriptions: Boolean(notificationSession),
             pluginToolCatalog,
             ...(toolExecutionSignal ? { toolExecutionSignal } : {}),
             toolInventory: req.method === 'GET' && initialToolInventory ? initialToolInventory : readToolInventory(pluginToolCatalog),

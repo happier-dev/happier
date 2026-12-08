@@ -301,6 +301,8 @@ export type CreateHappierMcpServerOptions = Readonly<{
   /** The owning runtime's selected profile, never Agent-supplied credentials. */
   sessionToolsBridge?: SessionMcpCustomToolsBridge;
   watchSession?: McpWatchSession;
+  /** False on headerless stateless HTTP requests that cannot retain watch subscriptions. */
+  supportsWatchSubscriptions?: boolean;
   /** Internal fast path for pure `tools/list` HTTP/relay requests whose inventory response is already cached. */
   listToolsOnly?: boolean;
   /** Internal fast path for pure `tools/call` HTTP/relay requests reusing a session-local cached executor. */
@@ -1317,7 +1319,8 @@ export function createHappierMcpServer(
     isActionEnabled: runtime.isActionEnabled,
     watch: { server: mcp, execute: runtime.actionToolBridge.executeActionByToolName,
       defaultSessionId: client.sessionId, isEnabled: () => runtime.isActionEnabled('wait'),
-      ...(opts?.watchSession ? { session: opts.watchSession } : {}) },
+      ...(opts?.watchSession ? { session: opts.watchSession } : {}),
+      ...(opts?.supportsWatchSubscriptions !== undefined ? { supportsSubscriptions: opts.supportsWatchSubscriptions } : {}) },
   });
 
   const { toolNames, actionToolNameToId: initialToolNameToId, syncDynamicTools: syncBuiltInTools } = registerHappierMcpBuiltInTools(mcp, {

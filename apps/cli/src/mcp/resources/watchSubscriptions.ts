@@ -18,6 +18,13 @@ export type McpWatchOptions = Readonly<{
   isEnabled?: () => boolean;
   /** HTTP notifications outlive an individual request server. */
   session?: McpWatchSession;
+  /**
+   * False on stateless / headerless HTTP requests that close immediately after
+   * the response and have no persistent notification session. Read-only `watch`
+   * tool calls and resource reads remain available, while `resources/subscribe`
+   * and `subscriptions/listen` fail closed with a typed unavailable error.
+   */
+  supportsSubscriptions?: boolean;
 }>;
 
 export const MCP_WATCH_TOOL_NAME = 'watch';
@@ -167,6 +174,16 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     kind: McpWatchNotificationKind,
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
   ) => {
+    if (options.supportsSubscriptions === false) {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        'Watch subscriptions require a persistent MCP notification session (initialize with Mcp-Session-Id or use a persistent transport)',
+        {
+          code: 'watch_subscriptions_unavailable',
+          reason: 'no_persistent_notification_session',
+        },
+      );
+    }
     const input = resourceInput(uri);
     const existing = subscriptions.get(uri);
     if (existing) { await existing.baseline; return {}; }

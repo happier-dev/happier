@@ -796,4 +796,54 @@ describe('startHappyServer notification stream', () => {
             await server.stop();
         }
     });
+
+    it('P1-04: refuses resources/subscribe and subscriptions/listen on headerless HTTP with a typed error instead of accepting a request-scoped watch', async () => {
+        daemonCatalogBoundary.read.mockReset();
+        daemonCatalogBoundary.read.mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+
+        const client = createMutableApiSessionClientFixture({
+            sessionId: 'headerless-watch-session',
+            overrides: {
+                getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }),
+            },
+        });
+        const server = await startHappyServer(client);
+        const watchUri = `happier://watch/${Buffer.from(JSON.stringify({
+            target: { kind: 'session', serverId: 'test-home', sessionId: 'headerless-watch-session' },
+            condition: { kind: 'terminal' },
+        })).toString('base64url')}`;
+
+        const parseJsonRpc = async (res: Response) => {
+            const text = await res.text();
+            return text.includes('data: ')
+                ? JSON.parse(text.split('data: ').findLast(Boolean)!.trim())
+                : JSON.parse(text);
+        };
+
+        try {
+            for (const [id, method] of [[1, 'resources/subscribe'], [2, 'subscriptions/listen']] as const) {
+                const res = await fetch(server.url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json, text/event-stream',
+                        ...sessionMcpAuthorizationHeaders(server),
+                    },
+                    body: JSON.stringify({ jsonrpc: '2.0', id, method, params: { uri: watchUri } }),
+                });
+                expect(res.status).toBe(200);
+                const payload = await parseJsonRpc(res);
+                expect(payload.result).toBeUndefined();
+                expect(payload.error).toMatchObject({
+                    code: -32600,
+                    data: {
+                        code: 'watch_subscriptions_unavailable',
+                        reason: 'no_persistent_notification_session',
+                    },
+                });
+            }
+        } finally {
+            await server.stop();
+        }
+    });
 });

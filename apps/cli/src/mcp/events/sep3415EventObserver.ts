@@ -338,7 +338,79 @@ export function createSep3415EventObserverManager(
   const dedupeStore = options.dedupeStore ?? createBoundedInMemoryDedupeStore();
   const now = options.now ?? Date.now;
   const active = new Map<string, ActiveSubscription>();
+  const pendingStarts = new Set<Promise<void>>();
+  let disposed = false;
   let openConnections = 0;
+
+  type ServerCatalogWatcher = {
+    serverId: string;
+    serverTitle?: string;
+    transport: Sep3415ClientTransport;
+    abortController: AbortController;
+    unregister?: () => void;
+    subscriptionIds: Set<string>;
+    inFlightRefresh?: Promise<void>;
+  };
+  const serverCatalogWatchers = new Map<string, ServerCatalogWatcher>();
+
+  function triggerServerCatalogRefresh(serverId: string): void {
+    const watcher = serverCatalogWatchers.get(serverId);
+    if (!watcher || watcher.abortController.signal.aborted || !options.onCatalogRefreshed) return;
+    if (watcher.inFlightRefresh) return;
+    const run = refreshServerCatalog(
+      watcher.serverId,
+      watcher.serverTitle,
+      watcher.transport,
+      watcher.abortController.signal,
+    ).finally(() => {
+      if (watcher.inFlightRefresh === run) {
+        watcher.inFlightRefresh = undefined;
+      }
+    });
+    watcher.inFlightRefresh = run;
+  }
+
+  function retainServerCatalogWatcher(
+    spec: Sep3415SubscriptionSpec,
+    transport: Sep3415ClientTransport,
+  ): void {
+    let watcher = serverCatalogWatchers.get(spec.serverId);
+    if (watcher && watcher.transport !== transport) {
+      watcher.abortController.abort();
+      watcher.unregister?.();
+      serverCatalogWatchers.delete(spec.serverId);
+      watcher = undefined;
+    }
+    if (!watcher) {
+      const abortController = new AbortController();
+      const nextWatcher: ServerCatalogWatcher = {
+        serverId: spec.serverId,
+        ...(spec.serverTitle ? { serverTitle: spec.serverTitle } : {}),
+        transport,
+        abortController,
+        subscriptionIds: new Set(),
+      };
+      nextWatcher.unregister = transport.onListChanged?.(() => {
+        triggerServerCatalogRefresh(spec.serverId);
+      });
+      serverCatalogWatchers.set(spec.serverId, nextWatcher);
+      watcher = nextWatcher;
+    } else if (spec.serverTitle && !watcher.serverTitle) {
+      watcher.serverTitle = spec.serverTitle;
+    }
+    watcher.subscriptionIds.add(spec.subscriptionId);
+  }
+
+  function releaseServerCatalogWatcher(serverId: string, subscriptionId: string): void {
+    const watcher = serverCatalogWatchers.get(serverId);
+    if (!watcher) return;
+    watcher.subscriptionIds.delete(subscriptionId);
+    if (watcher.subscriptionIds.size === 0) {
+      watcher.abortController.abort();
+      watcher.unregister?.();
+      serverCatalogWatchers.delete(serverId);
+    }
+  }
 
   async function refreshServerCatalog(
     serverId: string,
@@ -377,6 +449,7 @@ export function createSep3415EventObserverManager(
     const { signal } = abortController;
 
     let lastCursor: string | null = await options.checkpointStore.loadCursor(spec.subscriptionId);
+    retainServerCatalogWatcher(spec, transport);
     const initialBackoffMs = spec.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     const maxBackoffMs = spec.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
 
@@ -386,8 +459,9 @@ export function createSep3415EventObserverManager(
     ): Promise<void> {
       if (signal.aborted) return;
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
-      const dedupeKey = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
-      const alreadySeen = await dedupeStore.has(dedupeKey);
+      const occurrenceId = buildMcpEventDedupeKey(sourceIdentity, event.eventId);
+      const subscriptionDedupeKey = `${spec.subscriptionId}:${occurrenceId}`;
+      const alreadySeen = await dedupeStore.has(subscriptionDedupeKey);
 
       if (!alreadySeen) {
         const receivedAtMs = now();
@@ -420,12 +494,12 @@ export function createSep3415EventObserverManager(
           eventName: spec.eventName,
           sourceIdentity,
           eventId: event.eventId,
-          occurrenceId: dedupeKey,
+          occurrenceId,
           occurredAt: parseOccurredAtMs(event.timestamp, receivedAtMs),
           observationReceivedAt: receivedAtMs,
           payload: wrapped,
         });
-        await dedupeStore.record(dedupeKey);
+        await dedupeStore.record(subscriptionDedupeKey);
       }
 
       // Persist cursor strictly as replay checkpoint; null cursor (emit-only)
@@ -524,9 +598,13 @@ export function createSep3415EventObserverManager(
                   // Heartbeat resets watchdog with 0 admissions and 0 checkpoint writes.
                   armHeartbeatWatchdog();
                 },
-                onListChanged: () => {
-                  void refreshServerCatalog(spec.serverId, spec.serverTitle, transport, signal);
-                },
+                ...(!transport.onListChanged
+                  ? {
+                    onListChanged: () => {
+                      triggerServerCatalogRefresh(spec.serverId);
+                    },
+                  }
+                  : {}),
                 onTruncated: (cursor) => {
                   options.onStatus?.({
                     subscriptionId: spec.subscriptionId,
@@ -589,9 +667,6 @@ export function createSep3415EventObserverManager(
       await initialReady;
     } else {
       // Poll mode (`events/poll`)
-      const unregisterListChanged = transport.onListChanged?.(() => {
-        void refreshServerCatalog(spec.serverId, spec.serverTitle, transport, signal);
-      });
       markOpen();
 
       loopPromise = (async () => {
@@ -667,7 +742,7 @@ export function createSep3415EventObserverManager(
             }
           }
         } finally {
-          unregisterListChanged?.();
+          releaseServerCatalogWatcher(spec.serverId, spec.subscriptionId);
           markClosed();
         }
       })();
@@ -681,6 +756,7 @@ export function createSep3415EventObserverManager(
       async stop() {
         clearHeartbeatTimer();
         abortController.abort();
+        releaseServerCatalogWatcher(spec.serverId, spec.subscriptionId);
         const handleToClose = currentStreamHandle;
         currentStreamHandle = null;
         if (handleToClose) {
@@ -727,13 +803,31 @@ export function createSep3415EventObserverManager(
       // Start newly enabled or reconfigured subscriptions concurrently so slow
       // stream handshakes do not serialize across independent subscriptions.
       const toStart = [...desiredById.entries()].filter(([id]) => !active.has(id));
-      const startedEntries = await Promise.all(
-        toStart.map(async ([id, desired]) => [id, await startSubscription(desired.spec)] as const),
-      );
-      for (const [id, started] of startedEntries) {
-        if (started) {
+      let firstStartError: { value: unknown } | null = null;
+      const startTasks = toStart.map(([id, desired]) => {
+        const task = (async () => {
+          const started = await startSubscription(desired.spec);
+          if (!started) return;
+          if (disposed) {
+            await started.stop();
+            return;
+          }
           active.set(id, started);
+        })();
+        pendingStarts.add(task);
+        void task.catch(() => undefined).finally(() => {
+          pendingStarts.delete(task);
+        });
+        return task;
+      });
+      const results = await Promise.allSettled(startTasks);
+      for (const result of results) {
+        if (result.status === 'rejected' && firstStartError === null) {
+          firstStartError = { value: result.reason };
         }
+      }
+      if (firstStartError !== null) {
+        throw firstStartError.value;
       }
     },
 
@@ -753,9 +847,16 @@ export function createSep3415EventObserverManager(
     },
 
     async dispose() {
+      disposed = true;
+      await Promise.allSettled([...pendingStarts]);
       const entries = [...active.values()];
       active.clear();
       await Promise.all(entries.map(entry => entry.stop()));
+      for (const watcher of serverCatalogWatchers.values()) {
+        watcher.abortController.abort();
+        watcher.unregister?.();
+      }
+      serverCatalogWatchers.clear();
     },
   });
 }

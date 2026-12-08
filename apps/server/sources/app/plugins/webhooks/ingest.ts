@@ -26,6 +26,10 @@ import {
 import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { isPluginWebhookSenderAllowedV1, requiresProviderInstallationIdV1 } from "./routingKind";
+import {
+    admitVerifiedSep3415WebhookEndpointV1,
+    SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+} from "./sep3415WebhookIngress";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
@@ -61,6 +65,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         signal?: AbortSignal;
         onCommittedWake?: (wake: PluginWebhookCommittedDeliveryWakeV1) => void;
     }>) => Promise<AdmissionResultV1>;
+    admitSep3415Endpoint?: typeof admitVerifiedSep3415WebhookEndpointV1;
 }>;
 
 const DEFAULT_DEPENDENCIES: PluginWebhookIngestDependenciesV1 = {
@@ -75,6 +80,7 @@ const DEFAULT_DEPENDENCIES: PluginWebhookIngestDependenciesV1 = {
         return await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, accountId));
     },
     admitDelivery: admitPluginWebhookDeliveryV1,
+    admitSep3415Endpoint: admitVerifiedSep3415WebhookEndpointV1,
 };
 
 function readSingleHeader(headers: Readonly<Record<string, unknown>>, name: string): string | null {
@@ -92,7 +98,9 @@ export type PluginWebhookIngestResultV1 =
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean; hostedStatusNotice?: Promise<void> }>
     | Readonly<{ kind: "challenge"; challenge: string }>
     | Readonly<{ kind: "receiptAccepted" }>
-    | Readonly<{ kind: "rejected"; statusCode: 401 | 404 | 405 | 503; code: "unauthorized" | "not_found" | "method_not_allowed" | "unavailable" }>;
+    | Readonly<{ kind: "rejected"; statusCode: 400 | 401 | 404 | 405 | 503; code: "invalid_payload" | "unauthorized" | "not_found" | "method_not_allowed" | "unavailable" }>
+    | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>
+    | Readonly<{ kind: "rejected"; statusCode: 403; code: "always_on_required" }>;
 
 export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     route: ActivePluginWebhookRouteV1;
@@ -282,6 +290,17 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     try {
         const afterReservation = unavailableIfAborted();
         if (afterReservation) return afterReservation;
+        if (route.verifierKind === "standard_webhooks_v1" && endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+            const admitSep3415 = dependencies.admitSep3415Endpoint ?? admitVerifiedSep3415WebhookEndpointV1;
+            const sep3415Result = await admitSep3415({
+                endpoint,
+                rawBody: params.rawBody,
+                now,
+            });
+            const afterSep3415 = unavailableIfAborted();
+            if (afterSep3415) return afterSep3415;
+            return sep3415Result;
+        }
         const recipient = await dependencies.readSealRecipient(endpoint.accountId);
         const afterAccount = unavailableIfAborted();
         if (afterAccount) return afterAccount;
@@ -348,6 +367,8 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 ...(notice ? { hostedStatusNotice: notice } : {}),
             };
         }
+        if (admitted.kind === "alwaysOnRequired") return { kind: "rejected", statusCode: 403, code: "always_on_required" };
+        if (admitted.kind === "quotaExceeded") return { kind: "rejected", statusCode: 429, code: "quotaExceeded" };
         return admitted.kind === "endpointUnavailable"
             ? { kind: "rejected", statusCode: 404, code: "not_found" }
             : { kind: "rejected", statusCode: 503, code: "unavailable" };
