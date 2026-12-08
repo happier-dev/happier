@@ -254,6 +254,42 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await reader.readCurrentAutonomousCheckIn(origin)).toBeNull();
     });
 
+    it('confirms a disk-started receiver\'s check-in choice through Home once instead of waiting for a Settings write', async () => {
+        // A runner started within the cache TTL publishes disk Settings and never
+        // reads Home on its own; Agent-sourced input then looped retryable until an
+        // unrelated Account Settings write arrived (#1060 replay, 7 min).
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        const { client } = createClient({
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
+            }) }) });
+        const cached = { coordinationAutonomousCheckIn: { afterTurns: 3 } };
+        setActiveAccountSettingsSnapshot({ source: 'cache', rawSettings: cached, settings: accountSettingsParse(cached),
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        let homeAvailable = false;
+        const settingsGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (new URL(String(url)).pathname !== '/v2/account/settings') return { status: 404, data: {} };
+            return homeAvailable
+                ? { status: 200, data: { content: { t: 'plain', v: { coordinationAutonomousCheckIn: { afterTurns: 9 } } }, version: 2 } }
+                : { status: 503, data: {} };
+        });
+        const settingsReads = () => settingsGet.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v2/account/settings').length;
+        const reader = client as unknown as { readCurrentAutonomousCheckIn(): Promise<unknown> };
+
+        // Home unreachable: still not current, so the caller keeps its retry.
+        expect(await reader.readCurrentAutonomousCheckIn()).toBeNull();
+        expect(getActiveAccountSettingsSnapshot()?.source).toBe('cache');
+
+        homeAvailable = true;
+        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns: 9 });
+        expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: 2 });
+        const readsAfterConfirmation = settingsReads();
+        // Confirmed once: later inputs read the published snapshot, not Home.
+        expect(await reader.readCurrentAutonomousCheckIn()).toEqual({ afterTurns: 9 });
+        expect(settingsReads()).toBe(readsAfterConfirmation);
+    });
+
     it.each(['network', 'cache'] as const)('admits a Discussion-origin Follow wake from %s settings despite an unrelated publication and holds unreadable origin policy', async source => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);

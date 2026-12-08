@@ -688,6 +688,8 @@ export class ApiSessionClient extends EventEmitter {
     private isLocalRpcMethodAvailable: ((method: string) => boolean) | null = null;
     private pendingWakeSeq = 0;
     private accountSettingsSyncBarrier: Promise<boolean> | null = null;
+    /** One Home read that confirms disk-started Settings for current-authority readers. */
+    private cachedAccountSettingsConfirmation: Promise<boolean> | null = null;
     private accountSettingsEventRevision = 0;
     private accountSettingsHighestObservedVersion = -1;
     private snapshotSyncInFlight: Promise<boolean> | null = null;
@@ -2695,9 +2697,34 @@ export class ApiSessionClient extends EventEmitter {
             && readServerEnabledBit(serverFeatures.features, 'sessions.autonomousExchange') === true;
     }
 
+    /**
+     * A runner started within the cache TTL publishes disk Settings and reads Home
+     * only on a live Settings event, so current-authority readers would otherwise
+     * wait for an unrelated Settings write. Confirm once through the request-only
+     * owner; a failure stays retryable by the caller.
+     */
+    private confirmCachedAccountSettings(credentials: StoredCredentials, settingsVersion: number): Promise<boolean> {
+        this.cachedAccountSettingsConfirmation ??= refreshActiveAccountSettingsFromServer({
+            credentials,
+            minSettingsVersion: settingsVersion,
+            shouldCommit: () => !this.closed && this.accountSettingsSyncBarrier === null,
+        }).then(() => true, (error: unknown) => {
+            logger.debug('[accountSettings] Cached Settings confirmation failed; Pending stays retryable', {
+                error: serializeAxiosErrorForLog(error),
+            });
+            return false;
+        }).finally(() => { this.cachedAccountSettingsConfirmation = null; });
+        return this.cachedAccountSettingsConfirmation;
+    }
+
     private async readCurrentAutonomousCheckIn(originatingDiscussion?: DiscussionAddressV1) {
         const credentials = await this.readCurrentOwnerCredentials();
-        const snapshot = getActiveAccountSettingsSnapshot();
+        let snapshot = getActiveAccountSettingsSnapshot();
+        if (credentials && snapshot?.source === 'cache' && this.accountSettingsSyncBarrier === null
+            && this.hasOwnerMetadataAuthority() && snapshot.scopeKey === resolveAccountSettingsScopeKey(credentials)) {
+            if (!await this.confirmCachedAccountSettings(credentials, snapshot.settingsVersion)) return null;
+            snapshot = getActiveAccountSettingsSnapshot();
+        }
         if (!credentials || !snapshot || snapshot.source !== 'network'
             || !this.supportsSessionFollowWakeAdmission()
             || this.accountSettingsSyncBarrier !== null
