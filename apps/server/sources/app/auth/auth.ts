@@ -1,4 +1,5 @@
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn, retireSignInBoundStateInTx } from "./accountSignIns";
+import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
 import * as privacyKit from "privacy-kit";
 import { decodeProtectedHeader } from 'jose';
 import { parseServerKeyring } from '@/modules/serverKeyring';
@@ -2055,8 +2056,7 @@ class AuthModule {
             where: { id: accountId, ...(expectedAccountMode ? { encryptionMode: expectedAccountMode } : {}) },
             select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
         });
-        if (!account || !this.isSignedCredentialAccountCurrent(account, tokenEpoch)) return null;
-        if (legacySignIn && "legacySignInsRevoked" in account && account.legacySignInsRevoked) return null;
+        if (!isSignedCredentialRecordCurrent({ tokenEpoch, signInId, expectedAccountMode, legacySignIn }, account)) return null;
         const legacyScope = legacySignIn ? { legacySignIn: true as const } : {};
         const signIn = joined?.signIn;
         if (terminal && (!signIn || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment"))) {
@@ -2071,8 +2071,7 @@ class AuthModule {
         account: Readonly<{ tokenEpoch: number; status: string }> | null,
         tokenEpoch: number | undefined,
     ): boolean {
-        return account !== null && tokenEpoch !== undefined
-            && isActiveHomeAccountStatus(account.status) && account.tokenEpoch === tokenEpoch;
+        return isSignedCredentialAccountCurrent(account, tokenEpoch);
     }
 
     /** Verifies the fixed PAT format through its independent credential-row lifecycle. */

@@ -1270,6 +1270,37 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         }
     });
 
+    it('re-checks signed Machine sockets with the sign-in owner rule: gone, foreign, stale and withdrawn-legacy credentials disconnect', async () => {
+        const owner = await db.account.create({ data: { publicKey: `reconfirm-signin-${randomUUID()}`, encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { publicKey: `reconfirm-signin-other-${randomUUID()}`, encryptionMode: 'plain' } });
+        const machine = await createMachine(owner.id);
+        const kept = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
+        const removed = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
+        const foreign = await db.accountSignIn.create({ data: { accountId: other.id, kind: 'terminal' } });
+        const signedSocket = (signedCredential: Readonly<{ tokenEpoch: number; signInId?: string; legacySignIn?: boolean }>) =>
+            Object.assign(createFakeSocket({ data: { userId: owner.id, clientType: 'machine-scoped', machineId: machine.id,
+                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId,
+                ...(signedCredential.signInId ? { signInId: signedCredential.signInId } : {}),
+                signedCredential: { accountId: owner.id, ...signedCredential } } }), { disconnect: vi.fn() });
+        const current = signedSocket({ tokenEpoch: owner.tokenEpoch, signInId: kept.id });
+        const signedOut = signedSocket({ tokenEpoch: owner.tokenEpoch, signInId: removed.id });
+        const otherAccountsRow = signedSocket({ tokenEpoch: owner.tokenEpoch, signInId: foreign.id });
+        const staleEpoch = signedSocket({ tokenEpoch: owner.tokenEpoch + 1, signInId: kept.id });
+        const legacy = signedSocket({ tokenEpoch: owner.tokenEpoch, legacySignIn: true });
+        await db.accountSignIn.delete({ where: { id: removed.id } });
+        await db.account.update({ where: { id: owner.id }, data: { legacySignInsRevoked: true } });
+
+        await reconfirmMachineScopedSocketAdmissions([current, signedOut, otherAccountsRow, staleEpoch, legacy] as unknown as Socket[]);
+
+        expect(current.disconnect).not.toHaveBeenCalled();
+        for (const socket of [signedOut, otherAccountsRow, staleEpoch, legacy]) expect(socket.disconnect).toHaveBeenCalledWith(true);
+        for (const socket of [signedOut, otherAccountsRow, staleEpoch, legacy]) {
+            const { signedCredential } = (socket as unknown as { data: { signedCredential: Parameters<typeof auth.isSignedCredentialCurrent>[1] } }).data;
+            expect(await auth.isSignedCredentialCurrent(db, signedCredential)).toBeNull();
+        }
+        expect(await auth.isSignedCredentialCurrent(db, { accountId: owner.id, tokenEpoch: owner.tokenEpoch, signInId: kept.id })).not.toBeNull();
+    });
+
     // P03 ORCH 2026-11-16: a failed backstop read keeps the socket (no reconnect storm during a
     // database outage), logs on a default-on warn signal, and the next reconcile re-checks it.
     it('keeps a machine-scoped socket on a failed backstop read, reports it, and re-checks at the next reconcile', async () => {

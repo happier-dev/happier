@@ -1,4 +1,5 @@
 import { auth } from "@/app/auth/auth";
+import { isSignedCredentialRecordCurrent } from "@/app/auth/signedCredentialCurrentness";
 import type { Socket } from 'socket.io';
 import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -175,26 +176,14 @@ export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<S
         try {
             let credentialCurrent = true;
             if (signedCredential) {
-                if (signedCredential.tokenEpoch === undefined
-                    || (signedCredential.signInId !== undefined && signedCredential.expectedAccountMode !== undefined)) {
-                    credentialCurrent = false;
-                } else if (!signedCredential.terminal && signedCredential.expectedAccountMode === undefined) {
-                    if (signedCredential.signInId !== undefined) {
-                        const signIn = signInsById.get(signedCredential.signInId);
-                        credentialCurrent = Boolean(
-                            signIn
-                            && signIn.accountId === signedCredential.accountId
-                            && auth.isSignedCredentialAccountCurrent(signIn.account, signedCredential.tokenEpoch)
-                            && !(signedCredential.legacySignIn && signIn.account.legacySignInsRevoked),
-                        );
-                    } else {
-                        const account = accountsById.get(signedCredential.accountId);
-                        credentialCurrent = Boolean(
-                            account
-                            && auth.isSignedCredentialAccountCurrent(account, signedCredential.tokenEpoch)
-                            && !(signedCredential.legacySignIn && account.legacySignInsRevoked),
-                        );
-                    }
+                if (!signedCredential.terminal && signedCredential.expectedAccountMode === undefined) {
+                    // The batch read the rows once above; the auth owner decides currentness on them.
+                    const { signInId } = signedCredential;
+                    const signIn = signInId === undefined ? undefined : signInsById.get(signInId);
+                    const account = signInId === undefined
+                        ? accountsById.get(signedCredential.accountId) ?? null
+                        : signIn?.accountId === signedCredential.accountId ? signIn.account : null;
+                    credentialCurrent = isSignedCredentialRecordCurrent(signedCredential, account);
                 } else {
                     credentialCurrent = Boolean(await auth.isSignedCredentialCurrent(db, signedCredential));
                 }
