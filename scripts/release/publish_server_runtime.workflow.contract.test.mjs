@@ -173,16 +173,24 @@ test('first secret-free guard rejects every noncanonical workflow channel alias 
     assert.notEqual(result.status, 0, `alias channel ${channel} bypassed the first guard`);
   }
 
-  const conflictingModes = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], {
+  // Mode exclusivity moved to the same-run phase input validator, which still runs before any effect.
+  const phaseStep = workflow.jobs.prepare.steps.find(step => step.name === 'Validate same-run unsigned phase inputs');
+  assert.equal(phaseStep.env.RETRY_VERSION, '${{ inputs.retry_version }}');
+  assert.equal(phaseStep.env.RESUME_VERSION, '${{ inputs.resume_version }}');
+  const conflictingModes = spawnSync('bash', ['-euo', 'pipefail', '-c', phaseStep.run], {
     env: {
       ...process.env,
       ...baseEnv,
       CHANNEL: 'dev',
+      PREPARATION_ONLY: 'false',
+      PREPARED_VERSION: '',
+      AUTHORIZED_SHA: '0123456789abcdef0123456789abcdef01234567',
       RETRY_VERSION: '0.1.0-dev.1',
       RESUME_VERSION: '0.1.0-dev.1',
     },
   });
   assert.notEqual(conflictingModes.status, 0, 'retry and resume modes must remain mutually exclusive');
+  assert.match(String(conflictingModes.stderr), /mutually exclusive/);
 });
 
 test('all repository callers supply canonical workflow channel labels', async () => {
