@@ -12,7 +12,7 @@ import axios from 'axios';
 
 import type { StoredCredentials } from '@/persistence';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
-import { QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import {
     createProviderAccountUsageDaySummaryAdmission,
@@ -82,6 +82,28 @@ beforeEach(() => { vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data:
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('provider account usage persistence scheduler', () => {
+    it('parses each quota source once when it enters the persistence scheduler', async () => {
+        const target = createTarget();
+        QualifiedConnectedServiceUsageSourceV4Schema.parse(target.source);
+        const parse = vi.spyOn(QualifiedConnectedServiceUsageSourceV4Schema, 'parse');
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true } });
+        const scheduler = createProviderAccountUsagePersistenceScheduler({
+            api: { getAccountEncryptionMode: async () => 'plain' }, credentials: plainCredentials,
+            now: () => 1_500, fingerprintKey: new Uint8Array(32).fill(3),
+        });
+        try {
+            const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(createSnapshot(),
+                { kind: 'acquired', acquiredAtMs: 1_000 });
+            const outcome = await scheduler.recordInBandSnapshot(snapshot, { targets: [target] });
+            await scheduler.flush(5_000);
+            expect(outcome).toMatchObject({ status: 'enqueued' });
+            expect(post).toHaveBeenCalledOnce();
+            expect(parse).toHaveBeenCalledOnce();
+        } finally {
+            scheduler.dispose();
+        }
+    });
+
     it.each(['ownership_unproven', 'binding_unavailable'] as const)('preserves the typed %s source refusal without reading summaries', async (reason) => {
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {
             success: true, source: { status: 'skipped', reason },

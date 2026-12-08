@@ -260,18 +260,9 @@ function deriveProviderAccountUsageStatus(
   return 'ok';
 }
 
-function qualifiedTargetPersistenceKey(
-  target: QualifiedProviderAccountUsagePersistenceTarget,
-): string {
-  const source = QualifiedConnectedServiceUsageSourceV4Schema.parse(target.source);
-  const expectedCredentialRevision =
-    ConnectedServiceCredentialRevisionV1Schema.parse(
-      target.expectedCredentialRevision,
-    );
-  const expectedConfigurationRevision =
-    normalizeExpectedConfigurationRevision(
-      target.expectedConfigurationRevision,
-    );
+function qualifiedTargetPersistenceKey({
+  source, expectedCredentialRevision, expectedConfigurationRevision,
+}: QualifiedProviderAccountUsagePersistenceTarget): string {
   return JSON.stringify([
     source.ref.service.pluginId,
     source.ref.service.localId,
@@ -298,7 +289,7 @@ function normalizePersistenceTargets(
   options: Readonly<{
     targets?: readonly QualifiedProviderAccountUsagePersistenceTarget[];
   }> | undefined,
-): readonly QualifiedProviderAccountUsagePersistenceTarget[] {
+): ReadonlyMap<string, QualifiedProviderAccountUsagePersistenceTarget> {
   const byKey = new Map<string, QualifiedProviderAccountUsagePersistenceTarget>();
   for (const rawTarget of options?.targets ?? []) {
     const source = QualifiedConnectedServiceUsageSourceV4Schema.parse(
@@ -318,7 +309,7 @@ function normalizePersistenceTargets(
     };
     byKey.set(qualifiedTargetPersistenceKey(target), target);
   }
-  return [...byKey.values()];
+  return byKey;
 }
 
 /** The Usage V1 envelope needs predecessor custody; a content-root-only credential fails closed. */
@@ -450,7 +441,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     recordInBandSnapshot: async (inputSnapshot, options) => {
       const snapshot = ProviderAccountUsageSnapshotV1Schema.parse(inputSnapshot);
       const targets = normalizePersistenceTargets(options);
-      if (targets.length === 0) {
+      if (targets.size === 0) {
         return {
           status: 'not_persisted' as const,
           reason: 'no_current_qualified_source' as const,
@@ -461,8 +452,8 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       let accepted = false;
       let coalesced = false;
       let lastSuppressionReason = 'unchanged_fresh';
-      for (const target of targets) {
-        const persistenceKey = `${snapshot.recordId}\u0000${qualifiedTargetPersistenceKey(target)}`;
+      for (const [targetKey, target] of targets) {
+        const persistenceKey = `${snapshot.recordId}\u0000${targetKey}`;
         const previous = stateByPersistenceKey.get(persistenceKey);
         const subscription = mergeProviderAccountSubscription(previous?.subscription, snapshot.subscription);
         const mergedSnapshot = subscription === snapshot.subscription ? snapshot : { ...snapshot, subscription };
