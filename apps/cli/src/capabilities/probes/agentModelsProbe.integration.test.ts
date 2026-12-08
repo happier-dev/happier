@@ -232,6 +232,55 @@ describe('probeModelsFromAcpBackend', () => {
     });
   }, 20_000);
 
+  it('keeps the listed models and the options learned so far when per-model discovery reaches the deadline', async () => {
+    await withTempDir('happier-acp-model-probe-per-model-deadline-', async (dir) => {
+      const agentPath = writeAcpTestAgentScript({
+        dir,
+        fileName: 'per-model-options-hang-agent.mjs',
+        source: `
+          import { createInterface } from 'node:readline';
+          const levelsByModel = { 'fam-a': [], 'fam-b': ['low', 'high'], 'fam-c': ['minimal'] };
+          let current = 'fam-a';
+          const configOptions = () => [
+            { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: current,
+              options: Object.keys(levelsByModel).map((value) => ({ value, name: value.toUpperCase() })) },
+            ...(levelsByModel[current].length > 0
+              ? [{ id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select',
+                  currentValue: levelsByModel[current][0], options: levelsByModel[current].map((value) => ({ value, name: value })) }]
+              : []),
+          ];
+          const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+          for await (const line of createInterface({ input: process.stdin })) {
+            const { id, method, params = {} } = JSON.parse(line);
+            if (id == null) continue;
+            if (method === 'initialize') send(id, { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: false } });
+            else if (method === 'session/new') send(id, { sessionId: 'per-model-session', configOptions: configOptions() });
+            else if (method === 'session/set_config_option') {
+              // Selecting fam-c never answers, so per-model discovery runs into the probe deadline.
+              if (params.configId === 'model' && params.value === 'fam-c') continue;
+              if (params.configId === 'model') current = params.value;
+              send(id, { configOptions: configOptions() });
+            } else send(id, {});
+          }
+        `,
+      });
+      const backend = new AcpBackend(createProbeBackendOptions({ cwd: dir, agentPath }));
+      try {
+        const models = await probeModelsFromAcpBackend({
+          backend,
+          timeoutMs: 1_500,
+          modelConfigOptionId: 'model',
+          selectEachModel: { method: 'config_option', configOptionId: 'model' },
+        });
+        expect(models?.map((model) => model.id)).toEqual(['default', 'fam-a', 'fam-b', 'fam-c']);
+        expect(models?.find((model) => model.id === 'fam-b')?.modelOptions
+          ?.find((option) => option.id === 'thought_level')?.options?.map((option) => option.value)).toEqual(['low', 'high']);
+      } finally {
+        await backend.dispose().catch(() => {});
+      }
+    });
+  }, 20_000);
+
   it('extracts available models from ACP session/new configOptions when models are absent', async () => {
     const fixture = await createProbeTempDir('happier-acp-model-probe-config');
     const sdkEntry = resolveAcpSdkEntryFromCwd(process.cwd());

@@ -58,7 +58,7 @@ import {
   readSessionControlValueId,
 } from '@/agent/runtime/sessionControlIdentifiers';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
-import { normalizePathForComparison } from '@/utils/path/normalizePathForComparison';
+import { resolvePathForComparison } from '@/utils/path/normalizePathForComparison';
 import packageJson from '../../../package.json';
 import {
   type TransportHandler,
@@ -815,6 +815,11 @@ export interface AcpBackendOptions {
     providerTurnSource?: AcpProviderTurnSourceFactory;
     /** Some providers accept unknown ids in session/load and silently open empty history. */
     requireListedSessionOnLoad?: boolean;
+    /**
+     * Reopen with `session/resume` (no history replay) when the agent advertises it. Opt-in per provider:
+     * an agent may advertise resume yet set up the reopened session differently from `session/load`.
+     */
+    preferSessionResume?: boolean;
     /** Provider-owned admission of the initialized agent; throwing stops startup before any session request. */
     admitInitializedAgent?: (agent: Readonly<{ version: string | null }>) => void;
     cleanup?: () => void | Promise<void>;
@@ -1002,6 +1007,7 @@ export class AcpBackend implements AgentBackend {
   private spawnedProcessEnv: NodeJS.ProcessEnv = {};
   private spawnedProviderTurnSource?: AcpProviderTurnSourceFactory;
   private requireListedSessionOnLoad = false;
+  private preferSessionResume = false;
   /** A caller is capturing the replayed history, so the session must be reopened with `session/load`. */
   private historyReplayRequested = false;
   private admitInitializedAgent: ((agent: Readonly<{ version: string | null }>) => void) | null = null;
@@ -1094,6 +1100,8 @@ export class AcpBackend implements AgentBackend {
    */
   private providerBackgroundPermissionContext: AcpPermissionCallContext | null = null;
   private providerTurn: Readonly<{ generation: number; turnId: string; lifetime: AbortController }> | null = null;
+  /** Whether the host has begun a turn whose prompt has not reached the agent yet. */
+  private isHostTurnStartPending: () => boolean = () => false;
   private activePermissionContext: AcpPermissionCallContext | undefined;
   private turnGeneration = 0;
   private closedTurnGeneration: number | null = null;
@@ -1349,7 +1357,7 @@ export class AcpBackend implements AgentBackend {
           ? (background ? mergeAdmittedPermissionContexts(background, this.currentSessionPermissionContext()) : this.currentSessionPermissionContext())
           : this.providerContinuations.get(id);
         if (!current() || !context || !readNonBlankOpaqueIdentifier(turnId)
-          || this.waitingForResponse || this.activePromptRpc || this.providerTurn) return null;
+          || this.waitingForResponse || this.activePromptRpc || this.providerTurn || this.isHostTurnStartPending()) return null;
         if (id !== undefined) this.providerContinuations.set(id, null);
         this.beginResponseTurn(context);
         const turn = { generation: this.turnGeneration, turnId, lifetime };
@@ -1443,6 +1451,14 @@ export class AcpBackend implements AgentBackend {
    * open while the decision runs and while the continuation is answered, like an outstanding steer;
    * the continuation's own answer is decided again, so the decider owns the budget.
    */
+  /**
+   * A host turn owns the session from the moment it begins, before its prompt is sent: work the agent
+   * resumes on its own meanwhile waits for that prompt (which absorbs it) instead of taking its place.
+   */
+  setHostTurnStartPending(isPending: () => boolean): void {
+    this.isHostTurnStartPending = isPending;
+  }
+
   setFailedTurnContinuation(decide: AcpFailedTurnContinuationDecider): void {
     this.failedTurnContinuation = decide;
   }
@@ -1621,6 +1637,7 @@ export class AcpBackend implements AgentBackend {
     this.spawnedProcessEnv = {};
     this.spawnedProviderTurnSource = undefined;
     this.requireListedSessionOnLoad = false;
+    this.preferSessionResume = false;
     this.admitInitializedAgent = null;
     if (!cleanup) return;
     try {
@@ -1743,6 +1760,7 @@ export class AcpBackend implements AgentBackend {
       if (!command) throw new Error('ACP process launch did not provide a command');
       this.spawnedProviderTurnSource = preparedLaunch?.providerTurnSource ?? this.options.providerTurnSource;
       this.requireListedSessionOnLoad = preparedLaunch?.requireListedSessionOnLoad === true;
+      this.preferSessionResume = preparedLaunch?.preferSessionResume === true;
       this.admitInitializedAgent = preparedLaunch?.admitInitializedAgent ?? null;
       this.spawnedProcessEnv = { ...this.buildSpawnEnv(preparedLaunch?.unsetEnv), ...preparedLaunch?.env };
 
@@ -2691,14 +2709,15 @@ export class AcpBackend implements AgentBackend {
 
   /**
    * Reopen an existing native session on the current connection, within the provider's startup
-   * deadline (initial open and post-cancellation reopen). Happier keeps its own transcript, so
-   * `session/resume` (no history replay) is preferred when the agent advertises it; `session/load`
-   * is used otherwise and whenever a caller is capturing the replayed history.
+   * deadline (initial open and post-cancellation reopen). Happier keeps its own transcript, so a
+   * provider that opts in (`preferSessionResume`) reopens with `session/resume` (no history replay)
+   * when the agent advertises it; `session/load` is used otherwise and whenever a caller is capturing
+   * the replayed history.
    */
   private async reopenSessionOnCurrentConnection(request: LoadSessionRequest, timeoutMs: number) {
     const connection = this.connection;
     if (!connection) throw new Error('ACP session/load requires an initialized provider connection');
-    const resume = this.negotiatedSessionCapabilities.resume && !this.historyReplayRequested;
+    const resume = this.preferSessionResume && this.negotiatedSessionCapabilities.resume && !this.historyReplayRequested;
     let timeoutHandle: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
@@ -2714,7 +2733,7 @@ export class AcpBackend implements AgentBackend {
 
   /**
    * Open an existing session while capturing and suppressing whatever history the agent replays.
-   * `historyRequired: false` lets an agent that advertises `session/resume` skip the replay entirely.
+   * `historyRequired: false` lets a provider that prefers `session/resume` skip the replay entirely.
    */
   async loadSessionWithReplayCapture(
     sessionId: SessionId,
@@ -2832,8 +2851,18 @@ export class AcpBackend implements AgentBackend {
     const response = await this.connection!.peer.listSessions(request);
     const listed = Array.isArray(response?.sessions) ? response.sessions : [];
     // `cwd` is a filter the agent may ignore (agy 1.5.25 answers every session of every folder), so
-    // a session that reports another folder is dropped here. One without a folder is kept.
-    const requestedFolder = cwd ? normalizePathForComparison(cwd) : null;
+    // a session that reports another folder is dropped here. One without a folder is kept. Folders are
+    // compared resolved (symlinks, home, separators, Windows case), so one folder named two ways stays.
+    const requestedFolder = cwd ? await resolvePathForComparison(cwd) : null;
+    const resolvedFolders = new Map<string, Promise<string | null>>();
+    const isRequestedFolder = async (folder: string): Promise<boolean> => {
+      let resolved = resolvedFolders.get(folder);
+      if (!resolved) {
+        resolved = resolvePathForComparison(folder);
+        resolvedFolders.set(folder, resolved);
+      }
+      return await resolved === requestedFolder;
+    };
     const sessions: AcpListedSession[] = [];
     for (const entry of listed) {
       const record = asRecord(entry);
@@ -2842,7 +2871,7 @@ export class AcpBackend implements AgentBackend {
       if (!sessionId) continue;
       const title = typeof record?.title === 'string' && record.title.trim().length > 0 ? record.title : null;
       const listedCwd = typeof record?.cwd === 'string' && record.cwd.trim().length > 0 ? record.cwd : null;
-      if (requestedFolder && listedCwd && normalizePathForComparison(listedCwd) !== requestedFolder) continue;
+      if (requestedFolder && listedCwd && !await isRequestedFolder(listedCwd)) continue;
       sessions.push({
         sessionId,
         cwd: listedCwd,
@@ -3211,16 +3240,22 @@ export class AcpBackend implements AgentBackend {
       if (sessionUpdateType === 'usage_update') {
         // Explicit keys identify independent usage snapshots; unkeyed providers retain their session snapshot.
         const usageKey = readNonBlankOpaqueIdentifier(update.key) ?? 'acp-usage-update';
-        const usageModelId = this.readProviderExecutedModelId();
-        const usedRaw = (update as any).used;
-        const sizeRaw = (update as any).size;
-        const usageCost = readAcpUsageCost(update as Record<string, unknown>);
-        const used = readNonNegativeFiniteNumber(usedRaw);
-        const size = readNonNegativeFiniteNumber(sizeRaw);
+        const used = readNonNegativeFiniteNumber((update as any).used);
+        const size = readNonNegativeFiniteNumber((update as any).size);
+        let tokens: Record<string, number> | undefined;
         if (used != null || size != null) {
-          const tokens: Record<string, number> = { total: used ?? 0 };
+          tokens = { total: used ?? 0 };
           if (used != null) tokens.used = used;
           if (size != null) tokens.size = size;
+        } else {
+          // Some ACP providers report per-turn usage via usage_update with OpenAI-like fields.
+          // Accept these best-effort and convert them into token-count telemetry.
+          tokens = readAcpUsageTokens(update as Record<string, unknown>);
+        }
+        if (tokens) {
+          const usageCost = readAcpUsageCost(update as Record<string, unknown>);
+          // Read only for a report that is published: a provider may answer from its own records on disk.
+          const usageModelId = this.readProviderExecutedModelId();
           this.emit({
             type: 'token-count',
             key: usageKey,
@@ -3229,21 +3264,6 @@ export class AcpBackend implements AgentBackend {
             ...(usageCost ? { cost: usageCost } : {}),
             ...(usageModelId ? { modelId: usageModelId } : {}),
           });
-        }
-        // Some ACP providers report per-turn usage via usage_update with OpenAI-like fields.
-        // Accept these best-effort and convert them into token-count telemetry.
-        if (used == null && size == null) {
-          const tokens = readAcpUsageTokens(update as Record<string, unknown>);
-          if (tokens) {
-            this.emit({
-              type: 'token-count',
-              key: usageKey,
-              tokens,
-              source: 'acp-usage-update',
-              ...(usageCost ? { cost: usageCost } : {}),
-              ...(usageModelId ? { modelId: usageModelId } : {}),
-            });
-          }
         }
         return;
       }

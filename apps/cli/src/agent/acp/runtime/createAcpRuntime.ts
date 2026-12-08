@@ -403,6 +403,7 @@ export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | '
   ) => void;
   /** Optional: lets the runtime continue a turn the provider answered with a transient failure (see AcpBackend). */
   setFailedTurnContinuation?: (decide: AcpFailedTurnContinuationDecider) => void;
+  setHostTurnStartPending?: (isPending: () => boolean) => void;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -2425,6 +2426,9 @@ export function createAcpRuntime(params: {
     backendPromise = (async () => {
       const created = await params.ensureBackend();
       if (params.hooks?.classifyAssistantTurnFailure) created.setFailedTurnContinuation?.(decideFailedTurnContinuation);
+      // Until the agent starts on a begun turn, work it resumes by itself must not retire that turn.
+      created.setHostTurnStartPending?.(() => hostCallerTurn !== null && hostCallerTurn === turnState
+        && turnState.turnInFlight && !turnState.taskStartedSent);
       created.setPlanStatePublisher?.(async (snapshot) => {
         await Promise.resolve(params.session.updateMetadata((metadata) => (
           applyAcpPlanSnapshotToMetadata({

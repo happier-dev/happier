@@ -214,12 +214,10 @@ in its own transcript.
 Happier passes its MCP server list through the standard ACP session request for Antigravity
 sessions. For shared MCP setup and session selection, see [MCP servers](/extending/mcp-servers).
 
-Antigravity always runs the profile's global hooks and starts its global MCP servers, and
-cannot be told to skip them for one conversation. So when Antigravity is chosen for a helper
-task, such as writing a commit message or a summary, Happier runs it only if
-`config/hooks.json` and `config/mcp_config.json` configure nothing, and otherwise reports that
-another backend is needed for the task. The helper's conversation is deleted afterwards, so
-it does not appear in Antigravity's conversation list.
+When Antigravity is chosen for a helper task, such as writing a commit message or a summary,
+the helper runs with the profile's global hooks and MCP servers, like any Antigravity
+conversation. Its conversation is deleted afterwards, so it does not appear in Antigravity's
+conversation list.
 
 ## Skills
 

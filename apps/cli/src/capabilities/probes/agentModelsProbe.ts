@@ -457,12 +457,21 @@ export async function probeModelsFromAcpBackend(params: {
     return null;
   };
 
+  /**
+   * The models observed so far once the per-model phase started: a deadline reached while selecting
+   * each model keeps the listed models and every option learned before it.
+   */
+  let perModelPhaseModels: ProbedAgentModel[] | null = null;
+  let deadlineReached = false;
+
   const observeEachModel = async (sessionId: string, initial: NonNullable<ReturnType<typeof observeModels>>, selection: AcpModelApply) => {
     const originalModelId = typeof initial.currentModelId === 'string' ? initial.currentModelId : null;
     if (!originalModelId) return initial.models;
     let models = initial.models;
+    perModelPhaseModels = models;
     let selected = originalModelId;
     for (const { id } of initial.models) {
+      if (deadlineReached) return models;
       if (id === 'default' || id === originalModelId) continue;
       try {
         if (!await applyAcpModelSelection(backend, sessionId, id, selection)) break;
@@ -472,7 +481,10 @@ export async function probeModelsFromAcpBackend(params: {
         continue;
       }
       const options = observeModels()?.models.find((model) => model.id === id)?.modelOptions;
-      if (options) models = models.map((model) => model.id === id ? { ...model, modelOptions: options } : model);
+      if (options) {
+        models = models.map((model) => model.id === id ? { ...model, modelOptions: options } : model);
+        perModelPhaseModels = models;
+      }
     }
     if (selected !== originalModelId) {
       await applyAcpModelSelection(backend, sessionId, originalModelId, selection).catch((error) => {
@@ -484,8 +496,16 @@ export async function probeModelsFromAcpBackend(params: {
 
   const timeoutMs = Math.max(250, params.timeoutMs);
   let timerId: ReturnType<typeof setTimeout> | null = null;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timerId = setTimeout(() => reject(new Error(`ACP startSession timeout after ${timeoutMs}ms`)), timeoutMs);
+  const timeoutPromise = new Promise<ProbedAgentModel[]>((resolve, reject) => {
+    timerId = setTimeout(() => {
+      deadlineReached = true;
+      if (perModelPhaseModels) {
+        logger.debug(`[models-probe] Per-model option discovery reached the ${timeoutMs}ms deadline; returning the models with the options learned so far`);
+        resolve(perModelPhaseModels);
+        return;
+      }
+      reject(new Error(`ACP startSession timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
   });
   return await Promise.race([(async () => {
     const started = await backend.startSession();

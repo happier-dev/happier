@@ -1666,7 +1666,11 @@ describe('runPermissionModePromptLoop', () => {
     expect(readySpy).toHaveBeenCalledTimes(1);
   });
 
-  it("answers the agent's own sign-in command with a notice instead of sending it", async () => {
+  it.each([
+    { scenario: 'opening the prompt', text: '/logout' },
+    // agy runs a known command found anywhere in a prompt, so this would sign it out too.
+    { scenario: 'inside the prompt', text: 'why did my /logout fail?' },
+  ])("answers the agent's own sign-in command $scenario with a notice instead of sending it", async ({ text }) => {
     const notices: string[] = [];
     const session = createMutableApiSessionClientFixture({ overrides: {
       sendAgentMessage: (_provider, body) => {
@@ -1676,7 +1680,7 @@ describe('runPermissionModePromptLoop', () => {
     const queue = createModeQueue();
     const runtime = createRuntime();
     const permissionHandler = { setPermissionMode: vi.fn(), reset: vi.fn() } as any;
-    queue.push({ text: '/logout', localId: 'local-logout' }, { permissionMode: 'default' });
+    queue.push({ text, localId: 'local-logout' }, { permissionMode: 'default' });
     let shouldExit = false;
     const readySpy = vi.fn(() => { shouldExit = true; });
 

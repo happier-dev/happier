@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 
 import { logger } from '@/ui/logger';
 import { openSqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
-import { resolveAgyMachineProfileDir } from './agyAcpLaunch';
+import { resolveAgyLaunchProfileDir } from './agyAcpLaunch';
 import { agyConversationDatabasePath } from './agyConversationStore';
 
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE: the step agy appends to a conversation when a turn fails. */
@@ -27,9 +27,10 @@ function decodePayload(payload: unknown): string | null {
  */
 export function readAgyTurnErrorRecord(processEnv: NodeJS.ProcessEnv, conversationId: string | null): string | null {
   if (!conversationId) return null;
-  const path = agyConversationDatabasePath(resolveAgyMachineProfileDir(processEnv), conversationId);
-  if (!path || !existsSync(path)) return null;
   try {
+    // The profile the session's agy ran in: a connected account's own profile, else the machine profile.
+    const path = agyConversationDatabasePath(resolveAgyLaunchProfileDir(processEnv), conversationId);
+    if (!path || !existsSync(path)) return null;
     const database = openSqliteDatabaseSync(path, { readOnly: true });
     try {
       const row = database.prepare(`SELECT step_type AS type, step_payload AS payload FROM steps

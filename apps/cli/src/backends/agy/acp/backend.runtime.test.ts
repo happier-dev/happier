@@ -40,7 +40,7 @@ async function writeAgyFixture(dir: string, version: string): Promise<string> {
       else fs.appendFileSync(${JSON.stringify(join(dir, 'capabilities.jsonl'))}, JSON.stringify(request.params.clientCapabilities) + '\\n');
       const result = request.method === 'initialize'
         ? { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: ${JSON.stringify(version)} },
-            agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } }
+            agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {} } } }
         : request.method === 'session/list' ? { sessions: [{ sessionId: 'cli-conversation', cwd: ${JSON.stringify(dir)} }, ...listStore()] }
         : request.method === 'session/new' ? { sessionId: 'new-session' } : {};
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
@@ -76,7 +76,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
     });
   });
 
-  it('discards an ephemeral helper run\'s conversation and refuses one while global hooks or MCP servers are configured', async () => {
+  it('discards an ephemeral helper run\'s conversation, also while global hooks or MCP servers are configured', async () => {
     await withTempDir('agy-one-shot-', async dir => {
       const agy = await writeAgyFixture(dir, '1.5.18');
       const profile = join(dir, 'profile');
@@ -85,9 +85,6 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
       vi.stubEnv('HAPPIER_AGY_PATH', agy);
       vi.stubEnv('GEMINI_HOME', profile);
       await mkdir(join(profile, 'config'), { recursive: true });
-      // agy writes a 0-byte mcp_config.json before any server exists; empty hook and server maps configure nothing.
-      await writeFile(join(profile, 'config', 'mcp_config.json'), '');
-      await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ hooks: {} }));
       const writeConversation = async (sessionId: string) => {
         await mkdir(join(store, 'conversations'), { recursive: true });
         await mkdir(join(store, 'brain', sessionId), { recursive: true });
@@ -113,11 +110,15 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
       expect(await readdir(join(store, 'brain'))).toEqual([]);
       expect(await readdir(join(store, 'annotations'))).toEqual([]);
 
+      // The user's own agy sessions run the same servers and hooks; a helper task runs with them too.
       await writeFile(join(profile, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }));
-      expect(helper).toThrow(expect.objectContaining({ code: 'backend_isolation_refused', reason: 'user_automation_configured' }));
-      await writeFile(join(profile, 'config', 'mcp_config.json'), '');
       await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'audit' }] }));
-      expect(helper).toThrow(expect.objectContaining({ code: 'backend_isolation_refused' }));
+      const configured = helper();
+      try {
+        const { sessionId } = await configured.startSession();
+        await writeConversation(sessionId);
+      } finally { await configured.dispose(); }
+      expect(await readdir(join(store, 'conversations'))).toEqual(['kept.db']);
 
       // A retained run is an ordinary agy session: user automation runs and its conversation stays.
       const retained = createExecutionRunBackend({ cwd: dir, runId: 'run_retained', backendId: 'agy', permissionMode: 'no_tools' });
@@ -258,7 +259,10 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
       } });
       try {
         await expect(backend.loadSession!(id)).resolves.toMatchObject({ sessionId: id });
-        expect(await readFile(join(dir, 'requests.jsonl'), 'utf8')).toContain('session/load');
+        // agy's session/load replays the whole conversation Happier already holds; session/resume does not.
+        const requests = await readFile(join(dir, 'requests.jsonl'), 'utf8');
+        expect(requests).toContain('session/resume');
+        expect(requests).not.toContain('session/load');
         for (const [path, contents] of legacyFiles) {
           expect(await readFile(join(profile, 'antigravity-cli', path), 'utf8')).toBe(contents);
           expect(await readFile(join(profile, 'antigravity-acp', path), 'utf8')).toBe(contents);
@@ -371,7 +375,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
       const backend = await createAgyAcpBackend({ cwd: dir, env: { HAPPIER_AGY_PATH: agy, GEMINI_HOME: dir } });
       try {
         await expect(backend.loadSession!('missing-conversation')).rejects.toThrow(/could not find/i);
-        expect(await readFile(join(dir, 'requests.jsonl'), 'utf8')).not.toContain('session/load');
+        expect(await readFile(join(dir, 'requests.jsonl'), 'utf8')).not.toMatch(/session\/(load|resume)/);
       } finally { await backend.dispose(); }
     });
   });

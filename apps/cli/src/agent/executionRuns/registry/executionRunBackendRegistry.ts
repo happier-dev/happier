@@ -18,10 +18,7 @@ import type { ExecutionRunBackendFactory } from './executionRunBackendTypes';
 
 export type ExecutionRunBackendDescriptor = Readonly<{
   factory: ExecutionRunBackendFactory;
-  /**
-   * The backend's contribution to the run's isolation bundle: extra env and cleanup, or a
-   * `BackendIsolationRefusedError` for an ephemeral run it cannot keep isolated.
-   */
+  /** The backend's contribution to the run's isolation bundle: extra env and cleanup. */
   resolveIsolation?: (request: BackendIsolationRequest, baseBundle: BackendIsolationBundle) => BackendIsolationBundle;
 }>;
 
