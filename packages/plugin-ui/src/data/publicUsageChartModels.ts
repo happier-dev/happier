@@ -28,7 +28,7 @@ export function projectPublicUsageRecords(snapshot: PublicProfileSnapshotV1,
   const { facts } = snapshot;
   const rows: UsageRecordsModel[number][] = [];
   for (const kind of ['activeDays', 'currentStreakDays', 'bestStreakDays', 'peakParallel', 'mergedPrs'] as const) {
-    const value = facts[kind];
+    const value = kind === 'mergedPrs' ? facts.mergedPrsInPeriod : facts[kind];
     if (value !== undefined) rows.push({ id: kind, ...format(kind, value) });
   }
   if (facts.sessionDurations !== undefined) {

@@ -295,13 +295,13 @@ describe('public Usage chart producer', () => {
   });
 
   it('formats public Personal records from the independently shared scalars, without private record positions', () => {
-    const records = components.projectPublicUsageRecords({ ...base, facts: { activeDays: 2, currentStreakDays: 1, mergedPrs: 3,
+    const records = components.projectPublicUsageRecords({ ...base, facts: { activeDays: 2, currentStreakDays: 1, mergedPrs: 3, mergedPrsInPeriod: 1,
       sessionDurations: [{ agentId: 'codex', durationMs: 20 }, { agentId: 'claude', durationMs: 60 }] } },
     (kind, value) => ({ title: kind, detail: 'Within the shared period', value: String(value) }));
     expect(records).toEqual([
       { id: 'activeDays', title: 'activeDays', detail: 'Within the shared period', value: '2' },
       { id: 'currentStreakDays', title: 'currentStreakDays', detail: 'Within the shared period', value: '1' },
-      { id: 'mergedPrs', title: 'mergedPrs', detail: 'Within the shared period', value: '3' },
+      { id: 'mergedPrs', title: 'mergedPrs', detail: 'Within the shared period', value: '1' },
       { id: 'longestTurnMs', title: 'longestTurnMs', detail: 'Within the shared period', value: '60' },
     ]);
   });

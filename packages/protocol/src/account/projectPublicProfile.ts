@@ -14,7 +14,7 @@ import type { UsageRelativePeriod } from '../inputs/usageQuery.js';
 import { isUnattributedUsageAgentId } from '../usage/usageFormatting.js';
 
 /** Which consent field discloses each public fact: the one map projection, figure eyes and demand read. */
-export const PUBLIC_PROFILE_FACT_FIELDS_V1 = { tokens: 'tokens', tokensFromParts: 'tokens', activeDays: 'activeDays', agentTimeMs: 'agentTime', mergedPrs: 'mergedPrs',
+export const PUBLIC_PROFILE_FACT_FIELDS_V1 = { tokens: 'tokens', tokensFromParts: 'tokens', activeDays: 'activeDays', agentTimeMs: 'agentTime', mergedPrs: 'mergedPrs', mergedPrsInPeriod: 'mergedPrs',
   currentStreakDays: 'currentStreak', bestStreakDays: 'bestStreak', peakParallel: 'peakParallel', calendar: 'calendar',
   agentMix: 'agentMix', sourceSplit: 'sourceSplit', punch: 'punch', highlights: 'highlights', footprint: 'footprint',
   agentActiveDays: 'agentActiveDays', weeklyAgentMix: 'weeklyAgentMix', weeklyPeakParallel: 'weeklyPeakParallel',

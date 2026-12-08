@@ -90,6 +90,7 @@ export function buildPublicProfileSnapshot(input: Readonly<{ queryResult: UsageQ
   Object.assign(facts, projectPublicProfileIntervalFacts(intervals, calendar));
   if (detail?.detailStatus !== 'unknown' && detail?.runLengths) facts.sessionDurations = projectPublicProfileSessionDurations(detail.runLengths);
   if (slice.workSummary?.mergedPrCount !== undefined) facts.mergedPrs = slice.workSummary.mergedPrCount;
+  if (slice.workSummary?.mergedInPeriodCount !== undefined) facts.mergedPrsInPeriod = slice.workSummary.mergedInPeriodCount;
   Object.assign(facts, slice.publicProfileEvidence?.facts);
   Object.assign(facts, slice.publicProfileEvidence?.accountingFacts);
   const sourceSummary = accounting.summary?.execution ?? summarizeUsageExecutionSources(accounting.contributions);

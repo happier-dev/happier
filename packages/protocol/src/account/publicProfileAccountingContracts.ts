@@ -5,7 +5,7 @@ import { UsageAgentCalendarSchema } from '../usage/usageAgentCalendar.js';
 import { UsageAccountingSessionMembershipSchema } from '../usage/usageAccountingMembership.js';
 
 export const PublicProfilePrivateFactsSchema = lazyZodSchema(() => z.pick(PublicUsageFactsV1Schema, {
-  agentTimeMs: true, peakParallel: true, weeklyPeakParallel: true, sessionDurations: true, dayNightActivity: true, mergedPrs: true,
+  agentTimeMs: true, peakParallel: true, weeklyPeakParallel: true, sessionDurations: true, dayNightActivity: true, mergedPrs: true, mergedPrsInPeriod: true,
 }));
 export type PublicProfilePrivateFacts = z.infer<typeof PublicProfilePrivateFactsSchema>;
 export const PublicProfilePrivateAccountingFactsSchema = lazyZodSchema(() => z.pick(PublicUsageFactsV1Schema, {

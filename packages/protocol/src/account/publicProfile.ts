@@ -49,6 +49,7 @@ const window = { startMs: count, endMs: count };
 function uniqueBy<T>(values: readonly T[], key: (value: T) => string) { return new Set(values.map(key)).size === values.length; }
 export const PublicUsageFactsV1Schema = lazyZodSchema(() => z.strictObject({
   tokens: z.optional(count), tokensFromParts: z.optional(z.literal(true)), activeDays: z.optional(count), agentTimeMs: z.optional(amount), mergedPrs: z.optional(count),
+  mergedPrsInPeriod: z.optional(count),
   currentStreakDays: z.optional(count), bestStreakDays: z.optional(count), peakParallel: z.optional(count),
   calendar: z.optional(z.array(PublicDayV1Schema).check(z.refine(days => uniqueBy(days, day => day.date)))),
   agentMix: z.optional(z.array(agentMixEntry).check(z.refine(rows => uniqueBy(rows, row => row.agentId)))),

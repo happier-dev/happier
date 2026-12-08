@@ -412,7 +412,7 @@ export function resolveUsageWidgetQuery(
       } : {}),
       ...(widgetId === 'usage_parallel' && style === 'timeline' ? { includeActivity: false } : {}),
       ...(widgetId === 'usage_recap' ? style === 'personalRecords'
-        ? { includeInsights: false, includeLeaders: false, includeCoach: false }
+        ? { includeInsights: false, includeLeaders: false, includeCoach: false, workProjection: 'summary' }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
         : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true } : {}),
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),

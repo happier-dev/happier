@@ -530,7 +530,7 @@ export type UsageRecordFacts = Readonly<{
 /** In-period observed bests, each read from its owner; a record without an owner fact is omitted, never estimated. */
 export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: UsageChartMetric, referenceMs: number): UsageRecordFacts | null {
   const calendar = readUsagePersonalCalendar(slice);
-  const mergedPrs = slice.mergedOutcomes?.mergedInPeriodCount ?? null;
+  const mergedPrs = slice.workSummary?.mergedInPeriodCount ?? slice.mergedOutcomes?.mergedInPeriodCount ?? null;
   if (!calendar && mergedPrs === null) return null;
   const streaks = calendar ? readCalendarUsageDayStreaks(calendar, referenceMs, slice.accounting) : null;
   const streak = streaks ? readUsageStreak(streaks.longestStreakDays, slice.accounting?.coverage ?? streaks.coverage) : null;

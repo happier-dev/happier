@@ -87,7 +87,8 @@ export function projectUsagePublicWorkLenses(
     accounting: NonNullable<UsageAccountingSourceSnapshot['value']>,
     evidence: readonly UsageWorkEvidence[],
     readSessions: readonly string[] | undefined,
-): { execution: 'happier' | 'outside'; facts: { mergedPrs?: number } }[] {
+    period?: Readonly<{ startMs: number; endMs: number }>,
+): { execution: 'happier' | 'outside'; facts: { mergedPrs?: number; mergedPrsInPeriod?: number } }[] {
     const prepared = accounting.summary?.publicProfileAccounting;
     const rows = accounting.contributions;
     const turns = readUsageAccountingSessionMembership(accounting)?.turns
@@ -103,8 +104,11 @@ export function projectUsagePublicWorkLenses(
                     && rows?.every(row => row.sourceContext?.execution !== undefined
                         && row.sourceContext.execution !== 'unknown' && row.sourceContext.execution !== execution) === true);
         const outcomes = resolveUsageWorkOutcomeAdmissions({ turns: selected, evidence }).outcomes;
-        const summary = projectUsageWorkSummary(outcomes, complete);
-        return { execution, facts: summary?.mergedPrCount === undefined ? {} : { mergedPrs: summary.mergedPrCount } };
+        const summary = projectUsageWorkSummary(outcomes, complete, undefined, period);
+        return { execution, facts: {
+            ...(summary?.mergedPrCount === undefined ? {} : { mergedPrs: summary.mergedPrCount }),
+            ...(summary?.mergedInPeriodCount === undefined ? {} : { mergedPrsInPeriod: summary.mergedInPeriodCount }),
+        } };
     });
 }
 

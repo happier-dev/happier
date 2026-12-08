@@ -1688,7 +1688,7 @@ describe('Usage page batch', () => {
           const autopsy = !records && (typeof entry.session === 'string' || entry.session?.length === 1);
           expect(slices[0]?.requestedQuery).toMatchObject({ includeWorkEvidence: true,
             includeSessionEvidence: true, includeCoach: !records, includeTranscriptEvidence: autopsy,
-            ...(records ? {} : { breakdown: expect.arrayContaining(['agent']) }) });
+            ...(records ? { workProjection: 'summary' } : { breakdown: expect.arrayContaining(['agent']) }) });
         }
       }
       await screen.update(view());
@@ -1767,9 +1767,10 @@ describe('Usage page batch', () => {
     storage.setState({ profileScope: { serverId, accountId: 'account-a' }, profile: AccountProfileSchema.parse({ id: 'account-a' }) });
     const inherited = readUsageWidgetQueryOverrides(normalizeUsageQuery({ includeContributions: true, workProjection: 'summary' }));
     const observed: { model?: UsageWidgetBodyModel; query: ReturnType<typeof normalizeUsageQuery> | null } = { query: null };
-    type WidgetId = 'usage_cost_facts' | 'usage_period_summary' | 'usage_daily' | 'usage_outcomes';
+    type WidgetId = 'usage_cost_facts' | 'usage_period_summary' | 'usage_daily' | 'usage_outcomes' | 'usage_recap';
     function Probe(props: Readonly<{ id: WidgetId }>) {
-      const result = useUsageWidgetModel({ ...scope, period: { startMs: 0, endMs: 1000 }, metric: 'cost' }, props.id);
+      const result = useUsageWidgetModel({ ...scope, period: { startMs: 0, endMs: 1000 }, metric: 'cost',
+        ...(props.id === 'usage_recap' ? { style: 'personalRecords' } : {}) }, props.id);
       observed.model = result.model; observed.query = result.query;
       return null;
     }
@@ -1778,7 +1779,7 @@ describe('Usage page batch', () => {
     </InjectedAuthProvider>;
     const screen = await renderScreen(view('usage_cost_facts'));
     try {
-      for (const id of ['usage_cost_facts', 'usage_period_summary', 'usage_daily'] as const) {
+      for (const id of ['usage_cost_facts', 'usage_period_summary', 'usage_daily', 'usage_recap'] as const) {
         await screen.update(view(id));
         await expect.poll(() => observed.model?.slice?.accounting !== undefined && !observed.model?.slice?.pending).toBe(true);
         expect.soft(observed.query?.includeContributions, `${id} does not consume raw rows`).toBe(false);
@@ -1786,6 +1787,8 @@ describe('Usage page batch', () => {
           .reduce((sum, page) => sum + (page.rows.length ? new TextEncoder().encode(JSON.stringify(page.rows)).byteLength : 0), 0), 0);
         expect.soft(rowBytes, `${id} acquires zero contribution bytes`).toBe(0);
       }
+      expect(observed.query?.workProjection).toBe('summary');
+      expect(observed.model?.slice?.accounting?.contributions).toBeUndefined();
       await screen.update(view('usage_outcomes'));
       await expect.poll(() => observed.query?.includeWorkEvidence).toBe(true);
       expect.soft(observed.query?.includeContributions).toBe(false);

@@ -291,10 +291,11 @@ describe('public-profile snapshot computation from canonical Usage', () => {
         const built = buildPublicProfileSnapshot({ queryResult: slice, policy, nowMs: endMs });
         if (built.kind !== 'ready') throw new Error('Expected measured accounting with independently read Work');
         expect(built.snapshot.facts.mergedPrs).toBe(empty ? 1 : undefined);
+        expect(built.snapshot.facts.mergedPrsInPeriod).toBe(empty ? 0 : undefined);
         const happier = built.snapshot.lenses?.find(lens => lens.execution === 'happier')?.facts;
         expect(happier?.mergedPrs).toBe(empty ? 0 : undefined);
         if (!empty) expect(happier?.tokens).toBe(10);
-        expect(built.snapshot.lenses?.find(lens => lens.execution === 'outside')?.facts.mergedPrs).toBe(1);
+        expect(built.snapshot.lenses?.find(lens => lens.execution === 'outside')?.facts).toMatchObject({ mergedPrs: 1, mergedPrsInPeriod: 0 });
         if (!empty && value.contributions) {
           expect(slice.mergedOutcomes?.outsidePeriodMergedCount).toBe(1);
           expect(slice.mergedOutcomes?.mergedInPeriodCount).toBeUndefined();

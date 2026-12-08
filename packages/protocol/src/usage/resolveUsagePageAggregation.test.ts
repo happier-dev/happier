@@ -1963,7 +1963,7 @@ describe('resolveUsagePageAggregation', () => {
     expect(observedEmpty.results[0]?.mergedOutcomes).toMatchObject({ linkedMergedCount: 0 });
     expect(observedEmpty.results[0]?.workSummary?.mergedPrCount).toBe(0);
     expect(observedEmpty.results[0]?.publicProfileEvidence?.facts.mergedPrs).toBe(0);
-    expect(observedEmpty.results[0]?.publicProfileEvidence?.lenses).toContainEqual({ execution: 'happier', facts: { mergedPrs: 0 } });
+    expect(observedEmpty.results[0]?.publicProfileEvidence?.lenses).toContainEqual({ execution: 'happier', facts: { mergedPrs: 0, mergedPrsInPeriod: 0 } });
     const pendingReplacement = UsageQueryBatchResultSchema.parse(read(observedEmpty, nowMs + 60_000, 'pending')).results[0]!;
     expect.soft(pendingReplacement.sources).toContainEqual({ source: 'work', status: 'pending' });
     expect.soft(pendingReplacement.workSummary?.pullRequestsRead).toBeUndefined();

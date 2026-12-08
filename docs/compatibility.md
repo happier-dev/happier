@@ -17262,3 +17262,13 @@ their live connections. Individual recorded sign-ins stay active. Sign out
 everywhere also retires unrecorded access. The list's `legacySignIns` field
 reports `possible` for a recorded caller before retirement, `sign_in_required`
 for an unrecorded caller, and `none` once the Account has retired the group.
+
+## Public Usage records (unreleased 0.3)
+
+The public Profile snapshot may include `mergedPrsInPeriod` when the selected
+period has a witnessed merge count. Personal records reads that fact. Shipped
+continues to read `mergedPrs`, the count of merged pull requests linked to
+work in the period. Both facts use the existing merged pull request disclosure.
+Personal records omits that row on older snapshots until a fresh projection
+supplies the in-period count. Use matching Protocol, Home, and UI readers when
+publishing this optional field because older strict 0.3 readers reject it.

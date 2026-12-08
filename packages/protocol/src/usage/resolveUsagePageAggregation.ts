@@ -613,12 +613,12 @@ export function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggre
 }
 
 function retainPublicProfileDetail(previous: NonNullable<UsageQueryResultSlice['publicProfileEvidence']>): NonNullable<UsageQueryResultSlice['publicProfileEvidence']> {
-  const { mergedPrs: _mergedPrs, ...facts } = previous.facts;
+  const { mergedPrs: _mergedPrs, mergedPrsInPeriod: _mergedPrsInPeriod, ...facts } = previous.facts;
   const { mergedPrs: _mergedPrCoverage, ...fieldCoverage } = previous.fieldCoverage;
   return {
     ...previous, facts, fieldCoverage,
     lenses: previous.lenses.map(lens => {
-      const { mergedPrs: _mergedPrs, ...facts } = lens.facts;
+      const { mergedPrs: _mergedPrs, mergedPrsInPeriod: _mergedPrsInPeriod, ...facts } = lens.facts;
       return { ...lens, facts };
     }),
   };
@@ -1006,8 +1006,8 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const branchEvidence = readableWork ? workSnapshot?.branchEvidence : undefined;
     // Retained links are witnesses, but only this read establishes PR coverage.
     const readSessions = currentWork ? workSnapshot.pullRequestReadSessions : undefined;
-    const workPeriod = query.workProjection === 'summary' && endMs !== undefined && endMs >= startMs
-      ? { startMs, endMs } : undefined;
+    const countMergeDates = query.workProjection === 'summary' || query.population === 'public_eligible_personal';
+    const workPeriod = countMergeDates && endMs !== undefined && endMs >= startMs ? { startMs, endMs } : undefined;
     const workFacts = projectAdmittedUsageInputs(admitted?.work, {
       accounting: accountingValue, evidence: workEvidence, branchEvidence, readSessions,
       readable: readableWork, retaining: retainWork, pendingRetention: pendingWorkRetention,
@@ -1032,7 +1032,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
           pullRequestsRead, undefined, workPeriod) : undefined;
       const profileLenses = query.population === 'public_eligible_personal' && query.includeWorkEvidence && accountingValue
         && (workEvidence !== undefined || readSessions !== undefined)
-        ? projectUsagePublicWorkLenses(accountingValue, workEvidence ?? [], readSessions) : [];
+        ? projectUsagePublicWorkLenses(accountingValue, workEvidence ?? [], readSessions, workPeriod) : [];
       return { work, summary, profileLenses };
     });
     const { work: workProjection, summary: workSummary, profileLenses } = workFacts.value;
