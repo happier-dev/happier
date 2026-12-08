@@ -113,10 +113,10 @@ export function buildActionExecutorContextForRpc(
         ?? localActionContext?.externalActionExecutionAuthorization ?? requesterAuthorization;
     const runtimeAccountId = params.runtimeAccountId ?? externalActionExecutionAuthorization?.binding.accountId
         ?? localActionContext?.runtimeAccountId;
+    const privateInvocation = readRequesterAccountActionContext(requesterAuthorization)?.invocation;
     const requesterInvocation = requesterAuthorization && !params.sessionActionOrigin
         && !requesterAuthorization.binding.workflowActionOrigin
-        ? readRequesterAccountActionContext(requesterAuthorization)?.invocation : undefined;
-    const privateInvocation = readRequesterAccountActionContext(requesterAuthorization)?.invocation;
+        ? privateInvocation : undefined;
     const invocationAttribution = admitExternalActionRequesterInvocationAttributionV1(
         privateInvocation, requesterAuthorization?.binding, params.transportPluginCaller ?? privateInvocation?.caller);
     if (!invocationAttribution.ok) {
@@ -388,9 +388,16 @@ async function resolveRpcActionExecutor<TActionId extends ActionId>(params: RpcA
 /** Native Session lifecycle owners (handoff coordinator, Fork and Continue) run these effects;
  * their registration admits the requester's own Session custody before any effect. */
 const INSTALLED_SESSION_LIFECYCLE_RPC_SCOPES = [...SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES, ...MACHINE_SESSION_LIFECYCLE_RPC_SCOPES];
+let installedSessionLifecycleRpcActionIds: ReadonlySet<ActionId> | null = null;
 function isInstalledSessionLifecycleEffect(actionId: ActionId): boolean {
-    return listActionSpecRpcRegistrations().some(spec => spec.id === actionId
-        && isActionSpecRpcSpecInScopes(spec, INSTALLED_SESSION_LIFECYCLE_RPC_SCOPES));
+    if (!installedSessionLifecycleRpcActionIds) {
+        installedSessionLifecycleRpcActionIds = new Set(
+            listActionSpecRpcRegistrations()
+                .filter(spec => isActionSpecRpcSpecInScopes(spec, INSTALLED_SESSION_LIFECYCLE_RPC_SCOPES))
+                .map(spec => spec.id),
+        );
+    }
+    return installedSessionLifecycleRpcActionIds.has(actionId);
 }
 
 /** Runtime-owned effects retain requester custody without re-entering its transport executor. */

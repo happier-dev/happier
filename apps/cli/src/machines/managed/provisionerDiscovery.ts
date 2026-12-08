@@ -29,19 +29,34 @@ export async function executeCliManagedProvisionerList(input: Readonly<{
             if (!requests) return undefined;
             const scopes = projectConnectedAccountHostAccessScopes(entry.contribution.pluginId, requests);
             const signal = input.signal ?? new AbortController().signal;
+            const listTeamResources = createConnectedAccountActionTeamResourceCatalogReader({
+                homeDomainAction: input.homeDomainAction,
+                privateLabelOpen: createCliPrivateLabelActionOpener(input.credentials.encryption),
+            });
+            const externalManifestByPluginId = new Map<string, Promise<typeof selection.manifest | null>>();
+            const readExternalManifest = (pluginId: string, requestSignal: AbortSignal) => {
+                let pending = externalManifestByPluginId.get(pluginId);
+                if (!pending) {
+                    pending = readCurrentAccountPluginExecutionDeclarations({
+                        credentials: input.credentials,
+                        serverUrl: input.serverUrl,
+                        family: 'connectedAccountDescriptors',
+                        pluginId,
+                        signal: requestSignal,
+                    }).then(source => (source.kind === 'available' && source.declarations[0] ? source.declarations[0].manifest : null));
+                    externalManifestByPluginId.set(pluginId, pending);
+                }
+                return pending;
+            };
             return Promise.all(scopes.map(async scope => ({ purpose: { consumer: entry.contribution, purpose: scope.purpose },
                 options: [...await listConnectedAccountActionFormOptions({ available: true,
-                    listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({ homeDomainAction: input.homeDomainAction,
-                        privateLabelOpen: createCliPrivateLabelActionOpener(input.credentials.encryption) }),
+                    listTeamResources,
                     resolveService: async (service, requestSignal) => {
-                        let manifest = selection.manifest;
-                        if (service.pluginId !== manifest.id) {
-                            const source = await readCurrentAccountPluginExecutionDeclarations({ credentials: input.credentials,
-                                serverUrl: input.serverUrl, family: 'connectedAccountDescriptors', pluginId: service.pluginId, signal: requestSignal });
-                            if (source.kind !== 'available' || !source.declarations[0]) return null;
-                            manifest = source.declarations[0].manifest;
-                        }
-                        const descriptor = manifest?.contributes.connectedAccountDescriptors?.find(candidate => candidate.id === service.localId);
+                        const manifest = service.pluginId === selection.manifest.id
+                            ? selection.manifest
+                            : await readExternalManifest(service.pluginId, requestSignal);
+                        if (!manifest) return null;
+                        const descriptor = manifest.contributes.connectedAccountDescriptors?.find(candidate => candidate.id === service.localId);
                         return descriptor ? { service, authentication: descriptor.authentication } : null;
                     },
                     listAccounts: async (service, requestSignal) => runWithServerHttpBaseUrl(input.serverUrl, async () =>

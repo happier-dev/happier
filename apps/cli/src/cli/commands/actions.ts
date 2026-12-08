@@ -575,8 +575,11 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       const outcome = isUpload
         ? await transfer.client.upload({ ...FilesystemUploadInputSchema.parse(resolvedInput), sourcePath: sourcePath!, targetMachineId: machineId,
             serverId: fixedServer.serverId, ...(signal ? { signal } : {}) })
-        : await transfer.client.download({ ...FilesystemDownloadInputSchema.parse(resolvedInput), destinationId: FilesystemDownloadInputSchema.parse(resolvedInput).destination.destinationId,
-            destinationPath: destinationPath!, targetMachineId: machineId, serverId: fixedServer.serverId, ...(signal ? { signal } : {}) });
+        : await (() => {
+            const downloadInput = FilesystemDownloadInputSchema.parse(resolvedInput);
+            return transfer.client.download({ ...downloadInput, destinationId: downloadInput.destination.destinationId,
+              destinationPath: destinationPath!, targetMachineId: machineId, serverId: fixedServer.serverId, ...(signal ? { signal } : {}) });
+          })();
       data = unwrapOuterActionResult('kind' in outcome || outcome.success ? { ok: true, result: outcome }
         : { ok: false, error: outcome.error, errorCode: outcome.errorCode ?? 'filesystem_transfer_failed', details: outcome });
     } finally { await transfer.close(); }

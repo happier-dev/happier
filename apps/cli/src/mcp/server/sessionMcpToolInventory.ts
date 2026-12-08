@@ -177,6 +177,8 @@ export function createSessionMcpToolInventory(params: Readonly<{
             isSignalReady: () => params.client.isDaemonPluginCatalogSignalReady?.(),
             getLifetimeSignal: () => params.lifetimeSignal ?? params.client.getRuntimeLifetimeSignal?.(),
         });
+    let cachedLeaseRegistry: PluginRuntimeRegistryLease['registry'] | undefined;
+    let cachedLeaseCatalog: readonly ProjectedPluginToolCatalogEntry[] | undefined;
     const readPluginToolCatalog = async (signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> => {
         signal?.throwIfAborted();
         if (resolveSessionApprovalProfileReferenceV1(params.client.getMetadataSnapshot?.() ?? {})) {
@@ -184,7 +186,12 @@ export function createSessionMcpToolInventory(params: Readonly<{
         }
         if (!(params.happierToolsEnabled ?? isSessionHappierToolsEnabled(params.client.getMetadataSnapshot?.()))) return [];
         if (params.pluginRuntimeRegistryLease) {
-            return projectOccurrenceBoundExecutablePluginToolCatalog(params.pluginRuntimeRegistryLease.registry);
+            const registry = params.pluginRuntimeRegistryLease.registry;
+            if (cachedLeaseRegistry !== registry || !cachedLeaseCatalog) {
+                cachedLeaseRegistry = registry;
+                cachedLeaseCatalog = projectOccurrenceBoundExecutablePluginToolCatalog(registry);
+            }
+            return cachedLeaseCatalog;
         }
         return daemonCatalog.read(signal);
     };
