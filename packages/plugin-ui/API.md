@@ -111,6 +111,7 @@ Declaration: `dist/index.d.ts`
 - value `CaptureMoreButton` from `dist/index.d.ts`
 - type `CapturePageMore` from `dist/index.d.ts`
 - value `CaptureQueries` from `dist/index.d.ts`
+- value `CaptureQueryDetail` from `dist/index.d.ts`
 - value `CaptureTimeMeta` from `dist/index.d.ts`
 - value `CaptureTraces` from `dist/index.d.ts`
 - type `CapturedLogBody` from `dist/index.d.ts`
@@ -2243,6 +2244,7 @@ Declaration: `dist/components/index.d.ts`
 - value `CaptureMoreButton` from `dist/components/index.d.ts`
 - type `CapturePageMore` from `dist/components/index.d.ts`
 - value `CaptureQueries` from `dist/components/index.d.ts`
+- value `CaptureQueryDetail` from `dist/components/index.d.ts`
 - value `CaptureTimeMeta` from `dist/components/index.d.ts`
 - value `CaptureTraces` from `dist/components/index.d.ts`
 - type `CapturedLogBody` from `dist/components/index.d.ts`

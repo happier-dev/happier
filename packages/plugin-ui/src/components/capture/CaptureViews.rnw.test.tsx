@@ -1,13 +1,29 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
-import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureTraces, requestLabelOf } from '@happier-dev/plugin-ui/components';
+import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureQueryDetail, CaptureTraces, requestLabelOf } from '@happier-dev/plugin-ui/components';
 
 import { PluginUiProvider } from '../PluginUiProvider.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
 describe('the public capture renderers', () => {
+  it('shows the captured masked parameters, error and transaction outcome without a read', () => {
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureQueryDetail detail={{ sql: 'select $1', parameters: ['[masked]'], error: { code: '42703' }, transactionOutcome: 'rollback' }} />
+        <CaptureQueryDetail detail={null} />
+      </PluginUiProvider>,
+    );
+    try {
+      expect(view.container.textContent).toContain('[masked]');
+      expect(view.container.textContent).toContain('42703');
+      expect(view.container.textContent).toContain('rollback');
+      expect(view.container.textContent).toContain('Not captured');
+    } finally { view.unmount(); }
+  });
+
   it('renders PostgreSQL casts in query names without rewriting the stored shape', () => {
     const query = {
       id: 'cast', worktree: 'worktree', kind: 'query', source: 'wire', at: 0,

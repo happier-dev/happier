@@ -58,7 +58,7 @@ export {
 } from './Collection.js';
 export type { CollectionColumnsBinding } from './collectionColumnChoice.js';
 export {
-  CaptureList, CaptureMoreButton, CaptureQueries, CaptureTimeMeta,
+  CaptureList, CaptureMoreButton, CaptureQueries, CaptureQueryDetail, CaptureTimeMeta,
   type CaptureListDetail, type CapturePageMore,
 } from './capture/CaptureQueries.js';
 export { CaptureEndpoints, CaptureLogs, CaptureTraces, type CaptureEndpointAction } from './capture/CaptureViews.js';

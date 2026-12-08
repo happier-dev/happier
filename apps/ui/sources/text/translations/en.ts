@@ -3342,6 +3342,11 @@ const enUi = {
     agentActionStartNow: "Start now",
     agentActionAddInstructions: "Add instructions…",
     agentActionEdit: "Edit action…",
+    captureRetained: "Recording off · retained data",
+    captureNotCaptured: "Not captured",
+    captureMaskedParameters: "Masked parameters",
+    captureQueryError: "Error",
+    captureTransactionOutcome: "Transaction outcome",
     agentActionStartNeedsTask: "This action names no task, so it opens the composer.",
   },
 };

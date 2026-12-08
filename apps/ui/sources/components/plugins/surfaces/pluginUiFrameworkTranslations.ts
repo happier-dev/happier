@@ -11,6 +11,10 @@ import { t } from '@/text';
  */
 export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, string>> {
     return {
+        'happier.plugin-ui.capture.notCaptured': t('ui.pluginUi.captureNotCaptured'),
+        'happier.plugin-ui.capture.maskedParameters': t('ui.pluginUi.captureMaskedParameters'),
+        'happier.plugin-ui.capture.queryError': t('ui.pluginUi.captureQueryError'),
+        'happier.plugin-ui.capture.transactionOutcome': t('ui.pluginUi.captureTransactionOutcome'),
         'happier.plugin-ui.form.submit': t('common.submit'),
         'happier.plugin-ui.form.cancel': t('common.cancel'),
         // A mixed form marks its optional fields; required ones carry no mark.

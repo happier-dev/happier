@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { captureSummaryFailed, type DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
+import { captureSummaryFailed, type DatabaseCaptureQueryGetResultV1, type DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
 
 import { useHappierCollection } from '../../presentation/collection/useCollection.js';
 import { formatHappierDuration } from '../../presentation/data/dataModel.js';
 import { Button } from '../Button.js';
 import { Collection, type CollectionAnatomy, type CollectionDetailHeader, type CollectionDetailRenderContext, type CollectionRowActions } from '../Collection.js';
 import { usePluginTranslation } from '../PluginUiProvider.js';
+import { Stack } from '../Layout.js';
 import { Text } from '../Text.js';
 import { displayDatabaseStatementShape } from './capturePresentation.js';
 
@@ -256,4 +257,29 @@ export function CaptureQueries(
       more={props.more ?? null}
     />
   );
+}
+
+/** The already-masked detail returned by Capture's finite query read, shared by worktree and Environment hosts. */
+export function CaptureQueryDetail({ detail }: Readonly<{
+  detail: Extract<DatabaseCaptureQueryGetResultV1, { ok: true }>['detail'];
+}>) {
+  const text = usePluginTranslation();
+  const unavailable = text('happier.plugin-ui.capture.notCaptured', 'Not captured');
+  const display = (value: unknown) => value == null ? unavailable
+    : typeof value === 'string' ? value : JSON.stringify(value);
+  return <Stack gap="medium">
+    <Text variant="code" value={typeof detail?.sql === 'string' ? displayDatabaseStatementShape(detail.sql) : unavailable} />
+    <Stack gap="small">
+      <Text variant="label" value={text('happier.plugin-ui.capture.maskedParameters', 'Masked parameters')} />
+      <Text variant="code" value={display(detail?.parameters)} />
+    </Stack>
+    <Stack gap="small">
+      <Text variant="label" value={text('happier.plugin-ui.capture.queryError', 'Error')} />
+      <Text variant="code" value={display(detail?.error)} />
+    </Stack>
+    <Stack gap="small">
+      <Text variant="label" value={text('happier.plugin-ui.capture.transactionOutcome', 'Transaction outcome')} />
+      <Text value={display(detail?.transactionOutcome)} />
+    </Stack>
+  </Stack>;
 }

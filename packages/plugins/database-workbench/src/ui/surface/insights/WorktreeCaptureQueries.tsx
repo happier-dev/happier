@@ -21,7 +21,7 @@ import {
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { Action, Button, ContentInset, Item, ItemGroup, LoadingState, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { CaptureQueries, displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
+import { CaptureQueries, CaptureQueryDetail as CapturedQueryDetail, displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import { projectPluginActionRejectionV1, useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { WorkbenchOperationError } from '../../operationError.js';
@@ -189,11 +189,8 @@ function CaptureQueryDetail({ selection, query }: Readonly<{
     DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input, DatabaseCaptureQueryGetResultV1Schema.parse);
   const [inspect, setInspect] = React.useState(false);
   if (state.kind !== 'ready') return <CaptureReadStatus state={state} retry={retry} />;
-  const sql = state.value.detail?.sql;
   return <Stack gap="small">
-    {typeof sql === 'string' ? <Text variant="code" value={displayDatabaseStatementShape(sql)} /> : <Text tone="secondary">
-      {t('plugins.database.capture.noStatementDetail', 'No captured statement detail')}
-    </Text>}
+    <CapturedQueryDetail detail={state.value.detail} />
     {query.traceId ? inspect
       ? <CaptureRequestDetail selection={selection} traceId={query.traceId} />
       : <Button size="small" variant="secondary"

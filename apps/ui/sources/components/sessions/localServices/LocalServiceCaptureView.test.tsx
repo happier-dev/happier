@@ -144,7 +144,9 @@ describe('LocalServiceCaptureView', () => {
         if (delivery === 'thrown') throw createActionExecuteFailureError(failure);
         return failure;
       }
-      return { ok: true, source, coverage, enabled: false };
+      return call.actionId.endsWith('/capture/status')
+        ? { ok: true, source, coverage, enabled: false }
+        : { ok: true, source, items: [] };
     });
     const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
     const screen = await renderScreen(view(invoke));
@@ -281,6 +283,24 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('keeps retained endpoints and Clear when recording is off', async () => {
+    const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: false }
+      : { ok: true, source, items: [{ serviceName: 'web', method: 'GET', route: '/invoices/:id',
+          requestCount: 52, errorCount: 0, errorRate: 0, totalDurationMs: 52, databaseTimeMs: 12 }] });
+    const screen = await renderScreen(view(invoke));
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id')).not.toBeNull();
+      expect(screen.findByTestId('capture-off')).toBeNull();
+      expect(screen.getTextContent()).toContain('Recording off · retained data');
+      await screen.pressByTestIdAsync('capture-menu');
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 60)); });
+      expect(screen.findByTestId('capture-menu.clear')).not.toBeNull();
+      expect(screen.findByTestId('capture-menu.turn-off')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('reads this checkout on its own Machine and shows its endpoints', async () => {
     const { invoke, calls } = machine((call) =>
       call.actionId.endsWith('/capture/status')
@@ -340,7 +360,7 @@ describe('LocalServiceCaptureView', () => {
       expect(screen.findByTestId('capture-menu')).toBeNull();
       expect(
         calls.some((call) => call.actionId.endsWith('/capture/logs/list')),
-      ).toBe(false);
+      ).toBe(true);
       await screen.pressByTestIdAsync('capture-turn-on');
       await settle();
       expect(

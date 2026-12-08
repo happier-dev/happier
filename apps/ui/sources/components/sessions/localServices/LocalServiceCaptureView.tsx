@@ -156,7 +156,7 @@ export function LocalServiceCaptureView(
   const { state, more, refresh } = useTelemetryCaptureList(
     lifetime,
     reads,
-    active && enabled === true,
+    active && enabled !== null,
     view,
     WINDOW_MS[windowId],
   );
@@ -269,11 +269,11 @@ export function LocalServiceCaptureView(
     ? 'reading'
     : status.kind === 'failed'
       ? 'unavailable'
-      : enabled === false
-        ? 'off'
-        : failed && data === null
-          ? 'unavailable'
-          : data && data.list !== 'logs' && data.items.length === 0 && !state.reading
+      : failed && data === null
+        ? 'unavailable'
+        : enabled === false && data && data.items.length === 0 && !state.reading
+          ? 'off'
+          : enabled === true && data && data.list !== 'logs' && data.items.length === 0 && !state.reading
             ? 'waiting'
             : data
               ? 'list'
@@ -285,14 +285,16 @@ export function LocalServiceCaptureView(
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
-      : enabled
-        ? t('deploymentTelemetry.local.on')
-        : null;
+      : enabled === false && bodyKind === 'list'
+        ? t('ui.pluginUi.captureRetained')
+        : enabled
+          ? t('deploymentTelemetry.local.on')
+          : null;
   // The time window and "…" stand over the rows, in one place on every tab. They are there while a list is (or is about
   // to be) shown, and give way while one request's detail is the page on a phone: a window does not apply to a single
   // request (lab dbCapture-tracep), nor to a capture that did not answer.
   const [detailIsPage, setDetailIsPage] = React.useState(false);
-  const windowShown = enabled === true && bodyKind !== 'unavailable' && bodyKind !== 'off'
+  const windowShown = enabled !== null && bodyKind !== 'unavailable' && bodyKind !== 'off'
     && !(view === 'traces' && detailIsPage);
   const windowBar = (
     <View style={styles.bar}>
@@ -328,8 +330,8 @@ export function LocalServiceCaptureView(
           }}
         />
         {/* Retry lives on the gaps line while it shows; the menu keeps the rare moves. */}
-        <TelemetryMenu onRestart={selected && !restartRequired ? () => { void restart(); } : null}
-          restarting={restarting} onTurnOff={turnOff} onClear={clear} testID={`${testID}-menu`} />
+        <TelemetryMenu onRestart={enabled && selected && !restartRequired ? () => { void restart(); } : null}
+          restarting={restarting} onTurnOff={enabled ? turnOff : null} onClear={clear} testID={`${testID}-menu`} />
       </View>
     </View>
   );
