@@ -7,6 +7,7 @@ import {
   Row,
   Select,
   Stack,
+  Text,
   TextField,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
@@ -156,12 +157,18 @@ export function contributedConfigValue(schema: Schema, draft: Draft): unknown {
   return typeof draft === 'string' ? draft.trim() : draft;
 }
 
+export type ContributedBoundField = Readonly<{
+  label: string;
+  displayValue: string;
+}>;
+
 type FieldProps = Readonly<{
   schema: Schema;
   label: string;
   draft: Draft;
   optional: boolean;
   testID: string;
+  bound?: ContributedBoundField;
   onChange: (update: DraftUpdate) => void;
   t: Translate;
 }>;
@@ -170,6 +177,20 @@ type FieldProps = Readonly<{
 function SchemaField(props: FieldProps): ReactElement | null {
   const { schema, label, draft, t } = props;
   if (schema.const !== undefined) return null;
+  if (props.bound) {
+    return h(
+      Field,
+      {
+        label: props.bound.label,
+        required: !props.optional,
+        testID: props.testID,
+        ...(typeof schema.description === 'string'
+          ? { description: schema.description }
+          : {}),
+      },
+      h(Text, { value: props.bound.displayValue }),
+    );
+  }
   const tagged = variants(schema);
   if (tagged) {
     const chosen =
@@ -325,6 +346,7 @@ function ObjectFields(
   props: Readonly<{
     schema: Schema;
     draft: Draft;
+    boundFields?: Readonly<Record<string, ContributedBoundField>>;
     onChange: (update: DraftUpdate) => void;
     testID: string;
     t: Translate;
@@ -344,6 +366,7 @@ function ObjectFields(
             draft: values[key],
             optional: !needed.has(key),
             testID: `${props.testID}-${key}`,
+            bound: props.boundFields?.[key],
             t: props.t,
             // The menu can close before its selection commits. Apply the edit to the draft at commit time.
             onChange: (update) => props.onChange((current) => {
@@ -377,6 +400,7 @@ export function ContributedConfigFields(
   props: Readonly<{
     schema: Schema;
     draft: Draft;
+    boundFields?: Readonly<Record<string, ContributedBoundField>>;
     onChange: (update: DraftUpdate) => void;
   }>,
 ): ReactElement {
@@ -384,6 +408,7 @@ export function ContributedConfigFields(
   return h(ObjectFields, {
     schema: props.schema,
     draft: props.draft,
+    boundFields: props.boundFields,
     onChange: props.onChange,
     testID: 'health-setup-contributed',
     t,

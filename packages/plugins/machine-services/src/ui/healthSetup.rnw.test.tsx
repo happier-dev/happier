@@ -459,6 +459,7 @@ it.each(['new', 'saved', 'from-route', 'from-route-to-spend', 'from-trace-error-
   } as const;
   const { page, settled } = await mount({ initialInput: { v: 1,
     subject: seeded ? { kind: 'environment', environmentId: 'env-prod' } : subject,
+    ...(seeded ? { environmentName: 'Production' } : {}),
     ...(saved ? { checks: [existing], selectedCheckId: existing.checkId } : {}),
     ...(seeded ? { newContributedCheck: { kind: existing.kind,
       config: { environmentId: existing.config.environmentId, serviceName: existing.config.serviceName,
@@ -473,6 +474,12 @@ it.each(['new', 'saved', 'from-route', 'from-route-to-spend', 'from-trace-error-
     expect(field('Value')?.value).toBe('450');
   } else if (seeded) {
     const measure = await page.findByRole('button', { name: 'Measure: Route' });
+    expect(field('Environment id')).toBeNull();
+    expect(field('Environment')).toBeNull();
+    const boundEnvironment = document.querySelector('[data-testid="health-setup-contributed-environmentId"]');
+    expect(boundEnvironment?.textContent).toContain('Environment');
+    expect(boundEnvironment?.textContent).toContain('Production');
+    expect(boundEnvironment?.textContent).not.toContain('env-prod');
     if (spend) {
       await act(async () => { await page.press(measure); });
       await expect(page.getByRole('menuitemradio', { name: 'Route' })).resolves.toBeDefined();
@@ -510,6 +517,49 @@ it.each(['new', 'saved', 'from-route', 'from-route-to-spend', 'from-trace-error-
         measure: spend ? { kind: 'spend', costMode: 'api_equivalent' }
           : { ...existing.config.measure, statistic: fromTrace ? 'errorRate' : mode === 'new' ? 'p50' : 'p95' },
         windowMs: 600_000, threshold: { operator: 'above', value } } })] }) })]);
+});
+
+it('binds Environment id to the subject Environment name when choosing a contributed check on an Environment', async () => {
+  const { page, settled } = await mount({
+    initialInput: {
+      v: 1,
+      subject: { kind: 'environment', environmentId: 'env-staging-42' },
+      environmentName: 'Staging',
+    },
+  }, {
+    executeAction: async () => [{
+      pluginId: 'happier.telemetry', id: 'key-flow', title: 'Key flow', action: 'health/key-flow',
+      configSchema: keyFlowSchema,
+    }],
+  });
+  await act(async () => { await page.press(await page.getByRole('button', { name: 'More checks' })); });
+  const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  expect(field('Environment id')).toBeNull();
+  expect(field('Environment')).toBeNull();
+  const boundEnvironment = document.querySelector('[data-testid="health-setup-contributed-environmentId"]');
+  expect(boundEnvironment?.textContent).toContain('Environment');
+  expect(boundEnvironment?.textContent).toContain('Staging');
+  expect(boundEnvironment?.textContent).not.toContain('env-staging-42');
+  await type('Service name', 'billing-api');
+  await type('Method', 'POST');
+  await type('Route', '/checkout');
+  await type('Window ms', '600000');
+  await type('Value', '800');
+  await act(async () => {
+    await page.press(await page.getByRole('button', { name: 'Add check' }));
+  });
+  expect(settled).toEqual([expect.objectContaining({
+    kind: 'completed',
+    input: expect.objectContaining({
+      checks: [expect.objectContaining({
+        checkId: 'key-flow',
+        config: expect.objectContaining({
+          environmentId: 'env-staging-42',
+          serviceName: 'billing-api',
+        }),
+      })],
+    }),
+  })]);
 });
 
 it('enables the default Domain checks only after accepting cadence and preserves sibling checks', async () => {

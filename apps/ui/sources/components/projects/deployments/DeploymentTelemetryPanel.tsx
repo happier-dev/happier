@@ -707,6 +707,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
             projectSourceId: environment.projectSourceId, environmentId: environment.id }}
           seed={subjectStarterEventSeed('addCheck', {
             subject: { kind: 'environment', environmentId: environment.id, machineId: checkSetup.controllerMachineId },
+            environmentName: props.environmentName,
             // A Key flow is checked on the collector that keeps its requests (J5 "Check from").
             controllerMachineId: collectorId,
             newContributedCheck: {

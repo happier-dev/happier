@@ -158,20 +158,24 @@ function readLaunch(input: unknown): Readonly<{
     draft: HealthCheckSetupDraftV1;
     observerMachineId?: string;
     selectedCheckId?: string;
+    environmentName?: string;
     rendererDraft?: RendererDraft;
 }> | null {
     if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
     const record = input as Readonly<Record<string, unknown>>;
     const initial = record.initialInput;
     if (typeof initial !== 'object' || initial === null || Array.isArray(initial)) return null;
-    const { selectedCheckId, rendererDraft, ...setupDraft } = initial as Readonly<Record<string, unknown>>;
+    const { selectedCheckId, rendererDraft, environmentName: rawEnvironmentName, ...setupDraft } = initial as Readonly<Record<string, unknown>>;
     const draft = HealthCheckSetupDraftV1ProtocolSchema.safeParse(setupDraft);
     if (!draft.success || draft.data.subject === undefined) return null;
     if (selectedCheckId !== undefined && (typeof selectedCheckId !== 'string'
         || !draft.data.checks?.some(check => check.checkId === selectedCheckId))) return null;
     const observer = record.observerMachineId;
+    const environmentName = typeof rawEnvironmentName === 'string' && rawEnvironmentName.trim().length > 0
+        ? rawEnvironmentName.trim() : undefined;
     return { draft: draft.data, ...(typeof observer === 'string' && observer.length > 0 ? { observerMachineId: observer } : {}),
         ...(selectedCheckId === undefined ? {} : { selectedCheckId }),
+        ...(environmentName ? { environmentName } : {}),
         rendererDraft: readRendererDraft(rendererDraft, draft.data.subject) };
 }
 
@@ -288,7 +292,7 @@ function text(label: string, value: string, onChange: (next: string) => void, op
 function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; existing: readonly Check[];
     sourceOptions: SourceOptions;
     newContributedCheck?: HealthCheckSetupDraftV1['newContributedCheck'];
-    observerMachineId?: string; selectedCheckId?: string; rendererDraft?: RendererDraft; signal: AbortSignal }>): ReactElement {
+    observerMachineId?: string; selectedCheckId?: string; environmentName?: string; rendererDraft?: RendererDraft; signal: AbortSignal }>): ReactElement {
     const t = usePluginTranslation();
     const theme = usePluginTheme();
     const host = usePluginHostApi();
@@ -312,9 +316,23 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
     const restoredDraft = useMemo(() => readSavedCheckDraft(selectedCheck, selectedKind), [selectedCheck, selectedKind]);
     const intent = props.newContributedCheck;
     const initialKind = intent && catalog?.find(kind => kind.pluginId === intent.kind.pluginId && kind.id === intent.kind.localId);
-    const initialDraft = useMemo(() => initialKind && intent ? {
-        ...EMPTY, ...contributedCheckDraft(initialKind, intent.config),
-    } : null, [initialKind, intent]);
+    const initialDraft = useMemo(() => {
+        if (!initialKind || !intent) return null;
+        const seededConfig = props.subject.kind === 'environment'
+            && typeof intent.config === 'object' && intent.config !== null && !Array.isArray(intent.config)
+            ? { environmentId: props.subject.environmentId, ...intent.config }
+            : intent.config;
+        return { ...EMPTY, ...contributedCheckDraft(initialKind, seededConfig) };
+    }, [initialKind, intent, props.subject]);
+    const boundContributedFields = useMemo(() => {
+        if (props.subject.kind !== 'environment') return undefined;
+        return {
+            environmentId: {
+                label: t(`${K}.environment`, 'Environment'),
+                displayValue: props.environmentName ?? props.subject.environmentId,
+            },
+        };
+    }, [props.environmentName, props.subject, t]);
     const draft = editedDraft ?? restoredDraft ?? initialDraft ?? EMPTY;
     const [{ editedAlerts, preparedSource }, setAlertDraft] = useState({
         editedAlerts: props.rendererDraft?.alerts,
@@ -369,7 +387,8 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         setEditedDraft(null);
         setRefusedSave(null);
     };
-    const selectContributed = (kind: HealthCheckKindCatalogV1[number]) => set(contributedCheckDraft(kind));
+    const selectContributed = (kind: HealthCheckKindCatalogV1[number]) => set(contributedCheckDraft(
+        kind, props.subject.kind === 'environment' ? { environmentId: props.subject.environmentId } : undefined));
     const readInstalledKinds = useCallback(async () => {
         setLoadingKinds(true);
         setKindsUnavailable(false);
@@ -481,6 +500,7 @@ function HealthCheckSetupForm(props: Readonly<{ subject: HealthCheckSubjectV1; e
         kindField,
         h(ContributedConfigFields, { key: `${draft.contributedKind.pluginId}/${draft.contributedKind.id}`,
             schema: draft.contributedKind.configSchema, draft: draft.contributedDraft,
+            boundFields: boundContributedFields,
             onChange: update => edit(current => ({ ...current, contributedDraft: update(current.contributedDraft) })) }),
         columns('cadence', 2, ...cadence),
         ...(moreNameFields.length > 0 ? [more(...moreNameFields)] : []),
@@ -666,7 +686,8 @@ function HealthCheckSetupSurface(context: RenderContext): ReactElement {
             ...(launch.draft.alerts ? { alerts: launch.draft.alerts } : {}), ...(launch.draft.domain ? { domain: launch.draft.domain } : {}) },
         rendererDraft: launch.rendererDraft,
         ...(launch.observerMachineId ? { observerMachineId: launch.observerMachineId } : {}),
-        ...(launch.selectedCheckId ? { selectedCheckId: launch.selectedCheckId } : {}), signal: context.signal });
+        ...(launch.selectedCheckId ? { selectedCheckId: launch.selectedCheckId } : {}),
+        ...(launch.environmentName ? { environmentName: launch.environmentName } : {}), signal: context.signal });
 }
 
 export const renderSurface = defineUiSurface(HealthCheckSetupSurface);

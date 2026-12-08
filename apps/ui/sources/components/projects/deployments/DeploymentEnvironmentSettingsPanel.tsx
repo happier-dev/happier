@@ -580,6 +580,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               seed={subjectStarterEventSeed('addCheck', {
                 subject: { kind: 'environment', environmentId: detail.environment.id,
                   machineId: checkSetup.machineId },
+                environmentName: props.environmentTitle ?? detail.content.name,
                 controllerMachineId: checkSetup.machineId,
               })}
             />

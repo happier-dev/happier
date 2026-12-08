@@ -32,6 +32,7 @@ export function subjectStarterEventSeed(
   starter: SubjectSentenceStarter | 'addCheck' | 'deploymentSucceeded' | null,
   params: Readonly<{
     subject?: TriggerSubject;
+    environmentName?: string;
     serverId?: string;
     deploymentEnvironment?: DeploymentEnvironmentRefV1;
     controllerMachineId?: string;
@@ -54,9 +55,12 @@ export function subjectStarterEventSeed(
       : null;
   if (!subject) return undefined;
   const nativeSourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+  const environmentName = subject.kind === 'environment' ? params.environmentName?.trim() : undefined;
   if (starter === 'addCheck') {
     return { eventRef, ...observer, sourceInstanceId: nativeSourceInstanceId,
-      setupInput: { v: 1, subject, ...(params.domain ? { domain: params.domain } : {}),
+      setupInput: { v: 1, subject,
+        ...(environmentName ? { environmentName } : {}),
+        ...(params.domain ? { domain: params.domain } : {}),
         ...(params.newContributedCheck ? { newContributedCheck: params.newContributedCheck } : {}) } };
   }
   return params.serverId

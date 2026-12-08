@@ -1072,6 +1072,14 @@ describe('Environment Telemetry tabs', () => {
       if (role === 'manager') {
         await screen.pressByTestIdAsync(action);
         expect(screen.findByTestId('project-deployments.telemetry.add-check')).not.toBeNull();
+        const { AddCheckSetup } = await import('./AddCheckSetup');
+        const setup = screen.findByType(AddCheckSetup);
+        expect(setup.props.seed?.setupInput).toMatchObject({
+          environmentName: 'Production',
+          newContributedCheck: {
+            config: { environmentId: 'production' },
+          },
+        });
       } else {
         expect(screen.findByTestId(action)).toBeNull();
       }
