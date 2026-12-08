@@ -57,9 +57,8 @@ function parseNativeCredential(value: unknown): CursorNativeCredential {
   return { accessToken, refreshToken };
 }
 
-/** Read-only selected Machine import. Cursor CLI 2026.11.05-86047df cli-credentials
- * owns this layout: macOS Keychain by default; auth.json for Windows/Linux and
- * AGENT_CLI_CREDENTIAL_STORE=file on macOS. cli-config.json holds settings only. */
+/** Read-only selected Machine import from macOS Keychain or the Cursor CLI file store.
+ * Verified the auth.json paths against Cursor CLI 2026.12.04-3564be9. */
 export async function readCursorNativeCredential(options: NativeReadOptions = {}): Promise<CursorNativeCredential> {
   const { signal } = options;
   assertNotCancelled(signal);
@@ -119,10 +118,10 @@ export function createCursorNativeImportMode(): CursorNativeImportMode {
       catch (error) {
         assertNotCancelled(signal);
         if (error instanceof CursorNativeImportError && error.code === 'schema_unsupported') return { status: 'rejected', diagnostic: {
-          code: 'cursor_native_schema_unsupported', severity: 'error', message: 'Sign in with cursor-agent login on the selected Machine before importing.',
+          code: 'cursor_native_schema_unsupported', severity: 'error', message: 'The saved Cursor login format is unsupported. Follow the Import Cursor login instructions for the selected Machine and retry.',
         } };
         return { status: 'unavailable', diagnostic: {
-          code: 'cursor_native_credentials_unavailable', severity: 'error', message: 'Cursor native credentials are unavailable on the selected Machine. Run cursor-agent login there and retry.',
+          code: 'cursor_native_credentials_unavailable', severity: 'error', message: 'Cursor native credentials are unavailable on the selected Machine. Follow the Import Cursor login instructions and retry.',
         } };
       }
       return saveCursorSubscriptionCredential(credentials, context, { signal });

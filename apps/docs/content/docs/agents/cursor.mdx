@@ -24,9 +24,10 @@ cursor-agent --version
 
 ## Authentication
 
-Cursor authenticates with an API key rather than a browser login, so there is no
-login flow for Happier to launch. Set `CURSOR_API_KEY` in the environment the
-agent runs in, or sign in through Cursor's own CLI.
+For a machine-local login, set `CURSOR_API_KEY` in the environment the agent runs
+in or sign in through Cursor’s CLI. In 0.3 development builds, Happier also offers
+**Sign in with Cursor**, **API key**, and **Import Cursor login** when adding a
+[Connected Account](/accounts/connected-services).
 
 Happier reads the login state safely in the background by running
 `cursor-agent about --format json`, so the status on
@@ -44,10 +45,17 @@ Configured key presence is not verified account identity. Personal allowance is
 unavailable when Cursor exposes no supported account-level source; run spend is
 separate. Actual CLI acceptance and key precedence remain release checks.
 
+### Import a Cursor CLI login (0.3 development)
+
+Choose **Import Cursor login** and follow the checklist for the Machine where
+you will sign in. Happier reads the macOS Keychain or the Cursor login file. On
+Linux and Windows, follow the checklist’s file-store login instructions before
+selecting the Machine for import.
+
 ## What Happier can drive
 
 - **Session modes** come from ACP and can be changed mid-session.
-- **Model selection** is supported.
+- **Model selection** is supported. In 0.3 development builds, select an available Cursor model and any options it advertises.
 - **Resume** is experimental — the path works and is not considered settled.
 - **Handoff, listing and forking** are not supported.
 

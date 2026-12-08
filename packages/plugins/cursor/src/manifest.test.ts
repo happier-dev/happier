@@ -21,6 +21,24 @@ describe('Cursor plugin manifest', () => {
     expect(resolveConnectedAccountAuthenticationModeMachineRequirement(apiKey, true)).toBeNull();
   });
 
+  it('offers the supported CLI commands when importing from a connected Machine', () => {
+    const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(entry => entry.id === 'cursor-account');
+    if (!descriptor) throw new Error('Account descriptor missing');
+    const projection = projectConnectedAccountDescriptorV1({
+      descriptor, serviceId: descriptor.id, pluginId: PLUGIN_MANIFEST.id,
+      provenance: 'first_party', sourceKind: 'builtin',
+      availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
+    });
+    const mode = projection.authentication.modes.find(entry => entry.id === 'native-import');
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true)).toBe('native_import');
+    expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false)).toBe('native_import');
+    if (mode?.kind !== 'manual') throw new Error('Native import mode missing');
+    const instructions = mode.setup?.checklist.join('\n');
+    expect(instructions).toMatch(/macOS[^.]*cursor-agent login/);
+    expect(instructions).toMatch(/Linux[^.]*AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login/);
+    expect(instructions).toMatch(/Windows[^.]*\$env:AGENT_CLI_CREDENTIAL_STORE\s*=\s*['"]file['"][^.]*cursor-agent login/);
+  });
+
   it('declares the custom session runtime and finite Cursor access', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
     expect(PLUGIN_MANIFEST.contributes.agents[0]).toMatchObject({

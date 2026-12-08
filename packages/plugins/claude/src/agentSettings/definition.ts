@@ -373,16 +373,13 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     },
   },
   {
+    // Keep the 0.2 preference readable for predecessor compatibility.
     id: 'claudeRemoteEnableFileCheckpointing',
-    title: fieldTitle('claudeRemoteEnableFileCheckpointing', 'File checkpointing + /rewind'),
-    description: fieldDescription(
-      'claudeRemoteEnableFileCheckpointing',
-      'Enables file checkpoints and /rewind (files-only; does not rewind the conversation). Use /checkpoints to list and /rewind --confirm to apply (higher overhead).',
-    ),
-    schema: { type: 'boolean', description: 'Enable Claude file checkpointing' },
+    title: 'Legacy Claude file checkpointing preference',
+    schema: { type: 'boolean' },
     default: false,
     analytics: BOOLEAN_ANALYTICS,
-    presentation: { control: 'switch' },
+    presentation: { hidden: true },
   },
   {
     id: 'claudeRemoteMaxThinkingTokens',
@@ -572,7 +569,6 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
           'claudeLocalPermissionBridgeEnabled',
           'claudeLocalPermissionBridgeWaitIndefinitely',
           'claudeLocalPermissionBridgeTimeoutSeconds',
-          'claudeRemoteEnableFileCheckpointing',
           'claudeRemoteMaxThinkingTokens',
           'claudeRemoteDisableTodos',
           'claudeRemoteStrictMcpServerConfig',

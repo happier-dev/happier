@@ -31,7 +31,7 @@ export const AGENT_DEFINITION = Object.freeze({
   sessionModesKind: 'acpAgentModes',
   modelConfig: {
     supportsSelection: true,
-    supportsFreeform: true,
+    supportsFreeform: false,
     nonAcpApplyScope: 'next_prompt',
     acpApplyBehavior: 'set_model',
     acpModelConfigOptionId: 'model',

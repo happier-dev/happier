@@ -70,7 +70,14 @@ export const CURSOR_PLUGIN = definePlugin({
             fields: [{ id: 'token', title: 'Cursor API key', schema: { type: 'string', minLength: 1 }, secret: true }],
           }, {
             id: 'native-import', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
-            setup: { url: 'https://cursor.com/docs/cli', checklist: ['Requires a connected Machine. Run cursor-agent login on that Machine, then select it here to import the login.'], createKeyTitle: 'Cursor CLI sign-in instructions' },
+            setup: {
+              url: 'https://forum.cursor.com/t/errsecitemnotfound-couldnt-find-your-saved-login-in-the-macos-keychain/167325/7',
+              checklist: [
+                'Sign in on the connected Machine you want to import from. On macOS, run cursor-agent login. On Linux, run AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login. On Windows, set $env:AGENT_CLI_CREDENTIAL_STORE = \'file\' in PowerShell, then run cursor-agent login in that window.',
+                'Complete the sign-in, then select that Machine to import the login.',
+              ],
+              createKeyTitle: 'About Cursor CLI file storage',
+            },
             fields: [{ id: 'source', title: 'Source', description: 'Requires the Machine where you signed in to Cursor Agent.', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],
         },

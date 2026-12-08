@@ -84,7 +84,7 @@ Remote mode has **three runtimes**:
 | Runtime | Default | What it is |
 | --- | --- | --- |
 | **Unified terminal** | Off | Happier hosts **Claude Code’s own TUI** in a terminal session and types prompts into its composer, so the app and the terminal share one Claude Code run. See [Claude unified terminal](/sessions/claude-unified-terminal). |
-| **Agent SDK remote** | On | Happier runs the Claude Code CLI through its native Agent SDK JSON stream integration, publishes capabilities, and can enable file checkpointing. |
+| **Agent SDK remote** | On | Happier runs the Claude Code CLI through its native Agent SDK JSON stream integration, and publishes capabilities. |
 | **Legacy remote** | Fallback | Happier’s older streaming shim that spawns `claude` with a streaming output format and uses hook forwarding for session info. |
 
 Selection order is: unified terminal when enabled, otherwise Agent SDK, otherwise legacy. Happier chooses the runtime when the Claude session starts and keeps it for the life of that session, so changing the setting affects the next Claude session you start rather than one already running.
@@ -177,7 +177,7 @@ These are the control labels in 0.3 development.
 | **Setting sources** | User + Project | Controls what Claude settings get loaded: **Project only** loads repo config (for example `CLAUDE.md`); **User + Project** includes user-global config too (including user-defined MCP servers); **None** ignores both for maximum determinism. |
 | **Force-enable Agent Teams** | Off | When enabled, Happier force-enables Claude Code experimental Agent Teams for all Claude starts (local + remote). When off, Claude uses its own defaults. |
 | **Experimental: local permission bridge** | On | In local mode, forwards Claude permission prompts into Happier so you can approve or deny from the app UI instead of only in the terminal. |
-| **File checkpointing + /rewind** | Off | Enables file checkpoint capture and the `/rewind` command (remote Agent SDK only). Adds overhead. |
+| **File checkpointing + /rewind** | Off | Stable 0.2 only. Enables file checkpoint capture and remote Agent SDK rewind. |
 | **Max thinking tokens** | Default | Sets an upper bound on Claude’s internal thinking budget (remote Agent SDK only). |
 | **Disable TODOs** | Off | Adds a remote-mode system instruction that asks Claude not to create TODO items or lists in its output. |
 | **Strict MCP server config** | Off | Fails the remote start if any MCP server config is invalid (instead of trying to continue). |
@@ -255,7 +255,9 @@ When **Experimental: local permission bridge** is enabled:
 
 ## File checkpointing and `/rewind`
 
-When **File checkpointing + /rewind** is enabled, Happier captures checkpoint IDs and exposes a rewind command:
+In 0.3 development builds, use Claude Code’s own `/rewind` in the local TUI or an attached [unified terminal](/sessions/claude-unified-terminal). The Happier-managed Agent SDK runner has no checkpoint control in these builds.
+
+In stable 0.2, enabling **File checkpointing + /rewind** in the remote Agent SDK runner captures checkpoint IDs and exposes a rewind command:
 
 - `/checkpoints` shows captured checkpoint IDs (newest first).
 - `/rewind <checkpoint-id> --confirm` rewinds files to a specific checkpoint.

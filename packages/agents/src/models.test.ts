@@ -10,9 +10,21 @@ import {
   CANONICAL_AGENT_MODEL_CONFIG,
   getAgentModelConfig,
   getAgentStaticModels,
+  isFreeformModelIdAllowed,
 } from './models.js';
 
 describe('agent model config', () => {
+  it('offers Cursor model selection from the catalog without accepting arbitrary model IDs', () => {
+    const config = getAgentModelConfig('cursor')!;
+
+    expect(config.supportsSelection).toBe(true);
+    expect(config.dynamicProbe).toBe('auto');
+    expect(getAgentStaticModels('cursor', { catalogOnly: true })).toContainEqual(
+      expect.objectContaining({ id: config.defaultMode }),
+    );
+    expect(isFreeformModelIdAllowed(config, 'not-an-advertised-cursor-model')).toBe(false);
+  });
+
   it('carries exact vendor identities for models published by their native Agents', () => {
     expect(getAgentStaticModels('gemini').find(model => model.id === 'gemini-2.5-pro')?.upstreamRef)
       .toEqual({ vendor: 'google', vendorModelId: 'gemini-2.5-pro' });

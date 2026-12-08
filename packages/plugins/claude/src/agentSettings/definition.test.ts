@@ -76,6 +76,19 @@ describe('CLAUDE_AGENT_SETTINGS_CONTRIBUTION', () => {
     );
   });
 
+  it('keeps the legacy file checkpointing preference while hiding its settings control', () => {
+    const field = CLAUDE_AGENT_SETTINGS_CONTRIBUTION.fields.find(
+      (entry) => entry.id === 'claudeRemoteEnableFileCheckpointing',
+    );
+    expect(field).toMatchObject({
+      schema: { type: 'boolean' },
+      default: false,
+      presentation: { hidden: true },
+    });
+    expect(CLAUDE_AGENT_SETTINGS_CONTRIBUTION.presentation.sections.flatMap((section) => section.fields))
+      .not.toContain('claudeRemoteEnableFileCheckpointing');
+  });
+
   it('defines the unified terminal resume-choice setting in the unified terminal section', () => {
     expect(CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES).toEqual([
       'ask_every_time',

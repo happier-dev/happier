@@ -2224,7 +2224,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         }
       }
     ],
-    "supportsFreeform": true,
+    "supportsFreeform": false,
     "supportsSelection": true
   },
   "sessionModeDescriptor": {

@@ -133,6 +133,8 @@ Claude Code’s own controls are on screen, so Happier drives those rather than 
 - **Model** and **reasoning effort** are changed by typing `/model` and `/effort` into the terminal and answering the confirmation dialog Claude shows. These apply before the next prompt, not to a turn already running.
 - **Permission mode** is changed by cycling Claude’s own mode control and re-reading the mode marker in the status line after every press, stopping when the marker matches. Happier verifies rather than counting keystrokes, because the reachable set of modes is not fixed. This one can apply while a turn is generating.
 
+In 0.3 development builds, open the attached terminal and use Claude Code’s native `/rewind` to open its rewind chooser. See [Claude’s checkpointing reference](https://code.claude.com/docs/en/checkpointing) for what Claude can restore.
+
 If Happier cannot verify the screen for a control, it does not guess. It posts a notice in the transcript instead:
 
 > Claude unified terminal is already running. Model, permission, reasoning, and launch option changes apply when Claude restarts; this prompt was sent to the current Claude terminal session.
@@ -140,7 +142,7 @@ If Happier cannot verify the screen for a control, it does not guess. It posts a
 ## What the unified runtime does not do
 
 - **Max thinking tokens** is an Agent SDK option and has no equivalent here. Happier reports that the prompt was sent without applying it.
-- **File checkpointing and `/rewind`** are remote Agent SDK only. See [Claude](/agents/claude).
+- **Happier’s Agent SDK checkpoint commands** belong to the stable 0.2 SDK runner. See [Claude](/agents/claude#file-checkpointing-and-rewind).
 - **Advanced options (JSON)** applies to the Agent SDK query options and does not affect a terminal-hosted run.
 
 ## Troubleshooting
