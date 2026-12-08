@@ -174,6 +174,9 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     const object = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
     const diagnostic = options.includeFailureDiagnostics ? { httpStatus: response.status } : {};
     if (object && typeof object.success === 'boolean') return { ...object, ...diagnostic };
+    if (object?.ok === false && typeof object.code === 'string' && typeof object.message === 'string') {
+      return { ...object, ...diagnostic };
+    }
     const errorCode = typeof object?.errorCode === 'string' ? object.errorCode : undefined;
     const detail = typeof object?.error === 'string' ? object.error : typeof object?.message === 'string' ? object.message : undefined;
     const suffix = [errorCode, detail].filter(Boolean).join(': ');

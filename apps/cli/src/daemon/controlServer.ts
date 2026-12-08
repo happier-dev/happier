@@ -16,7 +16,7 @@ import { SessionActivityChangedResponseSchema, projectSessionFollowOccurrenceDia
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
 import { ScmDiffSummaryResultPublisherHintSchema, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
@@ -2090,6 +2090,9 @@ export function createDaemonControlApp({
     reply.raw.once('close', end);
     try {
       return await handleSessionAgentTerminal(request.body, lifetime.signal);
+    } catch (error) {
+      if (!isRpcError(error)) throw error;
+      return { ok: false as const, code: error.rpcErrorCode, message: error.message };
     } finally {
       request.raw.removeListener('aborted', end);
       reply.raw.removeListener('close', end);

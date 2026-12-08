@@ -2,8 +2,28 @@ import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import type { TerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 
-import { isTerminalMode } from './terminalConfig';
+import { isHostedTerminalMode, isTerminalMode, terminalModesRealizedByHostKind, type HostedTerminalMode } from './terminalConfig';
 import type { TerminalRuntimeFlags } from './terminalRuntimeFlags';
+
+export function resolveTerminalHostRealizedMode(input: Readonly<{
+  hostKind: TerminalHostHandle['kind'];
+  attachmentId: string;
+  terminal: Metadata['terminal'] | undefined;
+  launchedTerminal?: Metadata['terminal'];
+}>): HostedTerminalMode | null {
+  if (input.hostKind !== 'pty') return input.hostKind;
+  const realizedModes = terminalModesRealizedByHostKind(input.hostKind);
+  // The launch owner can prove the replacement's realized mode before its first Session report.
+  const launched = input.launchedTerminal?.controlServiceabilityV1?.attachmentId === input.attachmentId
+    ? input.launchedTerminal : undefined;
+  for (const terminal of [input.terminal, launched]) {
+    const binding = terminal?.controlServiceabilityV1?.attachmentId;
+    if (binding !== undefined && binding !== input.attachmentId) continue;
+    const mode = terminal?.mode;
+    if (isHostedTerminalMode(mode) && realizedModes.includes(mode)) return mode;
+  }
+  return null;
+}
 
 function buildTerminalControlServiceability(
   attachmentId: string | undefined,

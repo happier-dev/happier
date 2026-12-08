@@ -1,10 +1,18 @@
 import { Agent } from 'node:http';
 import { connect } from 'node:net';
 import { observeLocalIpcPeerIdentity, resolveProcessCustodyPeerIdentityExecutable } from '@/subprocess/supervision/processCustody';
+import { createKeepAliveAgentOptions } from '@/utils/proxy/agents';
+
+/** Node's default HTTP idle lifetime, shared by the Session host and its pooled client. */
+export const LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 
 /** One connection pool per Session host; peer admission lasts for the connection. */
 export function createLocalSessionRpcAgent(endpointPath: string, platform: NodeJS.Platform = process.platform, keepAlive = true): Agent {
-  const agent = new Agent({ keepAlive });
+  // The Windows pipe can remain open after the relay's HTTP socket closes.
+  // Expire free connections first so the next request can reach its host.
+  const agent = new Agent(platform === 'win32' && keepAlive
+    ? createKeepAliveAgentOptions({ serverKeepAliveTimeoutMs: LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS })
+    : { keepAlive });
   if (platform !== 'win32') return agent;
   // Descriptor files are routing hints on Windows. Prove the connected pipe's
   // server belongs to this OS user before HTTP can send admitted private input.

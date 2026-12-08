@@ -21,7 +21,8 @@ import {
   executeTerminalHostDisposition,
 } from '@/terminal/attachment/terminalHostDisposition';
 import { buildLegacyTerminalAttachmentHostHandle } from '@/terminal/attachment/legacyTerminalAttachmentHandle';
-import { isHostedTerminalMode, isTerminalMode, terminalModesRealizedByHostKind, type HostedTerminalMode, type TerminalMode } from '@/terminal/runtime/terminalConfig';
+import { isHostedTerminalMode, type TerminalMode } from '@/terminal/runtime/terminalConfig';
+import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMetadata';
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
 import { createProcessTreeTerminator, type ProcessTreeTerminationInput, type ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import type { ProcessCensusDependencies } from '@/processes/census/processCensus';
@@ -83,36 +84,6 @@ function isExactTrackedRunner(
     && tracked.sessionRunnerPid === expected.sessionRunnerPid
     && tracked.processStartTimeMs === expected.processStartTimeMs
     && tracked.processCommandHash === expected.processCommandHash;
-}
-
-function resolveRetiredTerminalMode(
-  attachmentInfo: ExactTerminalHostAttachmentInfo,
-  actualTerminalModes: readonly (TerminalMode | undefined)[],
-): TerminalMode | null {
-  if (attachmentInfo.handle.kind !== 'pty') return attachmentInfo.handle.kind;
-  // One host serves several realized modes; retiring it needs one unique actual mode.
-  const realized = terminalModesRealizedByHostKind(attachmentInfo.handle.kind);
-  const actualModes = new Set(actualTerminalModes.filter(
-    (mode): mode is HostedTerminalMode => isHostedTerminalMode(mode) && realized.includes(mode),
-  ));
-  return actualModes.size === 1 ? Array.from(actualModes)[0]! : null;
-}
-
-function readActualTerminalMode(
-  session: TrackedSession | undefined,
-  expectedAttachmentId: string | undefined,
-): TerminalMode | undefined {
-  const terminal = session?.happySessionMetadataFromLocalWebhook?.terminal;
-  const evidenceAttachmentId = terminal?.controlServiceabilityV1?.attachmentId;
-  if (
-    expectedAttachmentId
-    && typeof evidenceAttachmentId === 'string'
-    && evidenceAttachmentId !== expectedAttachmentId
-  ) {
-    return undefined;
-  }
-  const mode = terminal?.mode;
-  return isTerminalMode(mode) ? mode : undefined;
 }
 
 async function forceKillTrackedRunner(params: Readonly<{
@@ -413,13 +384,18 @@ export function createStopSession(params: Readonly<{
       if (typeof session.tmuxSessionId === 'string') return 'tmux';
       return session.spawnOptions?.terminal?.mode;
     });
-    const actualTerminalModes = pidsToStop.map((pid) =>
-      params.provenTerminalModesByPid?.get(pid)
-        ?? readActualTerminalMode(currentTrackedForCapturedPid(pid), attachmentInfo?.version === 2 ? attachmentInfo.attachmentId : undefined),
-    );
-    const retiredTerminalMode = attachmentInfo?.version === 2 || attachmentInfo?.version === 3
-      ? resolveRetiredTerminalMode(attachmentInfo, actualTerminalModes)
-      : null;
+    const exactAttachment = attachmentInfo && attachmentInfo.version !== 1 ? attachmentInfo : null;
+    const actualTerminalModes = exactAttachment ? new Set(pidsToStop.map(pid => {
+      const tracked = currentTrackedForCapturedPid(pid);
+      const provenMode = params.provenTerminalModesByPid?.get(pid);
+      return resolveTerminalHostRealizedMode({
+        hostKind: exactAttachment.handle.kind,
+        attachmentId: exactAttachment.attachmentId,
+        terminal: provenMode ? { mode: provenMode } : tracked?.happySessionMetadataFromLocalWebhook?.terminal,
+        launchedTerminal: tracked?.hostedTerminal,
+      });
+    }).filter(mode => mode !== null)) : null;
+    const retiredTerminalMode = actualTerminalModes?.size === 1 ? actualTerminalModes.values().next().value ?? null : null;
     if (!isPidFallback) {
       if (params.requireTerminalTopologyProof && terminalModes.some((mode) => mode === undefined)) {
         logWarning(`[DAEMON RUN] Refusing to stop marker-derived session ${normalizedSessionId} without explicit terminal topology provenance`);

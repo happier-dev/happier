@@ -96,6 +96,8 @@ describe('Session Agent terminal attach RPC', () => {
     pty.exit();
     expect(await call(SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_READ, { terminalId: started.terminalId, byteOffset: 23, holdForOutput: true }))
       .toMatchObject({ ok: true, done: true });
+    expect(await call(SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_OPEN, { viewerId: 'three' }))
+      .toMatchObject({ ok: false, code: 'agent_terminal_ended' });
     manager.dispose();
   });
 });

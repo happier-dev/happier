@@ -37,7 +37,9 @@ import type {
   TerminalAttachmentInfo,
   TerminalHostAttachmentInfo,
 } from '@/terminal/attachment/terminalAttachmentInfo';
+import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 const isPidSafeHappySessionProcess = vi.fn(async () => true);
 vi.mock('../pidSafety', () => ({
@@ -1552,6 +1554,34 @@ describe('createStopSession', () => {
     expect(retireExactTerminalControlServiceability).toHaveBeenCalledWith(expect.objectContaining({
       attachmentInfo: attachment,
       terminalMode: 'windows_terminal',
+    }));
+  });
+
+  it('stops a reattached holder using the exact launch metadata while the last report names its predecessor', async () => {
+    const predecessor = createWindowsBoundAttachment('sess-held-recovery', 'attachment-held-predecessor');
+    const attachment = createWindowsBoundAttachment('sess-held-recovery', 'attachment-held-recovery');
+    const dispose = vi.fn(async () => undefined);
+    const retireExactTerminalControlServiceability = vi.fn(async () => undefined);
+    vi.spyOn(process, 'kill').mockImplementation(() => true as any);
+    const trackingKey = legacyPidSessionTrackingKey(607);
+    const stop = createStopSession({
+      trackedSessionsByKey: new Map([[trackingKey, {
+        trackingKey, startedBy: 'daemon' as const, pid: 607, happySessionId: attachment.sessionId,
+        hostedTerminal: buildTerminalMetadataFromHostHandle(attachment.handle),
+        happySessionMetadataFromLocalWebhook: createTestMetadata({
+          terminal: buildTerminalMetadataFromHostHandle(predecessor.handle),
+        }),
+      }]]),
+      terminalHostAdapters: { pty: { kind: 'pty', dispose } as any },
+      readHostAttachmentInfo: vi.fn(async () => attachment),
+      removeHostAttachmentInfo: vi.fn(async () => true),
+      waitForTrackedRunnersExit: vi.fn(async () => true),
+      retireExactTerminalControlServiceability,
+    });
+
+    await expect(stop(attachment.sessionId)).resolves.toEqual({ status: 'stopped' });
+    expect(retireExactTerminalControlServiceability).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentInfo: attachment, terminalMode: 'pty',
     }));
   });
 
