@@ -16,7 +16,7 @@ import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/u
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
-import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import * as usageWorkEvidence from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -737,7 +737,7 @@ describe('CLI Usage Session evidence demand', () => {
     it('retains compact permission decisions and waits when plain private state is absent', async () => {
         const session = createSessionRecordFixture({ id: 'compact-permission', encryptionMode: 'plain', share: null,
             metadata: JSON.stringify({ path: '/repo', agent: 'claude' }), agentState: null });
-        const expected = projectSessionUsageWorkEvidence({ id: session.id, metadata: null, agentState: {
+        const expected = usageWorkEvidence.projectSessionUsageWorkEvidence({ id: session.id, metadata: null, agentState: {
             completedRequests: { permission: { tool: 'Read', turnId: 'turn', createdAt: 80, completedAt: 150, status: 'approved' } },
         } });
         const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: session.id,
@@ -775,7 +775,20 @@ describe('CLI Usage Session evidence demand', () => {
             credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
             accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200, assertCurrent: async () => {},
             resolveHeaders: () => ({ Authorization: 'Bearer token' }) });
-        const result = await read([query, withoutTranscript]);
+        const overlappingSummary = normalizeUsageQuery({
+            ...withoutTranscript,
+            period: { startMs: 110, endMs: 200 },
+        });
+        const projectSession = vi.spyOn(usageWorkEvidence, 'projectSessionUsageWorkEvidence');
+        const result = await read([query, withoutTranscript, overlappingSummary]);
+        expect(result.howYouWork[2]!.detail.phaseEvents).toBeUndefined();
+        expect(result.howYouWork[2]!.detail.facts).toEqual(result.howYouWork[1]!.detail.facts);
+        expect(projectSession).toHaveBeenCalledTimes(2);
+        projectSession.mockClear();
+        const summaries = await read([withoutTranscript, overlappingSummary]);
+        expect(summaries.howYouWork).toHaveLength(2);
+        expect(summaries.howYouWork[0]!.detail.facts).toEqual(result.howYouWork[1]!.detail.facts);
+        expect(projectSession).toHaveBeenCalledTimes(1);
         expect(result.howYouWork[0]!.detail.phaseEvents).toContainEqual(expect.objectContaining({ evidenceId: 'transcript-phase' }));
         expect(result.howYouWork[1]!.detail.phaseEvents).toBeUndefined();
         expect(result.howYouWork[1]!.detail.facts).toEqual(result.howYouWork[0]!.detail.facts);

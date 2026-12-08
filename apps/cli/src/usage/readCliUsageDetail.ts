@@ -77,9 +77,15 @@ export async function readCliUsageDetail(input: Readonly<{
     }
     const idsByQuery = new Map(evidenceQueries.map(query => [getUsageQueryKey(query), [] as string[]]));
     let parts: UsageSessionEvidenceResponse['results'] = [];
-    type Detail = Readonly<{ session: OpenedUsageSession; remedySession: UsageCoachRemedySession;
-        evidence: UsageHowYouWorkDetailInput; messagesComplete: boolean;
-        workTarget: ReturnType<typeof resolveUsageWorkSessionTarget>; canReadWork: boolean }>;
+    type Detail = {
+        readonly session: OpenedUsageSession;
+        readonly remedySession: UsageCoachRemedySession;
+        readonly evidence: UsageHowYouWorkDetailInput;
+        sessionOnlyEvidence?: UsageHowYouWorkDetailInput;
+        readonly messagesComplete: boolean;
+        readonly workTarget: ReturnType<typeof resolveUsageWorkSessionTarget>;
+        readonly canReadWork: boolean;
+    };
     const sessions = new Map<string, Detail>();
     type ReadFailure = Readonly<{ errorCode: string; updateRequired?: OperationUpdateRequiredV1 }>;
     const activityFailures = new Map<string, ReadFailure>();
@@ -288,11 +294,14 @@ export async function readCliUsageDetail(input: Readonly<{
             const session: OpenedUsageSession = { id: sessionId, seq: rawSession.seq, createdAt: rawSession.createdAt, origin: rawSession.origin,
                 manager: rawSession.manager, metadata, agentState: agentState.success ? agentState.data : null, sessionTurns,
                 stateEvidence: crypto.mode === 'plain' ? part.stateEvidence : undefined };
+            const projectedEvidence = projectSessionUsageWorkEvidence(session, messages, { messagesComplete, messageEvidence });
             sessions.set(sessionId, { session,
                 remedySession: { id: sessionId, serverId: input.serverId, active: rawSession.active, access,
                     ownerMetadata, agentTarget: readAcpConfiguredBackendV1FromMetadata(ownerMetadata)?.backendId ? null
                         : resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata) },
-                evidence: projectSessionUsageWorkEvidence(session, messages, { messagesComplete, messageEvidence }), messagesComplete,
+                evidence: projectedEvidence,
+                sessionOnlyEvidence: messages === undefined && messageEvidence === undefined ? projectedEvidence : undefined,
+                messagesComplete,
                 workTarget: resolveUsageWorkSessionTarget(ownerMetadata),
                 canReadWork: role === 'owner' || rawSession.effectiveAccess?.capabilities.submitAgentInput === true });
         } catch (error) {
@@ -352,7 +361,9 @@ export async function readCliUsageDetail(input: Readonly<{
         const detail = projectUsageQueryWorkEvidence({ query, normalizeAgentRoutingId: normalizeBundledAgentRoutingId,
             sessions: opened.map(row => row.session),
             sessionEvidence: new Map(opened.map(row => [row.session.id,
-                query.includeTranscriptEvidence ? row.evidence : projectSessionUsageWorkEvidence(row.session)])),
+                query.includeTranscriptEvidence
+                    ? row.evidence
+                    : (row.sessionOnlyEvidence ??= projectSessionUsageWorkEvidence(row.session))])),
             contributions, sessionMembership,
         });
         const sessionFailure = selectReadFailure(activityFailures, ids);
