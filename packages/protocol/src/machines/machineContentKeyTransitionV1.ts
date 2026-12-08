@@ -9,6 +9,8 @@ import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtoco
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
+import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
+import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
 import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineInstallationBindingV1Schema } from './identity/machineInstallationBindingV1.js';
 import { encodeBase64 } from '../crypto/base64.js';
@@ -41,6 +43,8 @@ export const MachineContentKeyTransitionInputV1Schema = lazyZodSchema(() => z.st
     metadata: z.string(),
     daemonState: z.nullable(z.string()),
   }),
+  /** A current-format owner wrap names the Account X-Wing key of the root that sealed it. */
+  accountXWingPk: z.optional(z.string().check(z.minLength(1))),
 }));
 export type MachineContentKeyTransitionInputV1 = z.infer<typeof MachineContentKeyTransitionInputV1Schema>;
 
@@ -168,6 +172,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   const toPlain = params.targetMode === 'plain';
   if (!toPlain && transferable(raw, machine)) return machine;
   let proposed: ReturnType<typeof createMachineDataEncryptionKeyV1> | null = null;
+  let accountXWingPk: string | undefined;
   if (!toPlain) {
     const refusal = () => new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
     const produce = (create: () => ReturnType<typeof createMachineDataEncryptionKeyV1>) => {
@@ -177,6 +182,17 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
     // custodian without the current content root gets the typed refusal instead of a legacy proposal.
     const contentRoot = pqcWriterActivationEnabled ? material.contentRoot : undefined;
     if (contentRoot) {
+      // The wrap is opaque to the Home, so the proposal names the Account binding of this root.
+      const seed = deriveAccountXWingSeedV1(contentRoot);
+      try {
+        const recipient = await createXWingDraft11Recipient(seed);
+        recipient.secretKey.fill(0);
+        accountXWingPk = encodeBase64(recipient.publicKey, 'base64url');
+      } catch {
+        throw refusal();
+      } finally {
+        seed.fill(0);
+      }
       proposed = produce(() => createMachineDataEncryptionKeyV1({ contentRoot, randomBytes: params.randomBytes }));
     } else if (pqcWriterActivationEnabled || material.type === 'contentRoot') {
       throw refusal();
@@ -195,7 +211,8 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   const input = MachineContentKeyTransitionInputV1Schema.parse({ machineId: params.machineId,
     expected: raw.keyBasis ?? { dataEncryptionKey: raw.dataEncryptionKey ?? null, metadataVersion: raw.metadataVersion, daemonStateVersion: raw.daemonStateVersion },
     next: { dataEncryptionKey: proposed ? encodeBase64(proposed.dataEncryptionKey) : MACHINE_PLAIN_DATA_KEY_MARKER, metadata: await encodeNext(metadata),
-      daemonState: daemonState === null ? null : await encodeNext(daemonState) } });
+      daemonState: daemonState === null ? null : await encodeNext(daemonState) },
+    ...(accountXWingPk ? { accountXWingPk } : {}) });
   const corresponds = (row: MachinePublishedRowV1) => row.id === params.machineId && row.dataEncryptionKey === input.next.dataEncryptionKey
     && row.metadata === input.next.metadata && row.daemonState === input.next.daemonState
     && row.metadataVersion === input.expected.metadataVersion + 1 && row.daemonStateVersion === input.expected.daemonStateVersion + 1;

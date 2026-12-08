@@ -6026,8 +6026,13 @@ without an installation key requires re-pairing.
   consume the same Protocol `prepareMachineContentKeyV1` owner lifecycle and
   `createMachineDataEncryptionKeyV1` resource-key producer. With the protected writers active
   the proposal is SELF under the caller's admitted Account content root (CLI:
-  `resolveCliAccountScopedCryptoMaterial`; UI: the rotated or paired root); without
-  a root it fails with `encryption_material_unavailable` instead of sealing LEGACY. They prepare historical owner content through
+  `resolveCliAccountScopedCryptoMaterial`; UI: the rotated or paired root, which is
+  the whole material of a rotated-only Account); without a root it fails with
+  `encryption_material_unavailable` instead of sealing LEGACY. A SELF proposal also
+  names `accountXWingPk`, the Account X-Wing key derived from the sealing root. Under
+  the Account fence the Home admits it only when that key is the current binding's and
+  the Machine's installation has acknowledged that binding, so a proposal sealed under
+  an earlier generation stays refused after rotation and re-acknowledgement. They prepare historical owner content through
   `POST /v1/machines/:id/content-key/transition`. The transaction compares the exact
   existing owner envelope and both content revisions, then commits the matching new
   envelope and opaque metadata/state together, advancing both revisions even for

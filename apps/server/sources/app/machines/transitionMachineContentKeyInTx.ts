@@ -10,7 +10,7 @@ import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode } f
 import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
-import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { canWriteClassicalRecipientEnvelopeSetInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readOwnSessionContentRootTargetInTx } from "@/app/session/create/readOwnSessionContentRootTargetInTx";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
@@ -95,13 +95,17 @@ export async function transitionMachineContentKeyInTx(params: Readonly<{
         return { kind: "refused", code: "encryption_material_unavailable" };
     }
     if (targetMode === "e2ee") {
-        // Entry admission already holds the owner's Account fence. The predecessor
-        // wrap follows the shared classical recipient rule; the current wrap needs
-        // this installation's acknowledgement of the current Account binding.
+        // Entry admission already holds the owner's Account fence, so the binding read
+        // here is the one rotation cannot replace before commit. The predecessor wrap
+        // follows the shared classical recipient rule. The current wrap is opaque, so
+        // the proposal names the binding whose root sealed it: a proposal from an
+        // earlier generation is refused even after this installation re-acknowledges.
         const nextTag = readEncryptedDataKeyEnvelopeV1Tag(nextEnvelope);
         const admitted = nextTag === ENCRYPTED_DATA_KEY_LEGACY_TAG
             ? await canWriteClassicalRecipientEnvelopeSetInTx(tx, [accountId])
             : nextTag === ENCRYPTED_DATA_KEY_SELF_TAG && pqcWriterActivationEnabled && machine.installationId !== null
+                && input.accountXWingPk !== undefined
+                && (await readCurrentAccountPqBindingInTx(tx, accountId))?.binding.xWingDraft11Pk === input.accountXWingPk
                 && await readOwnSessionContentRootTargetInTx(tx, {
                     accountId, machineId: machine.id, installationId: machine.installationId,
                 }) === "ready";

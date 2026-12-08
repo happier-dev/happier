@@ -581,15 +581,18 @@ describe('Account recovery key rotation', () => {
             expect(staleRegistration.statusCode, staleRegistration.body).toBe(400);
             const pairedRegistration = await registerPairedMachine(second.xWingDraft11Pk);
             expect(pairedRegistration.statusCode, pairedRegistration.body).toBe(200);
-            // A wrap under the current root is admitted only once this installation acknowledged the current binding.
-            const convertPairedMachineKey = async () => {
+            // A wrap under the current root is admitted only once this installation acknowledged the current binding,
+            // and only from a proposal that names that binding: a root of an earlier generation is refused.
+            const convertPairedMachineKey = async (proposal: Readonly<{ root: Uint8Array; accountXWingPk?: string }> = {
+                root: second.newRoot, accountXWingPk: second.xWingDraft11Pk }) => {
                 const row = await db.machine.findUniqueOrThrow({ where: { id: pairedMachineId } });
                 const response = await app.inject({ method: 'POST', url: `/v1/machines/${pairedMachineId}/content-key/transition`,
                     headers: headers(pairedWire.token), payload: { machineId: pairedMachineId,
                         expected: { dataEncryptionKey: wire(row.dataEncryptionKey!),
                             metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
-                        next: { dataEncryptionKey: wire(createMachineDataEncryptionKeyV1({ contentRoot: second.newRoot, randomBytes }).dataEncryptionKey),
-                            metadata: 'encrypted-metadata-next', daemonState: null } } });
+                        next: { dataEncryptionKey: wire(createMachineDataEncryptionKeyV1({ contentRoot: proposal.root, randomBytes }).dataEncryptionKey),
+                            metadata: 'encrypted-metadata-next', daemonState: null },
+                        ...(proposal.accountXWingPk ? { accountXWingPk: proposal.accountXWingPk } : {}) } });
                 expect(response.statusCode, response.body).toBe(200);
                 return response.json().kind;
             };
@@ -608,6 +611,10 @@ describe('Account recovery key rotation', () => {
             });
             expect(pairedAcknowledgement.statusCode, pairedAcknowledgement.body).toBe(200);
             expect(pairedAcknowledgement.json()).toEqual({ phase: 'ready' });
+            // A proposal from the previous generation waits out rotation and re-acknowledgement: it is still refused.
+            expect(await convertPairedMachineKey({ root: first.newRoot })).toBe('refused');
+            expect(await convertPairedMachineKey({ root: first.newRoot, accountXWingPk: first.xWingDraft11Pk })).toBe('refused');
+            expect(await convertPairedMachineKey({ root: second.newRoot })).toBe('refused');
             expect(await convertPairedMachineKey()).toBe('committed');
 
 
