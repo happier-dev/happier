@@ -136,7 +136,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["roles.delete",{"mcpToolName":"roles_delete","rpcMethod":"roles.delete"}],
     ["roles.override.set",{"mcpToolName":"roles_override_set","rpcMethod":"roles.override.set"}],
     ["roles.override.reset",{"mcpToolName":"roles_override_reset","rpcMethod":"roles.override.reset"}],
-    ["plugins.permissions.grants.list",{"rpcMethod":"plugins.permissions.grants.list","sdkMethod":"plugins.permissions.grants.list"}],
+    ["plugins.permissions.grants.list",{"rpcMethod":"plugins.permissions.grants.list","sdkMethod":"plugins.permissions.grants.list","mcpToolName":"plugins_permissions_grants_list"}],
     ["plugins.permissions.grants.request",{"rpcMethod":"plugins.permissions.grants.request","sdkMethod":"plugins.permissions.grants.request"}],
     ["plugins.permissions.grants.grant",{"rpcMethod":"plugins.permissions.grants.grant","sdkMethod":"plugins.permissions.grants.grant"}],
     ["plugins.permissions.grants.revoke",{"rpcMethod":"plugins.permissions.grants.revoke","sdkMethod":"plugins.permissions.grants.revoke"}],
