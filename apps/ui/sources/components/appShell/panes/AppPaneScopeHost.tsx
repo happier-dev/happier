@@ -23,6 +23,7 @@ export type AppPaneScopeHostProps = Readonly<{
     rightPane?: React.ReactNode | null;
     detailsPane?: React.ReactNode | null;
     bottomPane?: React.ReactNode | null;
+    onCloseBottom?: () => void;
 }>;
 
 export const AppPaneScopeHost = React.memo((props: AppPaneScopeHostProps) => {
@@ -448,7 +449,7 @@ export const AppPaneScopeHost = React.memo((props: AppPaneScopeHostProps) => {
                 bottomDockHeightPx={effectiveBottomDockHeightPx}
                 bottomDockMinHeightPx={PANE_SIZING_DEFAULTS.bottom.minPx}
                 bottomDockMaxHeightPx={bottomResizeMaxHeightPx}
-                onCloseBottom={onCloseBottom}
+                onCloseBottom={props.onCloseBottom ?? onCloseBottom}
                 onCommitBottomDockHeightPx={onCommitBottomDockHeightPx}
                 onDragBottomDockHeightPx={setBottomDragHeightPx}
             />

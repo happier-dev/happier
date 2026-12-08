@@ -36,6 +36,7 @@ const useMachineTerminalSessionMock = vi.fn((_params: unknown) => createTerminal
 
 type EmbeddedTerminalPaneMockProps = Readonly<Record<string, unknown>>;
 type ProviderAuthenticationTerminalPaneProps = Readonly<{
+    attemptId: string;
     providerId: AgentId;
     machineId: 'machine-1';
     machineHomeDir: '/Users/tester';
@@ -57,6 +58,7 @@ const createTerminalSessionMock = () => ({
 });
 
 const createTestProps = (): ProviderAuthenticationTerminalPaneProps => ({
+    attemptId: 'test-attempt',
     providerId: 'claude',
     machineId: 'machine-1',
     machineHomeDir: '/Users/tester',

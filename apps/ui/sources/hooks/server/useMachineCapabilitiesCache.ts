@@ -539,6 +539,8 @@ export function prefetchMachineCapabilitiesIfStale(params: {
     return Promise.resolve();
 }
 
+const idleCapabilitiesState: MachineCapabilitiesCacheState = { status: 'idle' };
+
 export function useMachineCapabilitiesCache(params: {
     machineId: string | null;
     serverId?: string | null;
@@ -548,7 +550,8 @@ export function useMachineCapabilitiesCache(params: {
     request: CapabilitiesDetectRequest;
     timeoutMs?: number;
 }): { state: MachineCapabilitiesCacheState; refresh: (next?: { request?: CapabilitiesDetectRequest; timeoutMs?: number; bypassCache?: boolean }) => void } {
-    const { machineId, enabled, staleMs = DEFAULT_STALE_MS, serverId, cacheKeySalt } = params;
+    const { machineId, enabled, staleMs = DEFAULT_STALE_MS, cacheKeySalt } = params;
+    const serverId = resolveServerId(params.serverId);
     const cacheKey = machineId ? toCacheKey(machineId, serverId, cacheKeySalt) : null;
 
     // Keep the refresh function referentially stable even when callers pass a new request
@@ -559,11 +562,13 @@ export function useMachineCapabilitiesCache(params: {
     const timeoutMsRef = React.useRef<number | undefined>(params.timeoutMs);
     timeoutMsRef.current = params.timeoutMs;
 
-    const [state, setState] = React.useState<MachineCapabilitiesCacheState>(() => {
-        if (!cacheKey) return { status: 'idle' };
-        const entry = getEntry(cacheKey);
-        return entry?.state ?? { status: 'idle' };
-    });
+    const subscribeToTarget = React.useCallback((listener: () => void) => (
+        cacheKey ? subscribe(cacheKey, listener) : () => {}
+    ), [cacheKey]);
+    const readTargetState = React.useCallback(() => (
+        (cacheKey ? getEntry(cacheKey)?.state : null) ?? idleCapabilitiesState
+    ), [cacheKey]);
+    const state = React.useSyncExternalStore(subscribeToTarget, readTargetState, readTargetState);
 
     const refresh = React.useCallback((next?: { request?: CapabilitiesDetectRequest; timeoutMs?: number; bypassCache?: boolean }) => {
         if (!machineId) return;
@@ -576,37 +581,15 @@ export function useMachineCapabilitiesCache(params: {
                 : (next?.request ?? requestRef.current),
             timeoutMs: typeof next?.timeoutMs === 'number' ? next.timeoutMs : timeoutMsRef.current,
         });
-        const entry = getEntry(toCacheKey(machineId, serverId, cacheKeySalt));
-        if (entry) setState(entry.state);
     }, [cacheKeySalt, machineId, serverId]);
 
     React.useEffect(() => {
-        if (!cacheKey) {
-            setState({ status: 'idle' });
-            return;
-        }
-
-        const unsubscribe = subscribe(cacheKey, (nextState) => setState(nextState));
-
+        if (!cacheKey || !enabled) return;
         const entry = getEntry(cacheKey);
-        if (entry) setState(entry.state);
-
-        if (!enabled) {
-            return unsubscribe;
-        }
-
-        if (entry && requestNeedsRefetchFromState(entry.state, requestRef.current)) {
-            refresh();
-            return unsubscribe;
-        }
-
-        const now = Date.now();
-        const shouldFetch = shouldRefetchEntry({ entry: entry ?? null, staleMs, nowMs: now });
-        if (shouldFetch) {
+        if ((entry && requestNeedsRefetchFromState(entry.state, requestRef.current))
+            || shouldRefetchEntry({ entry, staleMs, nowMs: Date.now() })) {
             refresh();
         }
-
-        return unsubscribe;
     }, [cacheKey, enabled, refresh, staleMs]);
 
     return { state, refresh };

@@ -9,18 +9,11 @@ import {
 } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
 import { useAllMachines, useMachineListByServerId, useSetting } from '@/sync/domains/state/storage';
 
-/**
- * Returns the ID of the primary machine from the active server selection.
- * 
- * This hook respects the user's active server selection (single server or multi-server group)
- * and returns the first non-revoked machine from the first visible server.
- * 
- * Use this instead of `useAllMachines()[0]` in settings screens to ensure machine-backed
- * operations target the correct machine relative to the user's active server selection.
- * 
- * @returns The machine ID of the primary machine, or null if no machines are available
- */
-export function usePrimaryMachineFromActiveSelection(): string | null {
+/** The first non-revoked machine in the visible server selection, together with its server. */
+export function usePrimaryMachineTargetFromActiveSelection(serverId?: string | null): Readonly<{
+    machineId: string;
+    serverId: string;
+}> | null {
     const allMachines = useAllMachines();
     const machineListByServerId = useMachineListByServerId();
     const settingsServerSelectionGroups = useSetting('serverSelectionGroups');
@@ -50,22 +43,16 @@ export function usePrimaryMachineFromActiveSelection(): string | null {
             settings,
         });
 
-        const visibleServerIds = selection.serverIds.length > 0
+        const visibleServerIds = serverId ? [serverId] : selection.serverIds.length > 0
             ? selection.serverIds
             : (activeServerSnapshot.serverId ? [activeServerSnapshot.serverId] : []);
 
         // Get machines from the first visible server
-        for (const serverId of visibleServerIds) {
-            const machines =
-                machineListByServerId[serverId]
-                ?? (serverId === activeServerSnapshot.serverId ? allMachines : null)
-                ?? [];
-
-            // Find the first non-revoked machine
-            const visibleMachines = machines.filter((machine) => !machine.revokedAt);
-            if (visibleMachines.length > 0) {
-                return visibleMachines[0].id;
-            }
+        for (const visibleServerId of visibleServerIds) {
+            const machines = machineListByServerId[visibleServerId]
+                ?? (visibleServerId === activeServerSnapshot.serverId ? allMachines : []);
+            const machine = machines.find((candidate) => !candidate.revokedAt);
+            if (machine) return { machineId: machine.id, serverId: visibleServerId };
         }
 
         return null;
@@ -73,9 +60,14 @@ export function usePrimaryMachineFromActiveSelection(): string | null {
         activeServerSnapshot.serverId,
         allMachines,
         machineListByServerId,
+        serverId,
         serverProfiles,
         settingsServerSelectionActiveTargetId,
         settingsServerSelectionActiveTargetKind,
         settingsServerSelectionGroups,
     ]);
+}
+
+export function usePrimaryMachineFromActiveSelection(): string | null {
+    return usePrimaryMachineTargetFromActiveSelection()?.machineId ?? null;
 }

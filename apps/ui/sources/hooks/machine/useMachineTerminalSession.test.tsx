@@ -54,8 +54,30 @@ describe('useMachineTerminalSession', () => {
         const launch = { kind: 'session_attach', sessionId: 'session-1' } as const;
         const hook = await renderHook(() => useMachineTerminalSession({ ...args, cwd: null, launch }));
         await ready(hook);
-        expect(rpc.ensure).toHaveBeenCalledWith('machine-1', expect.objectContaining({ terminalKey: args.terminalKey, launch }));
+        expect(rpc.ensure).toHaveBeenCalledWith('machine-1', expect.objectContaining({ terminalKey: args.terminalKey, launch }), undefined);
         await hook.unmount();
+    });
+
+    it('keeps acquisition, output and cleanup on the selected server', async () => {
+        const args = { ...terminalArgs(), serverId: 'selected-server', closeOnUnmount: true };
+        const hook = await renderHook(() => useMachineTerminalSession(args));
+        await ready(hook);
+        const scope = { serverId: args.serverId };
+        expect(rpc.ensure).toHaveBeenCalledWith(args.machineId, expect.anything(), scope);
+        expect(rpc.read).toHaveBeenCalledWith(args.machineId, { terminalId: 'terminal-1', cursor: 0 }, scope);
+        await hook.unmount();
+        expect(rpc.close).toHaveBeenCalledWith(args.machineId, { terminalId: 'terminal-1' }, scope);
+    });
+
+    it('closes a scoped terminal that is acquired after the user dismisses it', async () => {
+        const ensure = createDeferred<EnsureResult>();
+        rpc.ensure.mockReturnValueOnce(ensure.promise);
+        const args = { ...terminalArgs(), serverId: 'selected-server', closeOnUnmount: true };
+        const hook = await renderHook(() => useMachineTerminalSession(args));
+        await ready(hook);
+        await hook.unmount();
+        await act(async () => ensure.resolve({ ok: true, terminalId: 'late-terminal', reused: false }));
+        expect(rpc.close).toHaveBeenCalledWith(args.machineId, { terminalId: 'late-terminal' }, { serverId: args.serverId });
     });
 
     it('shares the live connection and failure state with every pane without duplicating the reader', async () => {

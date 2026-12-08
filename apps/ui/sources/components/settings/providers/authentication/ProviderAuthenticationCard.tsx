@@ -14,25 +14,21 @@ export const ProviderAuthenticationCard = React.memo(function ProviderAuthentica
     onCheckNow: () => void;
     onLaunchAuth: (kind: ProviderLocalAuthLaunch['kind']) => void;
     activeAuthLaunchKind?: ProviderLocalAuthLaunch['kind'] | null;
-    showActions?: boolean;
 }>) {
-    const showActions = props.showActions !== false;
     return (
         <ItemGroup title={t('settingsProviders.authentication.title')} footer={t('settingsProviders.authentication.footer')}>
             <ProviderAuthenticationStatusRows authStatus={props.state.authStatus} />
-            {showActions ? (
-                <ProviderAuthenticationActions
-                    canCheckNow={props.state.canCheckNow}
-                    canLaunchAuth={props.state.canLaunchAuth}
-                    hasPrimaryLaunch={props.state.authLaunches.some((launch) => launch.kind === 'primary')}
-                    hasDeviceCodeLaunch={props.state.authLaunches.some((launch) => launch.kind === 'device_code')}
-                    activeAuthLaunchKind={props.activeAuthLaunchKind}
-                    loginActionKind={props.state.loginActionKind}
-                    docsUrl={props.state.docsUrl}
-                    onCheckNow={props.onCheckNow}
-                    onLaunchAuth={props.onLaunchAuth}
-                />
-            ) : null}
+            <ProviderAuthenticationActions
+                canCheckNow={props.state.canCheckNow}
+                canLaunchAuth={props.state.canLaunchAuth}
+                hasPrimaryLaunch={props.state.authLaunches.some((launch) => launch.kind === 'primary')}
+                hasDeviceCodeLaunch={props.state.authLaunches.some((launch) => launch.kind === 'device_code')}
+                activeAuthLaunchKind={props.activeAuthLaunchKind}
+                loginActionKind={props.state.loginActionKind}
+                docsUrl={props.state.docsUrl}
+                onCheckNow={props.onCheckNow}
+                onLaunchAuth={props.onLaunchAuth}
+            />
         </ItemGroup>
     );
 });

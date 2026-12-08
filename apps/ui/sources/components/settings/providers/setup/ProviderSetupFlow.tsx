@@ -2,12 +2,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useUnistyles } from 'react-native-unistyles';
-import { isTauriDesktop } from '@/utils/platform/tauri';
 
 import { AGENT_IDS, getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { getProviderLocalAuthPlugin } from '@/agents/providers/registry/providerLocalAuthRegistry';
-import { usePrimaryMachineFromActiveSelection } from '@/components/settings/server/hooks/usePrimaryMachineFromActiveSelection';
+import { usePrimaryMachineTargetFromActiveSelection } from '@/components/settings/server/hooks/usePrimaryMachineFromActiveSelection';
 import { ActionCard } from '@/components/ui/cards/ActionCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -19,7 +18,7 @@ import { t } from '@/text';
 import { ProviderAuthenticationCard } from '../authentication/ProviderAuthenticationCard';
 import { ProviderAuthenticationTerminalPane } from '../authentication/ProviderAuthenticationTerminalPane';
 import { useProviderAuthenticationState } from '../authentication/useProviderAuthenticationState';
-import type { ProviderLocalAuthLaunch } from '@/agents/providers/shared/providerLocalAuthPlugin';
+import { useProviderAuthenticationLaunch } from '../authentication/useProviderAuthenticationLaunch';
 import {
     completeActiveProviderSetupStep,
     createProviderSetupQueueState,
@@ -62,25 +61,19 @@ export const ProviderSetupFlow = React.memo(function ProviderSetupFlow(props: Re
     machineId?: string | null;
     serverId?: string | null;
 }>) {
-    const supportsDesktopControls = isTauriDesktop();
     const { theme } = useUnistyles();
-    const defaultMachineId = usePrimaryMachineFromActiveSelection();
+    const defaultTarget = usePrimaryMachineTargetFromActiveSelection(props.serverId);
     const providerIds = React.useMemo(
         () => (props.providerIds?.length ? [...props.providerIds] : [...DEFAULT_PROVIDER_IDS]),
         [props.providerIds],
     );
-    const serverId = props.serverId ?? getActiveServerId();
-    const machineId = props.machineId ?? defaultMachineId;
+    const machineId = props.machineId ?? defaultTarget?.machineId ?? null;
+    const serverId = props.serverId ?? (props.machineId ? null : defaultTarget?.serverId) ?? getActiveServerId();
     const machine = useMachine(machineId ?? '');
     const machineLabel = machine?.metadata?.displayName ?? machine?.metadata?.host ?? machineId ?? t('machine.detectedCliUnknown');
 
     const [selectedProviderIds, setSelectedProviderIds] = React.useState<AgentId[]>(() => [...providerIds]);
     const [queueState, setQueueState] = React.useState<ProviderSetupQueueState | null>(null);
-    const [terminalAuthSelection, setTerminalAuthSelection] = React.useState<Readonly<{
-        providerId: AgentId;
-        kind: ProviderLocalAuthLaunch['kind'];
-    }> | null>(null);
-
     React.useEffect(() => {
         setSelectedProviderIds((previous) => {
             const next = providerIds.filter((providerId) => previous.includes(providerId));
@@ -104,6 +97,7 @@ export const ProviderSetupFlow = React.memo(function ProviderSetupFlow(props: Re
         authPlugin,
         primaryMachine: machine ?? null,
     });
+    const authLaunch = useProviderAuthenticationLaunch(activeProviderId, serverId, authState);
     const providerDetectKeys = React.useMemo(() => {
         const out: Partial<Record<AgentId, string>> = {};
         for (const providerId of selectedProviderIds) {
@@ -232,27 +226,21 @@ export const ProviderSetupFlow = React.memo(function ProviderSetupFlow(props: Re
                     <ProviderAuthenticationCard
                         providerId={activeProviderId}
                         state={authState}
-                        showActions={supportsDesktopControls}
                         onCheckNow={() => {
                             cliAvailability.refresh({
                                 bypassCache: true,
                                 includeLoginStatusForAgentIds: [activeProviderId],
                             });
                         }}
-                        activeAuthLaunchKind={terminalAuthSelection?.providerId === activeProviderId ? terminalAuthSelection.kind : null}
-                        onLaunchAuth={(kind) => {
-                            if (!supportsDesktopControls) return;
-                            setTerminalAuthSelection({ providerId: activeProviderId, kind });
-                        }}
+                        activeAuthLaunchKind={authLaunch.active?.authLaunch.kind}
+                        onLaunchAuth={authLaunch.select}
                     />
-                    {supportsDesktopControls && terminalAuthSelection?.providerId === activeProviderId ? (
+                    {authLaunch.active ? (
                         <View style={{ minHeight: 320 }}>
                             <ProviderAuthenticationTerminalPane
-                                providerId={activeProviderId}
-                                machineId={machineId}
-                                machineHomeDir={authState.machineHomeDir}
-                                authLaunch={authState.authLaunches.find((launch) => launch.kind === terminalAuthSelection.kind) ?? null}
-                                onRequestClose={() => setTerminalAuthSelection(null)}
+                                key={authLaunch.active.attemptId}
+                                {...authLaunch.active}
+                                onRequestClose={authLaunch.clear}
                                 onTerminalExit={() => {
                                     cliAvailability.refresh({
                                         bypassCache: true,
@@ -269,14 +257,14 @@ export const ProviderSetupFlow = React.memo(function ProviderSetupFlow(props: Re
                         primaryAction={{
                             label: (queueState?.pendingProviderIds.length ?? 0) > 0 ? t('common.continue') : t('common.done'),
                             onPress: () => {
-                                setTerminalAuthSelection(null);
+                                authLaunch.clear();
                                 setQueueState((current) => (current ? completeActiveProviderSetupStep(current) : current));
                             },
                         }}
                         secondaryAction={{
                             label: t('settingsProviders.setup.skipAction'),
                             onPress: () => {
-                                setTerminalAuthSelection(null);
+                                authLaunch.clear();
                                 setQueueState((current) => (current ? skipActiveProviderSetupStep(current) : current));
                             },
                         }}
@@ -293,7 +281,7 @@ export const ProviderSetupFlow = React.memo(function ProviderSetupFlow(props: Re
                         label: t('common.done'),
                         onPress: () => {
                             setQueueState(null);
-                            setTerminalAuthSelection(null);
+                            authLaunch.clear();
                             installQueue.reset();
                         },
                     }}

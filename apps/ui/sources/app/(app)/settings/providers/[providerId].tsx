@@ -20,7 +20,6 @@ import { isAgentId, getAgentCore, type AgentId } from '@/agents/catalog/catalog'
 import { getProviderSettingsPlugin } from '@/agents/providers/registry/providerSettingsRegistry';
 import { getProviderLocalAuthPlugin } from '@/agents/providers/registry/providerLocalAuthRegistry';
 import type { ProviderSettingFieldDef } from '@/agents/providers/shared/providerSettingsPlugin';
-import type { ProviderLocalAuthLaunch } from '@/agents/providers/shared/providerLocalAuthPlugin';
 import { t } from '@/text';
 import {
     buildBackendTargetKey,
@@ -51,6 +50,7 @@ import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes'
 import { ProviderAuthenticationCard } from '@/components/settings/providers/authentication/ProviderAuthenticationCard';
 import { ProviderAuthenticationTerminalPane } from '@/components/settings/providers/authentication/ProviderAuthenticationTerminalPane';
 import { scheduleProviderAuthenticationRefreshes } from '@/components/settings/providers/authentication/scheduleProviderAuthenticationRefreshes';
+import { useProviderAuthenticationLaunch } from '@/components/settings/providers/authentication/useProviderAuthenticationLaunch';
 import { useProviderAuthenticationState } from '@/components/settings/providers/authentication/useProviderAuthenticationState';
 import { resolveEffectiveConfiguredRuntimeControlSurface } from '@/sync/domains/session/control/effectiveRuntimeControlSurface';
 import { buildProviderSettingsFieldPatch, readProviderSettingsFieldValue } from '@/components/settings/providers/providerSettingsFieldBinding';
@@ -340,7 +340,7 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
         authPlugin,
         primaryMachine,
     });
-    const [selectedAuthLaunchKind, setSelectedAuthLaunchKind] = React.useState<ProviderLocalAuthLaunch['kind'] | null>(null);
+    const authLaunch = useProviderAuthenticationLaunch(providerId, capabilityServerId, providerAuthentication);
     const providerCliAvailable = cliAvailability.available[providerId];
     const providerCliManagedInstalled = cliAvailability.resolutionSource[providerId] === 'managed';
     const providerCliCapabilityId = buildAgentCliCapabilityId(providerId);
@@ -422,10 +422,10 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
         });
     }, [cliAvailability, providerId]);
     const closeProviderAuthTerminal = React.useCallback(() => {
-        setSelectedAuthLaunchKind(null);
+        authLaunch.clear();
         pane.closeBottom();
         triggerProviderAuthRefreshes();
-    }, [pane, triggerProviderAuthRefreshes]);
+    }, [authLaunch.clear, pane, triggerProviderAuthRefreshes]);
     const handleProviderAuthTerminalExit = React.useCallback(() => {
         closeProviderAuthTerminal();
     }, [closeProviderAuthTerminal]);
@@ -577,15 +577,10 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
                     <ProviderAuthenticationCard
                         providerId={providerId}
                         state={providerAuthentication}
-                        showActions={supportsDesktopControls}
                         onCheckNow={() => cliAvailability.refresh({ bypassCache: true, includeLoginStatusForAgentIds: [providerId] })}
-                        activeAuthLaunchKind={authTerminalOpen ? selectedAuthLaunchKind : null}
+                        activeAuthLaunchKind={authTerminalOpen ? authLaunch.active?.authLaunch.kind : null}
                         onLaunchAuth={(kind) => {
-                            if (!providerAuthentication.canLaunchAuth || !supportsDesktopControls) return;
-                            const launch = providerAuthentication.authLaunches.find((candidate) => candidate.kind === kind);
-                            if (!launch) return;
-                            setSelectedAuthLaunchKind(kind);
-                            pane.openBottom({ tabId: PROVIDER_AUTH_TERMINAL_TAB_ID });
+                            if (authLaunch.select(kind)) pane.openBottom({ tabId: PROVIDER_AUTH_TERMINAL_TAB_ID });
                         }}
                     />
 
@@ -758,13 +753,12 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
                 </ItemGroup>
                     </ItemList>
                 )}
+                onCloseBottom={closeProviderAuthTerminal}
                 bottomPane={
-                    supportsDesktopControls && authTerminalOpen ? (
+                    authTerminalOpen && authLaunch.active ? (
                         <ProviderAuthenticationTerminalPane
-                            providerId={providerId}
-                            machineId={providerAuthentication.machineId}
-                            machineHomeDir={providerAuthentication.machineHomeDir}
-                            authLaunch={providerAuthentication.authLaunches.find((launch) => launch.kind === selectedAuthLaunchKind) ?? null}
+                            key={authLaunch.active.attemptId}
+                            {...authLaunch.active}
                             onRequestClose={closeProviderAuthTerminal}
                             onTerminalExit={handleProviderAuthTerminalExit}
                         />
