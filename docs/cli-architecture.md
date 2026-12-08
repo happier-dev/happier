@@ -351,10 +351,12 @@ updated CLI daemon and uses the existing spawn RPC and session metadata format.
 
 ## Automated session targets and permissions (development)
 
-Action machine discovery reads the authenticated account inventory on the selected
-relay, independently of the caller's local daemon profiles. Revoked and replaced
-rows are excluded; offline machines remain visible with `daemonRunning: false`.
-An unreadable inventory reports an error instead of an empty fleet.
+Action machine discovery and `happier machine list` share the authenticated
+account inventory on the selected relay. Revoked and replaced rows are excluded.
+Offline machines remain visible with `daemonRunning: false` in action results and
+`active: false` in CLI JSON. Both report an unreadable inventory as
+`machine_inventory_unavailable`. The action limits its options while the CLI
+lists the full inventory.
 
 An explicit `machineId` in session creation dispatches and resolves its launch nonce
 through exact-machine RPC. An unavailable target fails without local execution or

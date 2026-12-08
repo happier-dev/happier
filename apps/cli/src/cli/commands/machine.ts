@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 
+import { AccountMachineInventoryUnavailableError, listAccountMachineTargets } from '@/api/machine/fetchAccountMachines';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -7,7 +8,8 @@ import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/fir
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { configuration } from '@/configuration';
 import { describeBackgroundServiceTargetMode } from '@/daemon/service/describeBackgroundServiceTargetMode';
-import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { readCredentials } from '@/persistence';
+import { applyEphemeralServerSelectionFromPrefixArgs, applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import type {
   SystemTaskEvent,
@@ -427,63 +429,48 @@ async function runSetupSubcommand(argsRaw: string[], deps: MachineCommandDeps): 
 }
 
 async function runListSubcommand(args: string[]): Promise<void> {
-  const json = wantsJson(args);
-  
-  try {
-    if (!configuration.credentials) {
-      throw Object.assign(new Error('Not authenticated. Run: happier auth login'), { code: 'not_authenticated' });
-    }
+  const json = takeFlag(args, '--json');
+  if (json.rest.length === 1 && (json.rest[0] === '--help' || json.rest[0] === '-h')) {
+    showMachineHelp();
+    return;
+  }
 
-    const { fetchAccountMachines } = await import('@/api/machine/fetchAccountMachines');
-    const machines = await fetchAccountMachines({ credentials: configuration.credentials });
-    
-    if (!machines) {
-      throw Object.assign(new Error('The current machine inventory is unavailable.'), { code: 'machine_inventory_unavailable' });
-    }
+  const remaining = await applyEphemeralServerSelectionFromPrefixArgs(json.rest);
+  if (remaining.length > 0) {
+    throw new Error(`Unknown machine list arguments: ${remaining.join(' ')}`);
+  }
 
-    const activeMachines = machines.filter(m => m.revokedAt == null && m.replacedByMachineId == null);
+  const credentials = await readCredentials();
+  if (!credentials) {
+    throw Object.assign(new Error('Not authenticated. Run: happier auth login'), { code: 'not_authenticated' });
+  }
+  const machines = await listAccountMachineTargets({ credentials });
 
-    if (json) {
-      await writeJsonStdout({
-        ok: true,
-        kind: 'machine_list',
-        data: {
-          machines: activeMachines.map(m => ({
-            id: m.id,
-            active: m.active === true,
-            serverId: configuration.activeServerId,
-            serverUrl: configuration.serverUrl,
-          })),
-        },
-      });
-      return;
-    }
+  if (json.present) {
+    await printJsonEnvelope({
+      ok: true,
+      kind: 'machine_list',
+      data: {
+        machines: machines.map((machine) => ({
+          ...machine,
+          serverId: configuration.activeServerId,
+          serverUrl: configuration.serverUrl,
+        })),
+      },
+    });
+    return;
+  }
 
-    if (activeMachines.length === 0) {
-      console.log('No machines registered.');
-      console.log(`Run ${chalk.cyan('happier auth login')} to register this machine.`);
-      return;
-    }
+  if (machines.length === 0) {
+    console.log('No machines registered.');
+    console.log(`Run ${chalk.cyan('happier auth login')} to register this machine.`);
+    return;
+  }
 
-    console.log(`${activeMachines.length} machine${activeMachines.length === 1 ? '' : 's'} registered:\n`);
-    for (const machine of activeMachines) {
-      const indicator = machine.active ? chalk.green('●') : chalk.dim('○');
-      console.log(`  ${indicator} ${machine.id}`);
-    }
-  } catch (error) {
-    if (json) {
-      const mapped = mapUnknownErrorToControlError(error);
-      await printJsonEnvelope(
-        {
-          ok: false,
-          kind: 'machine_list',
-          error: { code: mapped.code, ...(mapped.message ? { message: mapped.message } : {}) },
-        },
-        { exitCode: mapped.unexpected ? 2 : 1 },
-      );
-      return;
-    }
-    throw error;
+  console.log(`${machines.length} machine${machines.length === 1 ? '' : 's'} registered:\n`);
+  for (const machine of machines) {
+    const indicator = machine.active ? chalk.green('●') : chalk.dim('○');
+    console.log(`  ${indicator} ${machine.id}`);
   }
 }
 
@@ -514,7 +501,9 @@ export async function handleMachineCommand(args: string[], deps: Partial<Machine
     throw new Error(`Unknown machine subcommand: ${subcommand}`);
   } catch (error) {
     if (json) {
-      const mapped = mapUnknownErrorToControlError(error);
+      const mapped = error instanceof AccountMachineInventoryUnavailableError
+        ? { code: error.code, message: error.message, unexpected: false }
+        : mapUnknownErrorToControlError(error);
       await printJsonEnvelope(
         {
           ok: false,
