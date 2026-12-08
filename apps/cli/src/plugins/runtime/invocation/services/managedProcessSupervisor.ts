@@ -2458,33 +2458,25 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         throw managedServiceUnavailable('project_launch_authorization_unavailable', 'Project launch admission is unavailable', serviceIdentity);
                     }
                     const authorized = await spec.authorizeLaunch({ endpoint, signal: entry.lifecycle.signal });
+                    // The capture exists before any Process does. Establishment cleanup owns both.
+                    retainLaunch(authorized.release);
                     retainLaunchDiagnostics(authorized);
-                    try {
-                        assertGenerationUsable();
-                        assertNotAborted(entry.lifecycle.signal);
-                    } catch (error) {
-                        await authorized.release();
-                        throw error;
-                    }
+                    assertGenerationUsable();
+                    assertNotAborted(entry.lifecycle.signal);
                     if (spec.interactiveTerminal) {
                         const terminal = spec.interactiveTerminal;
-                        try {
-                            serviceTerminal = await terminal.sessions.spawnManagedService({ terminalKey: terminal.terminalKey,
-                                custody: terminal.custody, signal: entry.lifecycle.signal,
-                                launch: { ...authorized, env: { ...authorized.env, [PROCESS_OWNER_ENV_KEY]: processOwnerTag } } });
-                            retainLaunch(authorized.release);
-                            projectWindowsJobName = serviceTerminal.windowsJobName;
-                        } catch (error) { await authorized.release(); throw error; }
+                        serviceTerminal = await terminal.sessions.spawnManagedService({ terminalKey: terminal.terminalKey,
+                            custody: terminal.custody, signal: entry.lifecycle.signal,
+                            launch: { ...authorized, env: { ...authorized.env, [PROCESS_OWNER_ENV_KEY]: processOwnerTag } } });
+                        projectWindowsJobName = serviceTerminal.windowsJobName;
                         terminalView = { kind: 'terminal_view', machineId: terminal.custody.machineId,
                             terminalId: serviceTerminal.terminalId, terminalKey: terminal.terminalKey,
                             cwd: serviceTerminal.cwd, interactive: true };
                         return serviceTerminal.process;
                     }
                     const linuxProcessLaunchScope = hostPlatform === 'linux' ? await prepareCgroupProcessLaunchScope() : null;
-                    try {
-                        assertGenerationUsable();
-                        assertNotAborted(entry.lifecycle.signal);
-                    } catch (error) { await authorized.release(); throw error; }
+                    assertGenerationUsable();
+                    assertNotAborted(entry.lifecycle.signal);
                     return spawnAuthorizedHostExecLaunchForHost({ ...authorized, processOwnerTag }, {
                         ...(scope.kind === 'project' && custodyOwner === 'daemon' ? { serviceOutputLifetime: { serviceId: spec.id } } : {}),
                         readSpawnFailureLimits: params.readSpawnFailureLimits,

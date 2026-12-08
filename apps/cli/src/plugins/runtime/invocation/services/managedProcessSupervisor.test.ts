@@ -972,6 +972,40 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(release).toHaveBeenCalledOnce();
     });
 
+    it('retains the startup refusal and retryable cleanup when releasing an unstarted Project launch fails', async () => {
+        const cancellation = new AbortController();
+        const release = vi.fn()
+            .mockRejectedValueOnce(new Error('/private/launch-capture'))
+            .mockResolvedValueOnce(undefined);
+        const supervisor = createManagedServiceProcessSupervisorHost().bind({ kind: 'project', isOccurrenceCurrent: () => true });
+        let retryCleanup: (() => Promise<void>) | undefined;
+        const failure = await supervisor.supervise({
+            id: 'project-cancel-before-spawn', startupTimeoutMs: 30_000,
+            watchdog: { intervalMs: 5_000, missedIntervals: 2 },
+            mode: { kind: 'managedSpawn', endpointNone: true },
+            authorizeLaunch: async () => {
+                cancellation.abort();
+                return { command: process.execPath, args: [], env: {}, release };
+            },
+        }, {
+            signal: cancellation.signal,
+            registerEstablishmentCleanup(cleanup) {
+                retryCleanup = cleanup;
+                return { release: () => { retryCleanup = undefined; } };
+            },
+        }).catch((error: unknown) => error);
+
+        expect(failure).toMatchObject({
+            code: 'plugin_managed_server_cleanup_failed',
+            failureCause: { phase: 'managed_service.establishment', errorCode: 'plugin_generation_stale' },
+        });
+        expect(JSON.stringify(failure)).not.toContain('/private/');
+        expect(release).toHaveBeenCalledOnce();
+        expect(retryCleanup).toBeDefined();
+        await expect(retryCleanup?.()).resolves.toBeUndefined();
+        expect(release).toHaveBeenCalledTimes(2);
+    });
+
     it('owns a URL-less process without assigning a port or inventing readiness', async () => {
         const process = createProcess();
         const { servers } = createHarness([process]);
