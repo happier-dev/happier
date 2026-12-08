@@ -493,7 +493,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         });
     }
 
-    const parsed = tryParseJson(result.prepared.body);
+    const parsed = "response" in result.prepared
+        ? result.prepared.response
+        : tryParseJson(result.prepared.body);
     if (
         parsed !== null
         && typeof parsed === "object"

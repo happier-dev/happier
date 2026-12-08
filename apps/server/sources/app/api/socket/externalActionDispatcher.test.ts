@@ -27,6 +27,7 @@ import { TransactionAcquisitionUnavailableError, TransactionConflictExhaustedErr
 import {
     EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     createExternalActionDaemonDispatcher as createProductionExternalActionDaemonDispatcher,
+    resolveCurrentSessionPublisherFromServer,
     type ExternalActionForwardRpcCall,
 } from "./externalActionDispatcher";
 
@@ -1236,5 +1237,67 @@ describe("createExternalActionDaemonDispatcher", () => {
         expect(parsed.success, parsed.success ? undefined : JSON.stringify(parsed.error.issues)).toBe(true);
         expect(forwardedMachineAdmission).not.toHaveProperty("selectedInstallationPublicKey");
         expect(forwardedMachineAdmission).not.toHaveProperty("deploymentReadCarrierLinkGrant");
+    });
+
+    it("deduplicates identical publisher projections and resolves distinct ones concurrently in resolveCurrentSessionPublisherFromServer", async () => {
+        const makeProjection = (machineId: string, gen: string) => ({
+            v: 1,
+            accountId: "account-1",
+            machineId,
+            sessionId: "session-1",
+            committedFenceMs: 1000,
+            publisherGeneration: gen,
+        });
+        const sockets = [
+            { data: { sessionPublisherAuthority: makeProjection("machine-stale-1", "1") } },
+            { data: { sessionPublisherAuthority: makeProjection("machine-stale-1", "1") } }, // duplicate
+            { data: { sessionPublisherAuthority: makeProjection("machine-stale-2", "2") } },
+            { data: { sessionPublisherAuthority: makeProjection("machine-current", "3") } },
+            { data: { sessionPublisherAuthority: makeProjection("machine-current", "3") } }, // duplicate
+        ];
+        const io = {
+            in: () => ({
+                fetchSockets: async () => sockets,
+            }),
+        } as unknown as Server;
+
+        let inFlight = 0;
+        let peakInFlight = 0;
+        let totalCalls = 0;
+        let waiting = 0;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+
+        const resolved = await resolveCurrentSessionPublisherFromServer({
+            io,
+            accountId: "account-1",
+            sessionId: "session-1",
+            presence: {
+                async resolveProjectedCurrentPublisher({ projection }) {
+                    totalCalls += 1;
+                    inFlight += 1;
+                    peakInFlight = Math.max(peakInFlight, inFlight);
+                    waiting += 1;
+                    if (waiting >= 3) release();
+                    await Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 40))]);
+                    inFlight -= 1;
+                    if (projection.machineId === "machine-current") {
+                        return {
+                            accountId: "account-1",
+                            machineId: "machine-current",
+                            sessionId: "session-1",
+                            committedFence: new Date(projection.committedFenceMs),
+                        };
+                    }
+                    return null;
+                },
+            },
+        });
+
+        expect(resolved?.machineId).toBe("machine-current");
+        // BEFORE: 5 serial calls (peakInFlight === 1, totalCalls === 5).
+        // AFTER: 3 distinct projections resolved in 1 concurrent wave (peakInFlight === 3, totalCalls === 3).
+        expect(totalCalls).toBe(3);
+        expect(peakInFlight).toBe(3);
     });
 });

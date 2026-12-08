@@ -518,17 +518,24 @@ export async function resolveCurrentSessionPublisherFromServer(params: Readonly<
     if (!params.presence) return null;
     const presence = params.presence;
     const resolveAuthority = async (sockets: readonly SocketDataCarrier[]) => {
-        const authorities = new Map<string, CurrentSessionPublisherAuthority>();
+        const distinctProjections = new Map<string, NonNullable<ReturnType<typeof readSessionPublisherAuthorityProjection>>>();
         for (const socket of sockets) {
             const projection = readSessionPublisherAuthorityProjection(socket.data);
             if (!projection) continue;
-            const authority = await runDispatchPhase('publisher_currentness', undefined, () => (
+            const key = `${projection.accountId}\0${projection.sessionId}\0${projection.machineId}\0${projection.committedFenceMs}\0${projection.publisherGeneration}`;
+            if (!distinctProjections.has(key)) distinctProjections.set(key, projection);
+        }
+        const resolved = await Promise.all([...distinctProjections.values()].map(projection => (
+            runDispatchPhase('publisher_currentness', undefined, () => (
                 presence.resolveProjectedCurrentPublisher({
                     expectedAccountId: params.accountId,
                     expectedSessionId: params.sessionId,
                     projection,
                 })
-            ));
+            ))
+        )));
+        const authorities = new Map<string, CurrentSessionPublisherAuthority>();
+        for (const authority of resolved) {
             if (authority.kind === 'ready' && authority.value) {
                 authorities.set(authority.value.machineId, authority.value);
             }
