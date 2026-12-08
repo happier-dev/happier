@@ -300,6 +300,20 @@ function catalogMembershipPolicy(catalog: ReturnType<typeof sourceCatalog>) {
   return 'membershipPolicy' in catalog ? catalog.membershipPolicy : undefined;
 }
 
+function savedProbeDeclarations(connection: ResolvedProviderConnectionRecord) {
+  const catalog = sourceCatalog(connection);
+  const catalogProbes = 'probes' in catalog ? catalog.probes : [];
+  const availabilityProbe = connection.source.kind === 'contribution'
+    ? connection.source.definition.discovery?.availabilityProbe
+    : undefined;
+  return {
+    catalog: catalogProbes.length > 0 ? catalogProbes : availabilityProbe ? [availabilityProbe] : [],
+    health: connection.deployment.kind === 'managedLocal'
+      ? undefined
+      : availabilityProbe ?? (catalogProbes.length === 1 ? catalogProbes[0] : undefined),
+  };
+}
+
 function expectedEndpointObservations(request: ResolvedProviderProbeRpcRequest) {
   if (request.managedSources) return [];
   return request.probes.map((probe) => {
@@ -686,24 +700,12 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       return { ok: false, error: createProviderErrorV1(connection.authorization.errorCode, identity) };
     }
     const catalog = sourceCatalog(connection);
-    const catalogProbes = 'probes' in catalog ? catalog.probes : [];
     // Availability checks must remain one exact plugin-declared request. Catalog
     // refresh keeps the provider's ordered probe/fallback behavior, while health
     // prefers the explicit availability request and never guesses between
     // multiple catalog probes.
-    const availabilityProbe = connection.source.kind === 'contribution'
-      ? connection.source.definition.discovery?.availabilityProbe
-      : undefined;
-    const selectedProbes = mode === 'health'
-      ? availabilityProbe
-        ? [availabilityProbe]
-        : catalogProbes.length === 1 ? catalogProbes : []
-      : catalogProbes.length > 0
-        ? catalogProbes
-        : availabilityProbe ? [availabilityProbe] : [];
-    const probes = connection.deployment.kind === 'managedLocal' && mode === 'health'
-      ? []
-      : selectedProbes;
+    const declarations = savedProbeDeclarations(connection);
+    const probes = mode === 'health' ? declarations.health ? [declarations.health] : [] : declarations.catalog;
     const catalogFallback = mode === 'catalog' ? sourceCatalogFallback(connection) : undefined;
     // A declared catalog format the host does not bundle is implemented by the
     // declaring plugin. Resolve it once per request so both deployments reach
@@ -1467,25 +1469,19 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       // independent row fact and must never turn that catalog into a failed
       // projection, even when health resolution, admission, or transport fails.
       catalogUsable = true;
-      if (catalog.value.request.managedSources) return null;
+      const healthProbe = savedProbeDeclarations(catalog.value.connection).health;
+      if (!healthProbe || catalog.value.request.probes.some(probe =>
+        probe.endpointTemplateId === healthProbe.endpointTemplateId
+        && probe.path === healthProbe.path && probe.parser === healthProbe.parser)) return null;
       const health = await resolveSaved(identity, 'health', {
         ...operationScope,
+        registry: catalog.value.registry,
         ...(resolvedAccountSettingsBasis
           ? { accountSettingsBasis: resolvedAccountSettingsBasis }
           : {}),
         dnsEvidenceByConnectionId: resolvedDnsEvidenceByConnectionId,
       }, catalog.value.savedSecretSnapshot);
       if (!health.ok || health.value.request.probes.length !== 1) return null;
-      // The catalog refresh has just published health for its observed
-      // endpoints. Consume that fact instead of issuing the same endpoint
-      // observation a second time during this demand.
-      const catalogEndpoints = expectedEndpointObservations(catalog.value.request);
-      const healthEndpoints = expectedEndpointObservations(health.value.request);
-      if (healthEndpoints.every(endpoint => catalogEndpoints.some(observed =>
-        observed.endpointTemplateId === endpoint.endpointTemplateId
-        && observed.endpointFingerprint === endpoint.endpointFingerprint))
-        && health.value.request.observationAuthorizationFingerprints.every(fingerprint =>
-          catalog.value.request.observationAuthorizationFingerprints.includes(fingerprint))) return null;
       const admittedScope: RuntimeProviderOperationScope = {
         ...operationScope,
         registry: health.value.registry,
@@ -1573,8 +1569,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
   const projectModels = (
     identity: RuntimeProviderIdentity,
     context: Extract<RuntimeProviderCatalogContext, { status: 'success' }>,
+    projected = projectModelCatalog(identity, context),
   ): ProviderSavedModelsRpcResult => {
-    const projected = projectModelCatalog(identity, context);
     const visibility = (modelId: string): 'visible' | 'hidden_all_agents' => {
       const key = serializeModelVisibilityRefV1({
         scope: 'allAgents', providerConnectionId: context.connection.connectionId, modelId,
@@ -1634,7 +1630,9 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     models: async (identity, signal): Promise<ProviderSavedModelsRpcResult> => {
       if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
       const operationScope = { ...withOperationLifetime(undefined, signal), ...scope };
-      const unavailable = scope?.getAccountSettingsSnapshot ? null : await refreshAmbientCatalog(identity, operationScope.lifetime);
+      const unavailable = operationScope.forceRefresh && !operationScope.getAccountSettingsSnapshot
+        ? await refreshAmbientCatalog(identity, operationScope.lifetime)
+        : null;
       if (unavailable) return { status: 'error', error: unavailable };
       const connection = await resolveConnectionContext(identity, operationScope);
       if (!connection.ok) return { status: 'error', error: connection.error };
@@ -1661,8 +1659,9 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         if (error) return { status: 'error', error };
         return projectModels(identity, projectProviderCatalogContextRuntimeState(context, await runtimeStore.read()));
       }
+      const projection = projectModelCatalog(identity, context);
       if (context.catalogFingerprint !== null && context.catalogRuntimeRecord?.state.snapshot == null
-        && projectModelCatalog(identity, context).rows.length === 0) {
+        && projection.rows.length === 0) {
         const error = await awaitWithinProviderOperation(
           scheduleDemandRefresh(identity, 'picker_open', admittedScope), operationScope.lifetime,
         );
@@ -1670,7 +1669,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         return projectModels(identity, projectProviderCatalogContextRuntimeState(context, await runtimeStore.read()));
       }
       void scheduleDemandRefresh(identity, 'picker_open', admittedScope);
-      return projectModels(identity, context);
+      return projectModels(identity, context, projection);
     },
   })(request, signal);
 

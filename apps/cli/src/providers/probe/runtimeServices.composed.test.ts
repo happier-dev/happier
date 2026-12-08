@@ -25,6 +25,7 @@ import {
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
+import { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
@@ -424,6 +425,25 @@ describe('runtime provider services', () => {
     expect(transport.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/models', '/health']);
   });
 
+  it('uses one registry admission when a catalog observation also serves health', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-shared-health-'));
+    temporaryPaths.push(happyHomeDir);
+    const snapshot = providerSnapshot(grantedSettings());
+    const resolveRegistry = vi.fn(async () => registry);
+    const transport = vi.fn(async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{"data":[{"id":"probe-a"}]}') }));
+    const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir, resolveRegistry,
+      getAccountSettingsSnapshot: () => snapshot, resolveAddresses: async () => ['1.1.1.1'],
+      featureGate: { isEnabled: () => true },
+      client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport }) });
+
+    await expect(services.scheduleDemandRefresh({ connectionId, machineId: 'machine-a' }, 'detail_open')).resolves.toBeNull();
+    const state = await services.runtimeStore.read();
+    expect(state.endpointHealth).toEqual([expect.objectContaining({ state: expect.objectContaining({ status: 'available' }) })]);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(resolveRegistry).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps retained catalog membership in the summary through failed refreshes and removes only models absent from a successful catalog', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-summary-continuity-'));
     temporaryPaths.push(happyHomeDir);
@@ -716,7 +736,7 @@ describe('runtime provider services', () => {
     const credentials = { token: 'provider-catalog-transient', encryption: null };
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ ...providerSnapshot(grantedSettings()),
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), providerConnectionsCatalog: undefined });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
@@ -731,7 +751,7 @@ describe('runtime provider services', () => {
     });
   });
 
-  it.each(['models', 'probe'] as const)('opens current Account row authority for an explicit ambient %s request before its change hint', async operation => {
+  it.each(['open picker', 'refresh picker', 'probe'] as const)('reads the Account catalog at the correct boundary for %s', async operation => {
     const credentials = { token: 'current-provider-read', encryption: null };
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const settings = grantedSettings();
@@ -740,12 +760,15 @@ describe('runtime provider services', () => {
     setActiveAccountSettingsSnapshot(initial);
     let catalog = splitProviderSettingsV1(settings).catalog;
     let revision = 1;
+    let catalogReads = 0;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
         settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-      if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-        status: 'present', revision, content: { t: 'plain', v: catalog } } };
+      if (path === '/v1/account/entity-rows/provider-connections') {
+        catalogReads += 1;
+        return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: catalog } } };
+      }
       if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
       if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
       const history = emptyAccountSettingsHistoryCaptureResponse(path);
@@ -761,16 +784,32 @@ describe('runtime provider services', () => {
           body: Buffer.from(JSON.stringify({ data: [{ id: 'probe-a' }] })) }) }),
     });
     const identity = { connectionId, machineId: 'machine-a' };
+    const read = () => operation === 'probe' ? services.probe(identity)
+      : services.models(identity, undefined, { forceRefresh: operation === 'refresh picker' });
     try {
-      const initialResult = await services[operation](identity);
+      const initialResult = await read();
       expect(initialResult, JSON.stringify(initialResult)).toMatchObject({ status: 'success' });
       catalog = { ...catalog, manualModelsByConnectionId: { [connectionId]: [{ id: 'manual-current', addedAt: 2 }] } };
       revision += 1;
-      const result = await services[operation](identity);
-      expect(result).toMatchObject({ status: 'success' });
+      const result = await read();
+      if (operation === 'open picker') {
+        expect(catalogReads).toBe(0);
+        expect(result).toMatchObject({ status: 'success', models: expect.not.arrayContaining([
+          expect.objectContaining({ id: 'manual-current' }),
+        ]) });
+        await expect(refreshActiveProviderConnectionsCatalog({ credentials }, { afterChange: true }))
+          .resolves.toMatchObject({ status: 'ready', revision });
+        expect(await read()).toMatchObject({ status: 'success', models: expect.arrayContaining([
+          expect.objectContaining({ id: 'manual-current' }),
+        ]) });
+        expect(catalogReads).toBe(1);
+      } else {
+        expect(result).toMatchObject({ status: 'success' });
+        expect(catalogReads).toBe(2);
+      }
       expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({ status: 'ready', revision,
         catalog: { manualModelsByConnectionId: { [connectionId]: [{ id: 'manual-current' }] } } });
-      if (operation === 'models') expect(result).toMatchObject({ models: expect.arrayContaining([
+      if (operation === 'refresh picker') expect(result).toMatchObject({ models: expect.arrayContaining([
         expect.objectContaining({ id: 'manual-current' }),
       ]) });
     } finally {
