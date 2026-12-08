@@ -522,7 +522,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
             if (!params.events) return null;
             return Object.freeze({
                 plugin: createPluginInvocationPluginEventsService({ seed, ...params.events }),
-                host: createPluginInvocationHostEventsService({ seed, broker: params.events.broker }),
+                host: createPluginInvocationHostEventsService({ seed, ...params.events }),
             });
         },
     },

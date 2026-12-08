@@ -12,6 +12,7 @@ import { readAccountConnectionProviderBrokerFailureDiagnostic } from '@/provider
 import { logger } from '@/ui/logger';
 import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
 
 import {
     isPluginError,
@@ -172,6 +173,7 @@ type Invocation = {
     readonly executionRunSnapshotId?: string;
     readonly runnerRetainedAgent?: AgentSessionRunnerBindingV1;
     readonly services: PluginServices;
+    readonly bindDiscussionHostEvents?: (witness: AgentInvocationTurnAdmissionWitness | undefined) => PluginServices['events']['host'];
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
     readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
         launchEnvironment?: Readonly<Record<string, string>>) => Promise<import('./executionRunNativeOperation').ExecutionRunNativeOperation | undefined>;
@@ -510,6 +512,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         signal: AbortSignal;
     }>): Promise<Readonly<{
         services: PluginServices;
+        bindDiscussionHostEvents?: Invocation['bindDiscussionHostEvents'];
         prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
         prepareNativeOperation?: Invocation['prepareNativeOperation'];
         readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
@@ -1080,6 +1083,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     runnerRetainedAgent: dispatchInput.runnerRetainedAgent,
                 } : {}),
                 services: created.services,
+                ...(created.bindDiscussionHostEvents ? { bindDiscussionHostEvents: created.bindDiscussionHostEvents } : {}),
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
                 ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
                 ...(created.readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem: created.readMemberTranscriptFilesystem } : {}),
@@ -1871,12 +1875,15 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             // Host Events stay synchronous and lossy for their producer: the broker never awaits
             // its own detached drain. Settlement only keeps ONE owner of the count/byte drop
             // policy — the broker — instead of a second count-only quota in this transport.
-            case 'plugin_events.host.subscribe.open_v1':
+            case 'plugin_events.host.subscribe.open_v1': {
+                const hostEvents = operation.target.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1
+                    ? invocation.bindDiscussionHostEvents?.(operation.witness) ?? services.events.host
+                    : services.events.host;
                 openSubscription(
                     invocation,
                     operation.subscriptionId,
                     (publish) =>
-                        services.events.host.subscribe(
+                        hostEvents.subscribe(
                             operation.target,
                             async (event) => {
                                 await publish({
@@ -1903,6 +1910,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     true,
                 );
                 return result(operation, null);
+            }
             case 'plugin_fetch.prepare_read_v1': {
                 const { body, ...request } = operation.request;
                 // The canonical HTTP producer owns intent/method admission;

@@ -2367,13 +2367,14 @@ export async function bootstrapMachineSyncRuntime(
         payload,
       }, params.isShuttingDown);
     });
-    connectedApiMachine.onSessionFollowRulesChanged(change => {
+    connectedApiMachine.onSessionFollowRulesChanged((change, discussionAudience) => {
+      if (!discussionAudience) return;
       for (const discussionId of new Set(change?.discussionIds ?? [])) {
         publishDaemonHostEvent({
           eventId: HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1,
           scope: { kind: 'account' },
           payload: { discussionId },
-        }, params.isShuttingDown);
+        }, params.isShuttingDown, discussionAudience);
       }
     });
     connectedApiMachine.onUpdate((update) => {

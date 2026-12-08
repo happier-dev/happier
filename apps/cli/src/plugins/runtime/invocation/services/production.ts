@@ -192,6 +192,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     resolveFilesystemRoots?: (pluginId: string) => PluginFileSystemRoots | null;
     eventDeclarationsByPluginId?: PluginInvocationEventsHost['declarationsByPluginId'];
     activePluginIds?: PluginInvocationEventsHost['activePluginIds'];
+    installedHostEventAccount?: PluginInvocationEventsHost['installedHostEventAccount'];
     eventsBroker?: StablePluginEventsBroker;
     exec?: Readonly<{
         agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
@@ -387,6 +388,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     });
     const events = Object.freeze({
         broker,
+        ...(params?.installedHostEventAccount ? { installedHostEventAccount: params.installedHostEventAccount } : {}),
         declarationsByPluginId: params?.eventDeclarationsByPluginId ?? new Map(),
         activePluginIds: params?.activePluginIds ?? new Set<string>(),
     });

@@ -1635,6 +1635,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             await lease.release();
           }
           releaseLease = false;
+          const bindHostEventsForAccount = invocationProjection.bindHostEventsForAccount;
           return {
             ...invocationProjection,
             prepareAgentNativeLaunch,
@@ -1654,6 +1655,14 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                 : connectedServiceRuntimeRegistry.getBySessionId(sessionId))?.agentLaunchMaterials,
             }),
             ...(managedProvider ? { managedProvider } : {}),
+            ...(bindHostEventsForAccount ? {
+              // The bridge has authorized the open. Snapshot-backed Runs own their
+              // requester independently of the parent runner's active Turn.
+              bindDiscussionHostEvents: (operationWitness: typeof witness) =>
+                bindHostEventsForAccount(runSnapshot
+                  ? runSnapshot.nativeRequester?.requester
+                  : operationWitness?.actionRequestAttributionV1?.requester ?? undefined),
+            } : {}),
             authorizeOperation,
             authorizeManagedProviderMaterialization:
               isCapturedAgentRegistrationCurrent,

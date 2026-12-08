@@ -10,6 +10,7 @@ import { type PluginContributionRef } from '@happier-dev/plugin-sdk';
 
 import type { PluginInvocationServicesSeed } from './types';
 import { resolvePluginActionCaller } from './actionCaller';
+import { createProductionPluginInvocationServiceOwners } from './production';
 import {
     bindDeclaredEventSubscriptions,
     createStablePluginEventsBroker,
@@ -60,6 +61,62 @@ function services(params: Readonly<{
 }
 
 describe('stable invocation events service', () => {
+    it('delivers Discussion IDs only to the same admitted Account and Home', async () => {
+        const broker = createStablePluginEventsBroker();
+        const owner = { serverId: 'home', accountId: 'installed' };
+        const manager = { serverId: 'home', accountId: 'requester' };
+        const foreignHome = { serverId: 'other-home', accountId: owner.accountId };
+        const ownerEvents: string[] = [];
+        const managerEvents: string[] = [];
+        const foreignEvents: string[] = [];
+        const unidentifiedEvents: string[] = [];
+        const declaredEvents: unknown[] = [];
+        const target = { eventId: '@happier/session/discussion-invalidated', scope: { kind: 'account' } } as const;
+        const servicesOwner = createProductionPluginInvocationServiceOwners({
+            eventsBroker: broker,
+            installedHostEventAccount: owner,
+            eventDeclarationsByPluginId: new Map([['acme.subscriber', [{
+                id: 'watch-discussions', kind: 'subscription', target: { kind: 'host', ...target },
+            }]]]),
+        });
+        const agent = (requester: typeof owner | null): PluginInvocationServicesSeed => ({
+            ...seed('acme.subscriber'),
+            surface: 'agent',
+            session: { id: 'installed-session' },
+            readActiveTurnAdmissionWitness: () => ({ turnId: 'turn', inputId: 'input', userMessageSeq: 1,
+                userMessageSeqs: [1], actionRequestAttributionV1: {
+                    requestRef: 'request', requester,
+                    persona: { serverId: owner.serverId, sessionId: 'installed-session' },
+                    origin: null,
+                } }),
+        });
+        const listen = (invocation: PluginInvocationServicesSeed, events: string[]) => servicesOwner.createServices(
+            invocation, servicesOwner.createOrdinaryServiceBinding(invocation.occurrenceId, invocation.correlationId),
+        ).events.host.subscribe(target, event => { events.push(event.payload.discussionId); });
+        const subscriptions = [listen({ ...seed('acme.subscriber'), surface: 'background' }, ownerEvents),
+            listen(agent(manager), managerEvents), listen(agent(foreignHome), foreignEvents),
+            listen(agent(null), unidentifiedEvents), servicesOwner.bindDeclaredEventSubscriptions({
+                registrations: [{ pluginId: 'acme.subscriber', pluginVersion: '1.0.0', occurrenceId: '7',
+                    localId: 'watch-discussions', handler: payload => { declaredEvents.push(payload); } }],
+                isOccurrenceCurrent: () => true,
+                createContext: () => ({ context: {} as PluginInvocationContext, complete() {} }),
+            })];
+        try {
+            for (const [discussionId, accountAudience] of [['owner-fact', owner], ['manager-fact', manager],
+                ['foreign-home-fact', foreignHome], ['unidentified-fact', null]] as const) {
+                broker.publishHostEventEnvelope({ ...target, payload: { discussionId } }, accountAudience ? { accountAudience } : undefined);
+            }
+            await vi.waitFor(() => expect(managerEvents).toContain('manager-fact'));
+            expect(ownerEvents).toEqual(['owner-fact']);
+            expect(managerEvents).toEqual(['manager-fact']);
+            expect(foreignEvents).toEqual(['foreign-home-fact']);
+            expect(unidentifiedEvents).toEqual([]);
+            expect(declaredEvents).toEqual([{ discussionId: 'owner-fact' }]);
+        } finally {
+            await Promise.all(subscriptions.map(subscription => subscription.dispose()));
+            await servicesOwner.dispose();
+        }
+    });
     it('binds an active subscriber before its declared publisher activates without granting cold emission authority', async () => {
         const broker = createStablePluginEventsBroker();
         const activePluginIds = new Set(['acme.subscriber']);
@@ -82,12 +139,17 @@ describe('stable invocation events service', () => {
     it('delivers the Account Discussion invalidation through the public SDK Host Events service and retires it with the occurrence', async () => {
         const broker = createStablePluginEventsBroker();
         const controller = new AbortController();
-        const service = createPluginInvocationHostEventsService({ seed: seed('acme.subscriber', controller), broker });
+        const accountAudience = { serverId: 'home', accountId: 'owner' };
+        const service = createPluginInvocationHostEventsService({ seed: {
+            ...seed('acme.subscriber', controller),
+            admittedRequesterAccountId: accountAudience.accountId,
+            approvalContext: { serverIdentityId: accountAudience.serverId },
+        }, broker });
         const events: unknown[] = [];
         const subscription = service.subscribe({ eventId: '@happier/session/discussion-invalidated', scope: { kind: 'account' } },
             event => { events.push(event); });
         broker.publishHostEventEnvelope({ eventId: '@happier/session/discussion-invalidated', scope: { kind: 'account' },
-            payload: { discussionId: 'discussion-a', revision: 9 } });
+            payload: { discussionId: 'discussion-a', revision: 9 } }, { accountAudience });
         await vi.waitFor(() => expect(events).toHaveLength(1));
         expect(events).toEqual([{ eventId: '@happier/session/discussion-invalidated', scope: { kind: 'account' },
             payload: { discussionId: 'discussion-a', revision: 9 } }]);
@@ -95,7 +157,7 @@ describe('stable invocation events service', () => {
         expect(events).toHaveLength(1);
         controller.abort();
         broker.publishHostEventEnvelope({ eventId: '@happier/session/discussion-invalidated', scope: { kind: 'account' },
-            payload: { discussionId: 'discussion-a', revision: 10 } });
+            payload: { discussionId: 'discussion-a', revision: 10 } }, { accountAudience });
         expect(events).toHaveLength(1);
         subscription.dispose();
     });

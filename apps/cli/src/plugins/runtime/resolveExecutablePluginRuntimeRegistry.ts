@@ -16,7 +16,7 @@ import { deploymentUnavailableDiagnostic } from '@/deployments/deploymentFailure
 import { createAccountMachineSourceDeclarationReader } from './invocation/actions/accountMachineSourceDeclarations';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createProductionPluginSettingsHostFactory } from './invocation/services/settingsHost';
-import { createStablePluginEventsBroker } from './invocation/services/events';
+import { createPluginInvocationHostEventsService, createStablePluginEventsBroker } from './invocation/services/events';
 import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
 import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOperation';
@@ -4072,7 +4072,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const occurrenceId = readCurrentPluginOccurrenceId(HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
         return caller && occurrenceId ? { caller, occurrenceId } : null;
     };
+    const installedHostEventAccount = readDaemonManagedServiceRequester();
     invocationServiceOwners = createProductionPluginInvocationServiceOwners({
+        ...(installedHostEventAccount ? { installedHostEventAccount } : {}),
         connectedAccountDiagnosticLocation: {
             homeId: params?.accountExecution?.serverIdentityId ?? sessionCredentialsHomeServerIdentityId,
             machineId: pluginActionMachineId,
@@ -4704,6 +4706,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             }),
                             occurrenceId: contextInput.occurrenceId,
                             ...(sourceCustody ? { sourceCustody } : {}),
+                            ...(contextInput.hostEventAccountAudience ? { hostEventAccountAudience: contextInput.hostEventAccountAudience } : {}),
                             correlationId: randomUUID(),
                             surface: 'cli' as const,
                             ...(contextInput.sessionId
@@ -8615,6 +8618,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
             );
             return Object.freeze({
                 services,
+                ...(services.availability('events').status === 'available' ? {
+                    bindHostEventsForAccount: (audience: import('./invocation/services/events').HostEventAccountAudience | undefined) => (
+                        createPluginInvocationHostEventsService({
+                            seed: audience ? { ...seed, hostEventAccountAudience: audience } : seed,
+                            broker: invocationServiceOwners.stableEventsBroker,
+                        })
+                    ),
+                } : {}),
                 ...(params?.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
                 resourceDescriptors:
                     Object.freeze(resourceDescriptors),

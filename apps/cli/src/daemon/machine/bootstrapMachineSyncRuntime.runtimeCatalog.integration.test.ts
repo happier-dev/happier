@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import fastify from 'fastify';
 import {
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
@@ -105,6 +105,9 @@ import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follo
 import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.testkit';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionFollowRuleInvalidation } from '@/agent/runtime/session/follow/sessionFollowRuleCache';
+import { DISCUSSION_CHANGE_HINT_V1, DISCUSSION_READ_STATE_CHANGE_HINT_V1 } from '@happier-dev/protocol/discussions';
+import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
+import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 
 type ConnectedApiMachineForBootstrap = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
 
@@ -457,7 +460,10 @@ describe('bootstrapMachineSyncRuntime', () => {
             } finally { await retireMachineSyncRuntimeAttempt(runtime); restoreHttp(); await app.close(); }
         });
     });
-    it('admits the exact terminal Turn and resumes an absent Follow receiver on reconnect and daemon recreation', async ({ onTestFinished }) => {
+    it.each([
+        ['admits the exact terminal Turn and resumes an absent Follow receiver on reconnect and daemon recreation', false],
+        ['publishes signed Discussion resource changes to the exact Account and Home', true],
+    ] as const)('%s', async (_name, discussionOnly) => {
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-follow-wake-' }, async ({ homeDir }) => {
@@ -509,6 +515,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             const followHomeRequests: string[] = [];
             let receiverHintBase = -(otherSessions.length + 1);
             let liveReceiverHintOnly = false;
+            let pendingDiscussion: { id: string; resource: boolean } | undefined;
             app.addHook('onRequest', async request => { followHomeRequests.push(`${request.method} ${request.url}`); });
             app.get('/v1/account/profile', async () => ({ id: accountId }));
             app.get('/v2/changes', async request => {
@@ -517,6 +524,11 @@ describe('bootstrapMachineSyncRuntime', () => {
                     .map((sessionId, index) => ({ cursor: receiverHintBase + index + 1, kind: 'account',
                         entityId: buildSessionFollowReceiverChangeEntityIdV1(sessionId), changedAt: 1, hint: null }))
                     .filter(change => change.cursor > after).slice(0, 200);
+                if (pendingDiscussion && liveReceiverHintOnly && receiverHintBase + 1 > after) {
+                    return { changes: [{ kind: 'discussion', cursor: receiverHintBase + 1, entityId: pendingDiscussion.id,
+                        changedAt: 1, hint: pendingDiscussion.resource ? DISCUSSION_CHANGE_HINT_V1 : DISCUSSION_READ_STATE_CHANGE_HINT_V1 }],
+                        nextCursor: receiverHintBase + 1 };
+                }
                 return { changes, nextCursor: changes.at(-1)?.cursor ?? after };
             });
             app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }));
@@ -596,7 +608,8 @@ describe('bootstrapMachineSyncRuntime', () => {
                     let connectOptions: { onConnect?: () => Promise<void> | void } | undefined;
                     let invalidateRules: ((change?: SessionFollowRuleInvalidation) => void) | undefined;
                     const feed = new ApiMachineClient(credentials.token, { id: machineId, encryptionMode: 'plain',
-                        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+                        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined,
+                    { resolveCurrentServerIdentityId: () => target.homeId });
                     feed.onConnectedServicesProjection(async () => {});
                     const transport = { ...createApiMachineTransportFixture(),
                         setRPCHandlers: vi.fn(emptyMachineRpcLifecycleRegistration), registerLiveStreamRelayRoutes: vi.fn(),
@@ -734,6 +747,51 @@ describe('bootstrapMachineSyncRuntime', () => {
                         expect(observationReads, 'unrelated Session arrivals and an idle minute do not observe Follow')
                             .toHaveLength(observationCount);
                         expect(launches).toHaveLength(launchesBeforeChanges);
+                        if (discussionOnly) {
+                            const eventServices = createProductionPluginInvocationServiceOwners({
+                                installedHostEventAccount: { serverId: target.homeId, accountId },
+                            });
+                            const watchLifetime = new AbortController();
+                            const discussion = { eventId: HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1,
+                                scope: { kind: 'account' } } as const;
+                            const listen = (requesterAccountId: string, requesterHome: string, receiver: string[]) => eventServices.createServices({
+                                plugin: { id: 'acme.discussions', version: '1' }, contribution: { id: 'listen', qualifiedId: 'acme.discussions/actions/listen' },
+                                occurrenceId: 'discussion-test', correlationId: 'discussion-test', surface: 'agent',
+                                session: { id: destinationSessionId }, signal: watchLifetime.signal, isOccurrenceCurrent: () => !watchLifetime.signal.aborted,
+                                actionRequestAttributionV1: { requestRef: 'request', requester: { accountId: requesterAccountId, serverId: requesterHome },
+                                    persona: { serverId: target.homeId, sessionId: destinationSessionId }, origin: null },
+                            }, eventServices.createOrdinaryServiceBinding('discussion-test', 'discussion-test')).events.host.subscribe(discussion,
+                                event => { receiver.push(event.payload.discussionId); });
+                            const matching: string[] = [];
+                            const foreignAccount: string[] = [];
+                            const foreignHome: string[] = [];
+                            listen(accountId, target.homeId, matching);
+                            listen('another-account', target.homeId, foreignAccount);
+                            listen(accountId, 'another-home', foreignHome);
+                            const release = vi.fn(async () => {});
+                            runtimeLeaseMocks.tryAcquireAuthoritativePluginRuntimeRegistryLease.mockReturnValue({
+                                registry: { stableEventsBroker: eventServices.stableEventsBroker }, release,
+                            });
+                            try {
+                                const profileReads = followHomeRequests.filter(request => request === 'GET /v1/account/profile').length;
+                                pendingDiscussion = { id: 'private-read-state', resource: false };
+                                await pushFollowChange();
+                                expect(matching).toEqual([]);
+                                pendingDiscussion = { id: 'affected-discussion', resource: true };
+                                await pushFollowChange();
+                                await vi.waitFor(() => expect(matching).toEqual(['affected-discussion']));
+                                expect(foreignAccount).toEqual([]);
+                                expect(foreignHome).toEqual([]);
+                                expect(release).toHaveBeenCalled();
+                                expect(followHomeRequests.filter(request => request === 'GET /v1/account/profile')).toHaveLength(profileReads);
+                            } finally {
+                                pendingDiscussion = undefined;
+                                runtimeLeaseMocks.tryAcquireAuthoritativePluginRuntimeRegistryLease.mockReset();
+                                watchLifetime.abort();
+                                await eventServices.dispose();
+                            }
+                            return;
+                        }
                         requesterUnavailable = true;
                         const readsBeforeUnavailableRequester = observationReads.length;
                         await pushFollowChange();

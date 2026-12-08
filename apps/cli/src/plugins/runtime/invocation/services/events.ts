@@ -1,7 +1,8 @@
 import { AGENT_SESSION_RUNTIME_EVENT_KINDS_V1 } from '@happier-dev/protocol/runtime/eventKindsV1';
 import { HAPPIER_HOST_EVENT_PREFIX_V1, readHostEventNamespaceV1 } from '@happier-dev/protocol/plugins/events/v1';
 import { HostEventTargetV1Schema } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
-import { hostEventIdForSemanticEventV1, parseHostEventPayloadV1 } from '@happier-dev/protocol/plugins/events/hostV1';
+import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1, hostEventIdForSemanticEventV1, parseHostEventPayloadV1 } from '@happier-dev/protocol/plugins/events/hostV1';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { HostEventEnvelopeV1, HostEventIdV1, HostEventTargetV1, HostSemanticEventV1, ParsedPluginEventContributionV1 } from '@happier-dev/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -61,6 +62,9 @@ type BrokerSubscription = {
     disposed: boolean;
 };
 
+/** Host-only audience of the authenticated Account feed and its admitted subscribers. */
+export type HostEventAccountAudience = Readonly<NonNullable<ActionRequestAttributionV1['requester']>>;
+
 type HostBrokerSubscription = {
     readonly target: Readonly<{
         eventId: HostEventTargetV1['eventId'];
@@ -70,6 +74,7 @@ type HostBrokerSubscription = {
             | Readonly<{ kind: 'machine' }>
             | Readonly<{ kind: 'account' }>;
     }>;
+    readonly accountAudience?: HostEventAccountAudience;
     readonly listener: (event: HostEventEnvelopeV1) => void | Promise<void>;
     readonly isCurrent: () => boolean;
     readonly isEffectCapable: () => boolean;
@@ -92,9 +97,10 @@ export type StablePluginEventsBroker = Readonly<{
         orderKey?: string;
     }>): Disposable;
     publishHostEvent(event: HostSemanticEventV1): void;
-    publishHostEventEnvelope(event: HostEventEnvelopeV1): void;
+    publishHostEventEnvelope(event: HostEventEnvelopeV1, options?: Readonly<{ accountAudience?: HostEventAccountAudience }>): void;
     subscribeHost(params: Readonly<{
         target: HostEventTargetV1;
+        accountAudience?: HostEventAccountAudience;
         currentSessionId?: string;
         bindCurrentSessionToEvent?: true;
         listener: (event: HostEventEnvelopeV1) => void | Promise<void>;
@@ -277,7 +283,7 @@ export function createStablePluginEventsBroker(params?: Readonly<{
         })();
     };
 
-    const publishHostEventEnvelope = (input: HostEventEnvelopeV1): void => {
+    const publishHostEventEnvelope = (input: HostEventEnvelopeV1, accountAudience?: HostEventAccountAudience): void => {
         const target = HostEventTargetV1Schema.safeParse({
             eventId: input.eventId,
             scope: input.scope,
@@ -291,11 +297,17 @@ export function createStablePluginEventsBroker(params?: Readonly<{
             scope: Object.freeze({ ...input.scope }),
             payload,
         }) as HostEventEnvelopeV1;
+        const accountBound = event.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1;
+        if (accountBound && !accountAudience) return;
         for (const subscription of hostSubscriptions) {
             if (!subscription.isCurrent()) {
                 disposeHostSubscription(subscription);
                 continue;
             }
+            if (accountBound && (
+                subscription.accountAudience?.serverId !== accountAudience?.serverId
+                || subscription.accountAudience?.accountId !== accountAudience?.accountId
+            )) continue;
             if (!subscription.isEffectCapable()) continue;
             if (subscription.target.eventId !== event.eventId) continue;
             if (
@@ -429,8 +441,8 @@ export function createStablePluginEventsBroker(params?: Readonly<{
                 payload,
             }) as HostEventEnvelopeV1);
         },
-        publishHostEventEnvelope(input): void {
-            publishHostEventEnvelope(input);
+        publishHostEventEnvelope(input, options): void {
+            publishHostEventEnvelope(input, options?.accountAudience);
         },
         subscribeHost(subscriptionParams): Disposable {
             const parsed = HostEventTargetV1Schema.safeParse(subscriptionParams.target);
@@ -456,8 +468,13 @@ export function createStablePluginEventsBroker(params?: Readonly<{
             if (!target) {
                 throw eventError('plugin_host_events_current_session_unavailable', 'A current-session Host Event target requires a bound session');
             }
+            const accountAudience = subscriptionParams.accountAudience;
+            if (target.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 && !accountAudience) {
+                return Object.freeze({ dispose() {} });
+            }
             const subscription: HostBrokerSubscription = {
                 target,
+                ...(accountAudience ? { accountAudience: Object.freeze({ serverId: accountAudience.serverId, accountId: accountAudience.accountId }) } : {}),
                 listener: subscriptionParams.listener,
                 isCurrent: subscriptionParams.isCurrent,
                 isEffectCapable:
@@ -481,6 +498,7 @@ type EventDeclarationMap = ReadonlyMap<string, readonly ParsedPluginEventContrib
 
 export type PluginInvocationEventsHost = Readonly<{
     broker: StablePluginEventsBroker;
+    installedHostEventAccount?: HostEventAccountAudience;
     declarationsByPluginId: EventDeclarationMap;
     activePluginIds: Pick<ReadonlySet<string>, 'has'>;
 }>;
@@ -553,6 +571,7 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
         occurrenceId: string;
         localId: string;
         sessionId?: string;
+        hostEventAccountAudience?: HostEventAccountAudience;
         signal: AbortSignal;
     }>): Readonly<{
         context: PluginInvocationContext;
@@ -593,12 +612,16 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
                     isCurrent()
                     && (params.isEffectCapable?.(registration) ?? true)
                 );
+                const accountAudience = declaration.target.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1
+                    ? params.host.installedHostEventAccount
+                    : undefined;
                 const disposable = params.host.broker.subscribeHost({
                     target: HostEventTargetV1Schema.parse({
                         eventId: declaration.target.eventId,
                         scope: declaration.target.scope,
                     }),
                     bindCurrentSessionToEvent: true,
+                    ...(accountAudience ? { accountAudience } : {}),
                     isCurrent,
                     isEffectCapable,
                     async listener(event) {
@@ -615,6 +638,7 @@ export function bindDeclaredEventSubscriptions(params: Readonly<{
                             pluginVersion: registration.pluginVersion,
                             occurrenceId: registration.occurrenceId,
                             localId: registration.localId,
+                            ...(accountAudience ? { hostEventAccountAudience: accountAudience } : {}),
                             ...(event.scope.kind === 'session'
                                 ? { sessionId: event.scope.sessionId }
                                 : {}),
@@ -824,9 +848,31 @@ export function createPluginInvocationPluginEventsService(params: Readonly<{
     });
 }
 
+function readDiscussionSubscriptionAccount(
+    seed: PluginInvocationServicesSeed,
+    installedAccount: HostEventAccountAudience | undefined,
+): HostEventAccountAudience | undefined {
+    if (seed.readActiveTurnAdmissionWitness) {
+        return seed.readActiveTurnAdmissionWitness()?.actionRequestAttributionV1?.requester ?? undefined;
+    }
+    const attribution = seed.actionRequestAttributionV1 ?? seed.approvalContext?.actionRequestAttributionV1;
+    if (attribution) return attribution.requester ?? undefined;
+    if (seed.hostEventAccountAudience) return seed.hostEventAccountAudience;
+    if (seed.admittedRequesterAccountId !== undefined) {
+        const accountId = seed.admittedRequesterAccountId;
+        const serverId = seed.externalActionContext?.serverIdentityId
+            ?? seed.approvalContext?.externalActionExecutionAuthorization?.binding.serverIdentityId
+            ?? seed.approvalContext?.authenticatedLocalRootCustody?.serverIdentityId
+            ?? seed.approvalContext?.serverIdentityId;
+        return accountId && serverId ? { accountId, serverId } : undefined;
+    }
+    return seed.surface === 'background' ? installedAccount : undefined;
+}
+
 export function createPluginInvocationHostEventsService(params: Readonly<{
     seed: PluginInvocationServicesSeed;
     broker: StablePluginEventsBroker;
+    installedHostEventAccount?: HostEventAccountAudience;
 }>): HostEvents {
     return Object.freeze({
         subscribe<Id extends HostEventIdV1>(
@@ -839,8 +885,12 @@ export function createPluginInvocationHostEventsService(params: Readonly<{
             if (typeof listener !== 'function') {
                 throw eventError('plugin_host_events_invalid_listener', 'Host Event listener must be callable');
             }
+            const accountAudience = target?.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1
+                ? readDiscussionSubscriptionAccount(params.seed, params.installedHostEventAccount)
+                : undefined;
             const disposable = params.broker.subscribeHost({
                 target,
+                ...(accountAudience ? { accountAudience } : {}),
                 ...(params.seed.session ? { currentSessionId: params.seed.session.id } : {}),
                 listener: (event) => listener(event as HostEventEnvelopeV1<Id>),
                 isCurrent: () => !params.seed.signal.aborted && params.seed.isOccurrenceCurrent(),

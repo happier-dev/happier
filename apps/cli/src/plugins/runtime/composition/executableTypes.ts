@@ -530,6 +530,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         }>,
     ): Promise<Readonly<{
         services: PluginServices;
+        /** Bind the retained SDK Host Events to the requester admitted at subscription open. */
+        bindHostEventsForAccount?(audience: import('../invocation/services/events').HostEventAccountAudience | undefined): PluginServices['events']['host'];
         /** The same daemon-held launch policy used by this projection's Exec. */
         agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
         resourceDescriptors: Readonly<Record<

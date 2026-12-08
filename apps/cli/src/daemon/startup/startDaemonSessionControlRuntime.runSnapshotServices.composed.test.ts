@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
 
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
@@ -9,6 +10,7 @@ import {
   AgentRuntimeDaemonServiceResponseV1Schema,
   type AgentRuntimeDaemonServiceRequestV1,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener is an OS boundary. The fixture supplies Home responses; startup,
@@ -20,6 +22,73 @@ vi.mock('@/daemon/controlServer', () => ({
   },
 }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); boundary.control = null; });
+
+it('binds retained Discussion subscriptions to the admitted Session Turn or isolated Run requester', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);
+  const broker = h.plugin.registry.stableEventsBroker;
+  if (!broker) throw new Error('Missing installed daemon Host Event broker');
+  const requester = h.requester.bootstrap.attribution;
+  const owner = { serverId: requester.serverId, accountId: requester.accountId };
+  const otherAccount = { ...owner, accountId: 'other-account' };
+  const otherHome = { ...owner, serverId: 'other-home' };
+  const target = { eventId: HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1, scope: { kind: 'account' } } as const;
+  const admitTurn = (requester: typeof owner | null) => {
+    const witness = { turnId: 'discussion-turn', inputId: 'discussion-input', userMessageSeq: 5, userMessageSeqs: [5],
+      actionRequestAttributionV1: { requestRef: 'discussion-input', requester, origin: null,
+        persona: { serverId: owner.serverId, sessionId: h.sessionId } } };
+    Object.assign(h.tracked, { agentRuntimeDaemonServiceAdmittedTurnId: witness.turnId,
+      agentRuntimeDaemonServiceAdmittedInputId: witness.inputId, agentRuntimeDaemonServiceAdmittedUserMessageSeq: witness.userMessageSeq,
+      agentRuntimeDaemonServiceAdmittedUserMessageSeqs: witness.userMessageSeqs });
+    return witness;
+  };
+  const acquire = async (withRequester: boolean) => {
+    const result = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+      backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId },
+      ...(withRequester ? { nativeRequester: { kind: 'isolated', requester, separationRequired: true } } : {}) });
+    if (!result.ok || result.result.kind !== 'execution_run.snapshot') throw new Error('Missing real Run snapshot');
+    return result.result.snapshotId;
+  };
+  const sessionWitness = admitTurn(owner);
+  const unscopedWitness = admitTurn(null);
+  const isolated = await acquire(true);
+  const unknown = await acquire(false);
+  const subscriptions = [
+    { id: 'session-discussion', witness: sessionWitness },
+    { id: 'unknown-session', witness: unscopedWitness },
+    // A snapshot-backed Run cannot substitute its parent Session's current Turn.
+    { id: 'isolated-discussion', snapshot: isolated, witness: admitTurn(otherAccount) },
+    { id: 'unknown-run', snapshot: unknown, witness: sessionWitness },
+  ];
+  for (const { id, snapshot, witness } of subscriptions) {
+    expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(id),
+      ...(snapshot ? { executionRunCwd: h.cwd } : {}), witness }, snapshot)).toMatchObject({ ok: true });
+    expect(await h.dispatch({ kind: 'plugin_events.host.subscribe.open_v1', ...h.operationBase(id),
+      subscriptionId: id, target, witness }, snapshot)).toMatchObject({ ok: true });
+  }
+  const deliveries = new Map<string, Awaited<ReturnType<typeof h.dispatch>>>();
+  const reads = subscriptions.map(({ id, snapshot }) => h.dispatch({ kind: 'plugin_services.subscription.next_v1',
+    ...h.operationBase(id), subscriptionId: id }, snapshot).then(result => deliveries.set(id, result)));
+  try {
+    for (const [discussionId, accountAudience] of Object.entries({ foreignAccount: otherAccount, foreignHome: otherHome, owner })) {
+      broker.publishHostEventEnvelope({ ...target, payload: { discussionId } }, { accountAudience });
+    }
+    for (const id of ['session-discussion', 'isolated-discussion']) {
+      await vi.waitFor(() => {
+        const reply = deliveries.get(id);
+        if (!reply?.ok || reply.result.kind !== 'plugin_services.result_v1') throw new Error(`Missing Host Event delivery for ${id}`);
+        expect(decodeRunnerDaemonPluginServiceWireValueV1(reply.result.value)).toMatchObject({
+          kind: 'plugin_events.host.subscribe.event_v1', event: { payload: { t: 'object', value: { discussionId: { t: 'string', value: 'owner' } } } },
+        });
+      });
+    }
+    expect([...deliveries.keys()].sort()).toEqual(['isolated-discussion', 'session-discussion']);
+  } finally {
+    for (const { id, snapshot } of subscriptions) {
+      await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(id) }, snapshot);
+    }
+    await Promise.all(reads);
+  }
+});
 
 it('preserves the real snapshot service failure and its diagnostic cause', async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);

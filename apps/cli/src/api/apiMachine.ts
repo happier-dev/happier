@@ -2,6 +2,7 @@ import { readAccountCatalogChangePlan } from './client/accountCatalogChangePlan'
 import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
+import type { HostEventAccountAudience } from '@/plugins/runtime/invocation/services/events';
 import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
 import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '@/notifications/activity/accountDeliveryPresence';
 import type { SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -707,6 +708,8 @@ function readSocketConnectErrorDiagnostic(error: unknown): Readonly<{
 
 type SessionFollowSourceInvalidation = Readonly<{ full: boolean; workflowRunIds: readonly string[]; discussionIds?: readonly string[];
     receiverSessionIds?: readonly string[]; continuityReset?: true; replayedReceivers?: true; receiverContinuityLost?: true }>;
+type SessionFollowRulesChangedListener = (change?: SessionFollowSourceInvalidation,
+    discussionAudience?: HostEventAccountAudience) => void | Promise<void>;
 
 function readMachineSocketRetirementReason(error: unknown): 'replaced' | 'revoked' | null {
     const record = asRecord(error);
@@ -778,7 +781,7 @@ export class ApiMachineClient {
     private accountChangesCheckpoint: AccountChangesCheckpoint | undefined;
     private updateListeners = new Set<(update: Update, managedWakeId?: string) => boolean | void>();
     private accountSettingsVersionHintListeners = new Set<(hint: AccountSettingsVersionHintNotification) => void | Promise<void>>();
-    private readonly sessionFollowRulesChangedListeners = new Set<(change?: SessionFollowSourceInvalidation) => void | Promise<void>>();
+    private readonly sessionFollowRulesChangedListeners = new Set<SessionFollowRulesChangedListener>();
     private accountProjectRowsChangeListeners = new Set<(change: AccountProjectRowsChangeNotification) => void | Promise<void>>();
     private automationEventSourcesInvalidationListeners = new Set<(payload: AutomationEventSourcesInvalidatedHostEventV1) => void | Promise<void>>();
     private readonly healthCheckHeartbeatReceiptListeners = new Set<(receipt: PluginWebhookHeartbeatReceiptHintV1) => void>();
@@ -4157,17 +4160,17 @@ export class ApiMachineClient {
     }
 
     /** Content-free invalidation on the already-consumed Account feed; no second socket or cursor. */
-    onSessionFollowRulesChanged(listener: (change?: SessionFollowSourceInvalidation) => void | Promise<void>): () => void {
+    onSessionFollowRulesChanged(listener: SessionFollowRulesChangedListener): () => void {
         this.sessionFollowRulesChangedListeners.add(listener);
         return () => { this.sessionFollowRulesChangedListeners.delete(listener); };
     }
 
-    private async notifySessionFollowRulesChanged(change: SessionFollowSourceInvalidation): Promise<void> {
+    private async notifySessionFollowRulesChanged(change: SessionFollowSourceInvalidation, discussionAudience?: HostEventAccountAudience): Promise<void> {
         // Start synchronous projection invalidations before any subscriber's
         // awaited recovery resumes. One failed consumer must not prevent a
         // later cache from observing the same committed change.
         const outcomes = await Promise.allSettled([...this.sessionFollowRulesChangedListeners]
-            .map(async listener => listener(change)));
+            .map(async listener => discussionAudience ? listener(change, discussionAudience) : listener(change)));
         // Keep cursor acknowledgement behind every subscriber, including when
         // an earlier listener failed. Preserve the first registered failure.
         for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
@@ -7801,13 +7804,15 @@ export class ApiMachineClient {
                     const receiver = readSessionFollowReceiverChangeV1(change);
                     return receiver === null ? [] : [receiver];
                 });
-                if (followSourcesFull || workflowRunIds.length || discussionIds.length || receiverSessionIds.length)
+                if (followSourcesFull || workflowRunIds.length || discussionIds.length || receiverSessionIds.length) {
+                    const serverId = discussionIds.length ? this.lifecycleDependencies.resolveCurrentServerIdentityId?.() : undefined;
                     await this.notifySessionFollowRulesChanged({ full: followSourcesFull, workflowRunIds, discussionIds,
                         ...(reason !== 'live' ? { continuityReset: true as const } : {}),
                         ...(receiverSessionIds.length ? {
                             receiverSessionIds,
                             ...(opts.reason !== 'live' ? { replayedReceivers: true as const } : {}),
-                        } : {}) });
+                        } : {}) }, serverId ? Object.freeze({ serverId, accountId }) : undefined);
+                }
                 if (reason !== 'live' || pageFull) {
                     publishSessionFollowWakeInvalidation();
                 } else {

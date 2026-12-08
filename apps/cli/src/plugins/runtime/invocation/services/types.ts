@@ -58,6 +58,8 @@ export type PluginExternalActionContext = Readonly<{
 }>;
 
 export type PluginInvocationServicesSeed = Readonly<{
+    /** Exact Account admitted by the host for a retained Event binding or declared handler. */
+    hostEventAccountAudience?: import('./events').HostEventAccountAudience;
     /** Action admission result. Null means the Action has no attributed requester. */
     admittedRequesterAccountId?: string | null;
     /** Account custody retained by the Session admission; never an SDK operand. */
