@@ -90,7 +90,8 @@ Notes:
 
 To run two MCP connections for different Happier accounts on the same relay,
 use a separate terminal and set `HAPPIER_HOME_DIR` to an alternate CLI state
-directory. The example uses Happier Cloud. For a self-hosted relay, set the
+directory. For Happier Cloud, use a fresh directory or confirm that Cloud is
+the active profile in the directory you reuse. For a self-hosted relay, set the
 directory first, then follow [Target a specific server](#target-a-specific-server)
 to save the relay profile before signing in.
 
@@ -118,7 +119,9 @@ happier auth login --no-open --method web
 </Tab>
 </Tabs>
 
-Open the approval link in a browser profile signed in to the second account.
+Run sign-in in your own terminal and open its approval link in a browser
+profile signed in to the second account. If an agent is helping, ask it to
+share the command so you can run it yourself.
 If the alternate directory is already signed in to the wrong account, repeat
 the login command with `--force` from that directory. To use MCP actions that
 start or manage local sessions, run `happier daemon start` in the same terminal
