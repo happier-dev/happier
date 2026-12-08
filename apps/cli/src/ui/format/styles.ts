@@ -1,5 +1,7 @@
 import chalk from 'chalk';
+import { posix, win32 } from 'node:path';
 import { cmd, fail, info, ok, warn } from '@happier-dev/cli-common/output';
+import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 
 /**
  * Shared CLI text style palette for doctor-repair rendering.
@@ -127,8 +129,13 @@ export function friendlyServerId(serverId: string): string {
 export function compactHomePath(absolutePath: string | null | undefined): string {
   const p = String(absolutePath ?? '').trim();
   if (!p) return p;
-  const home = process.env.HOME ?? process.env.USERPROFILE ?? '';
-  if (home && p.startsWith(home + '/')) return `~${p.slice(home.length)}`;
-  if (home && p === home) return '~';
-  return p;
+  const home = resolveHomeDirFromEnvironment();
+  const windowsPath = process.platform === 'win32' || (win32.isAbsolute(home) && !posix.isAbsolute(home));
+  const path = windowsPath ? win32 : posix;
+  if (!path.isAbsolute(p)) return p;
+
+  const relativePath = path.relative(home, p);
+  if (!relativePath) return '~';
+  if (relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) return p;
+  return `~/${windowsPath ? relativePath.replaceAll('\\', '/') : relativePath}`;
 }
