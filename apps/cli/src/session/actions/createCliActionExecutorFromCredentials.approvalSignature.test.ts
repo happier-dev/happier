@@ -125,3 +125,108 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
     } finally { restore(); await app.close(); }
   });
 });
+
+it('lets the original Account owner CLI write consent and rejection for a PAT machines.access.grant.set approval without daemon signing keys while keeping creation and foreign-Account updates fail-closed', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'happier-pat-machine-grant-cli-consent-' }, async () => {
+    const app = Fastify();
+    const home = 'http://pat-machine-grant.test';
+    const accountId = 'machine-grant-owner';
+    const foreignAccountId = 'foreign-account';
+    const homeId = 'srv_machine-grant-home';
+    const serverId = configuration.activeServerId;
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const target = { kind: 'machine', machineId: 'source-machine' } as const;
+    const actionInput = { serverId, machineId: 'source-machine',
+      principal: { kind: 'account' as const, accountId: foreignAccountId }, level: 'view' as const };
+    const tokenFor = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const ownerCredentials = { token: tokenFor(accountId), encryption: null, credentialProvenance: 'stored_session' as const };
+    const foreignCredentials = { token: tokenFor(foreignAccountId), encryption: null, credentialProvenance: 'stored_session' as const };
+    const features = registerAccountHomeHttp(app, { accountId, serverId: homeId });
+    registerPlainArtifactRoutes(app, accountId);
+    const artifactUpdateHeaders: Array<Readonly<{ url: string; headers: Readonly<Record<string, string | string[] | undefined>> }>> = [];
+    app.addHook('onRequest', async request => {
+      if (request.method === 'POST' && /^\/v1\/artifacts\/(?!read$)[^/]+$/u.test(request.url)) {
+        artifactUpdateHeaders.push({ url: request.url, headers: request.headers });
+      }
+    });
+    app.get('/v1/machines/source-machine', async () => ({
+      machine: { id: 'source-machine', kind: 'persistent', active: false, managedMachineRef: null,
+        installationId: 'source-installation', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        revokedAt: null, replacedByMachineId: null },
+    }));
+    const restore = installAxiosFastifyAdapter({ app, origin: home });
+    try {
+      await runWithServerHttpBaseUrl(home, async () => {
+        const store = createCliApprovalsArtifactStore({ credentials: ownerCredentials, serverId, serverHttpBaseUrl: home,
+          getAccountEncryptionMode: async () => 'plain' });
+        const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['machines.access.grant.set'] },
+          targets: { sessions: [], machines: ['source-machine'] }, approve: false, origins: [], models: null,
+          permissionModes: null, create: null });
+        const makeRequest = async (requestId: string) => {
+          const authorization = { v: 1 as const, token: `signed-pat-${requestId}`, binding: { serverIdentityId: homeId,
+            accountId, principalId: accountId, accountEncryptionMode: 'plain' as const,
+            credentialId: '00000000-0000-4000-8000-000000000002',
+            machineId: 'source-machine', custodianAccountId: accountId, installationId: 'source-installation',
+            actionId: 'machines.access.grant.set' as const, requestId, requestEnvelopeDigest: 'b'.repeat(43), target, grant } };
+          const producer = createActionExecutor({ ...createAccountServerActionDeps({ token: ownerCredentials.token, serverId,
+            serverHttpBaseUrl: home, isCredentialCurrent: async () => true }),
+            actionAutomations: createActionAutomationHttpPortV1({ accountId, request: async (path, request) => {
+              const response = await app.inject({ method: request.method, url: path, payload: JSON.stringify(request.body),
+                headers: { 'content-type': 'application/json' } });
+              expect(response.statusCode).toBe(200);
+              return response.json();
+            } }),
+            approvalsCreate: store.approvalsCreate, readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+              actions: { ['machines.access.grant.set']: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }) });
+          const created = await producer.execute('machines.access.grant.set', actionInput, {
+            surface: 'api', authority: 'account_automation', serverId, serverIdentityId: homeId,
+            defaultSessionMachineId: 'source-machine', runtimeAccountId: accountId, actionCaller: { kind: 'host' },
+            actionRequestId: requestId,
+            externalActionCredential: { accountId, principalId: accountId, credentialId: authorization.binding.credentialId, grant },
+            externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+            signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
+              authorizationToken: authorization.token, actionId, input, target, privateKey: keys.secretKey }),
+          });
+          expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+          if (!created.ok || !created.result || typeof created.result !== 'object' || !('artifactId' in created.result)
+            || typeof created.result.artifactId !== 'string') throw new Error('approval_artifact_required');
+          return created.result.artifactId;
+        };
+
+        // Standalone owner CLI executor has no daemon machine signing keys.
+        const cliExecutor = createCliActionExecutorFromCredentials({ credentials: ownerCredentials, serverId, serverIdentityId: homeId,
+          serverApiUrl: home, readCredentials: async () => ownerCredentials,
+          resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
+
+        const approveArtifactId = await makeRequest('sdk-grant-approve');
+        await cliExecutor.execute('approval.request.decide', { artifactId: approveArtifactId, decision: 'approve' },
+          { surface: 'cli', authority: 'present_user' });
+        const afterApprove = await store.approvalsGet({ artifactId: approveArtifactId, serverId });
+        const approveUpdates = artifactUpdateHeaders.filter(entry => entry.url === `/v1/artifacts/${approveArtifactId}`);
+        expect(approveUpdates.length).toBeGreaterThanOrEqual(1);
+        expect(approveUpdates[0]?.headers.authorization).toBe(`Bearer ${ownerCredentials.token}`);
+        expect(approveUpdates[0]?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBeUndefined();
+        expect(afterApprove).toMatchObject({ decision: { kind: 'approve' } });
+        expect(afterApprove?.status).not.toBe('open');
+
+        const rejectArtifactId = await makeRequest('http-grant-reject');
+        const rejected = await cliExecutor.execute('approval.request.decide', { artifactId: rejectArtifactId, decision: 'reject' },
+          { surface: 'cli', authority: 'present_user' });
+        expect(rejected, JSON.stringify(rejected)).toMatchObject({ ok: true, result: { status: 'rejected' } });
+        expect(await store.approvalsGet({ artifactId: rejectArtifactId, serverId })).toMatchObject({ status: 'rejected' });
+
+        // Foreign Account must still fail closed with typed credential_scope_denied.
+        const foreignArtifactId = await makeRequest('foreign-reject');
+        const foreignCli = createCliActionExecutorFromCredentials({ credentials: foreignCredentials, serverId, serverIdentityId: homeId,
+          serverApiUrl: home, readCredentials: async () => foreignCredentials,
+          resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+          actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
+        const foreignDecided = await foreignCli.execute('approval.request.decide', { artifactId: foreignArtifactId, decision: 'reject' },
+          { surface: 'cli', authority: 'present_user' });
+        expect(foreignDecided, JSON.stringify(foreignDecided)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+      });
+    } finally { restore(); await app.close(); }
+  });
+});

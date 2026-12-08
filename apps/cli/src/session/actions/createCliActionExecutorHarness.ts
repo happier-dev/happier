@@ -346,11 +346,16 @@ export function createCliActionExecutorHarness(
     }
     const patBinding = binding && 'credentialId' in binding ? binding : null;
     if (patBinding && (!params.credentials || patBinding.accountId !== readAccountIdFromToken(params.credentials.token))) {
-      throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
     }
+    // Only creation signs through the PAT external-action carrier. Decisions and
+    // settlement updates by the owning Account use the incumbent Account store
+    // (the same store approvalsGet already used), so CLI/UI reviewers without
+    // daemon machine signing keys can record consent, rejection, or cancellation.
+    if (patBinding && 'artifactId' in args) return null;
     if (patBinding && (!patBinding.accountEncryptionMode || params.serverIdentityId !== patBinding.serverIdentityId
       || !params.externalActionMachineRequestPrivateKey || !params.externalActionMachineInstallationId)) {
-      throw Object.assign(new Error('approval_context_unavailable'), { code: 'approval_context_unavailable' });
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
     }
     return patBinding && params.credentials && authorization
       ? createCliApprovalsArtifactStore({
@@ -368,7 +373,9 @@ export function createCliActionExecutorHarness(
             privateKey: params.externalActionMachineRequestPrivateKey,
             installationId: params.externalActionMachineInstallationId,
           });
-          if (!signed.ok) throw Object.assign(new Error('approval_context_unavailable'), { code: 'approval_context_unavailable' });
+          if (!signed.ok) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
+          }
           return { ...signed.headers, [requesterAccountEncryptionMode]: patBinding.accountEncryptionMode! };
         },
       }) : null;
