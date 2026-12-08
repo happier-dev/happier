@@ -17,13 +17,11 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
 import { ManagedMachineError, invalidateManagedMachineInTx, readManagedOpaquePresetContent, sameManagedInput } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
-    bindPresetAcquiredMachineToWebhookDeliveryInTx,
 } from './managedWake';
 
 /**
@@ -109,34 +107,6 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     });
     const last = rows.length === hostedPresetPageSize ? rows.at(-1) : undefined;
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
-}
-
-/** Durable controllerless Webhook deliveries waiting for a hosted Preset Machine. */
-export async function readHostedPresetWebhookDeliveryJobsInTx(tx: Tx, input: Readonly<{
-    homeId: string;
-    after?: string;
-}>) {
-    const now = new Date();
-    const rows = await tx.pluginWebhookDelivery.findMany({
-        where: {
-            state: 'queued', targetMachineId: null, claimedByMachineId: null,
-            metadataDeleteAt: { gt: now }, nextAttemptAt: { lte: now },
-            executionTarget: jsonPathEquals(['kind'], 'managedPreset'),
-            AND: [{ executionTarget: jsonPathEquals(['homeId'], input.homeId) }],
-            endpoint: { enabled: true, revokedAt: null, releasedAt: null,
-                route: { enabled: true, revokedAt: null } },
-            ...(input.after ? { id: { gt: input.after } } : {}),
-        },
-        select: { id: true, accountId: true, executionTarget: true },
-        orderBy: { id: 'asc' }, take: hostedPresetPageSize,
-    });
-    const jobs = rows.flatMap(row => {
-        const target = ExecutionTargetV1Schema.safeParse(row.executionTarget);
-        if (!target.success || target.data.kind !== 'managedPreset'
-            || target.data.homeId !== input.homeId || target.data.controllerMachineId !== undefined) return [];
-        return [{ deliveryId: row.id, requesterAccountId: row.accountId, presetId: target.data.presetId }];
-    });
-    return { jobs, next: rows.length === hostedPresetPageSize ? rows.at(-1)?.id : undefined };
 }
 
 /**
@@ -330,22 +300,6 @@ export async function bindHostedPresetSandboxToAutomationRunInTx(tx: Tx, input: 
         custodianAccountId: input.job.requesterAccountId,
         homeId: input.job.homeId,
         runId: input.job.requestId,
-        managedId: input.managedId,
-        enrolledMachineId: input.enrolledMachineId,
-    });
-}
-
-/** Binds a Home-enrolled hosted preset sandbox to its waiting durable Webhook Delivery. */
-export async function bindHostedPresetSandboxToWebhookDeliveryInTx(tx: Tx, input: Readonly<{
-    job: HostedPresetControllerJobCapability;
-    managedId: string;
-    enrolledMachineId: string;
-}>) {
-    return await bindPresetAcquiredMachineToWebhookDeliveryInTx(tx, {
-        custodianAccountId: input.job.requesterAccountId,
-        homeId: input.job.homeId,
-        deliveryId: input.job.requestId,
-        presetId: input.job.presetId,
         managedId: input.managedId,
         enrolledMachineId: input.enrolledMachineId,
     });

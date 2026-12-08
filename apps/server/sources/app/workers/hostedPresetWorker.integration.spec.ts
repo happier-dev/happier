@@ -31,7 +31,6 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { createPluginWebhookDeliveryIdentityDigestV1 } from '@/app/plugins/webhooks/deliveryIdentity';
-import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 const homeId = `srv_${'b'.repeat(32)}`;
@@ -772,7 +771,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
     } finally { await worker.stop(); }
 });
 
-it('enrolls a controllerless hosted webhook once and leaves delivery queued for daemon materialization', async () => {
+it('does not provision a direct webhook delivery outside canonical Automation admission', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const presetId = randomUUID();
     const app = createAuthenticatedTestApp();
@@ -821,34 +820,9 @@ it('enrolls a controllerless hosted webhook once and leaves delivery queued for 
         await worker.settled();
         worker.wake();
         await worker.settled();
-        expect(provisionSandbox.mock.calls.filter(([input]) => input.job.requestId === delivery.id)).toHaveLength(1);
-        const managed = await db.managedMachine.findFirstOrThrow({ where: { admittedActionRequestId: delivery.id } });
-        expect(managed.enrolledMachineId).toBeTruthy();
+        expect(provisionSandbox.mock.calls.filter(([input]) => input.job.requestId === delivery.id)).toHaveLength(0);
         expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } }))
             .toMatchObject({ state: 'queued', targetMachineId: null });
-        const digest = `sha256:${'a'.repeat(64)}`;
-        await db.accountPluginRelease.create({ data: {
-            accountId: account.id, pluginId: endpoint.pluginId, version: '1.0.0',
-            archiveDigestSha256: digest, normalizedManifest: {}, collectionContracts: [], uiSlots: [],
-            packageAssetArchive: {},
-        } });
-        await db.machine.update({ where: { id: managed.enrolledMachineId! }, data: {
-            operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
-            operationProtocolCapabilitiesRevision: 1,
-        } });
-        const reported = await createPluginAvailabilityOperations({ resolveServerIdentityId: async () => homeId })
-            .reportMaterializations({ accountId: account.id, publisherMachineId: managed.enrolledMachineId!,
-                input: { expectedRevision: null, snapshot: { serverIdentityId: homeId,
-                    machineId: managed.enrolledMachineId!, materializations: [{ serverIdentityId: homeId,
-                        machineId: managed.enrolledMachineId!, materializationId: 'webhook-materialization',
-                        pluginId: endpoint.pluginId, version: '1.0.0', sourceClass: 'registryPackage',
-                        portableRelease: true, archiveDigestSha256: digest, uiArtifacts: [], enabled: true,
-                        trustState: 'trusted', observedAt: Date.now() }] } } });
-        expect(reported.outcome).toBe('replaced');
-        await worker.settled();
-        expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } }))
-            .toMatchObject({ state: 'queued', targetMachineId: managed.enrolledMachineId });
-        expect(provisionSandbox.mock.calls.filter(([input]) => input.job.requestId === delivery.id)).toHaveLength(1);
     } finally { await worker.stop(); }
 });
 

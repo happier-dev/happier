@@ -17,11 +17,9 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import {
     admitHostedPresetSandbox,
     bindHostedPresetSandboxToAutomationRunInTx,
-    bindHostedPresetSandboxToWebhookDeliveryInTx,
     enrollHostedPresetSandboxInTx,
     issueHostedPresetControllerJobCapabilityInTx,
     readHostedPresetAutomationRunJobsInTx,
-    readHostedPresetWebhookDeliveryJobsInTx,
     type HostedPresetControllerJobCapability,
 } from '@/app/machines/managed/hostedPresetController';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -385,41 +383,6 @@ export function startHostedPresetWorker(options: Readonly<{
                 scheduleRecovery();
                 return;
             }
-            onError(error);
-            retryPending = true;
-            scheduleRecovery();
-        }
-    }
-
-    async function processWebhookJob(homeId: string, candidate: Awaited<ReturnType<typeof readHostedPresetWebhookDeliveryJobsInTx>>['jobs'][number]): Promise<void> {
-        try {
-            const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
-                homeId, requesterAccountId: candidate.requesterAccountId,
-                requestId: candidate.deliveryId, presetId: candidate.presetId,
-            }));
-            if (controller.signal.aborted) return;
-            const admitted = await admitHostedPresetSandbox({ job });
-            if (controller.signal.aborted) return;
-            const enrolledMachineId = admitted.machine.enrolledMachineId;
-            if (enrolledMachineId) {
-                await inTx(tx => bindHostedPresetSandboxToWebhookDeliveryInTx(tx, {
-                    job, managedId: admitted.machine.id, enrolledMachineId,
-                }));
-                return;
-            }
-            const provisioned = await provisionSandbox({ job, managed: admitted.machine,
-                ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
-                signal: controller.signal });
-            if (controller.signal.aborted) return;
-            const enrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
-                job, managedId: admitted.machine.id, ...provisioned,
-            }));
-            wake({ kind: 'machine', machineId: enrolled.enrolledMachineId });
-            await inTx(tx => bindHostedPresetSandboxToWebhookDeliveryInTx(tx, {
-                job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
-            }));
-        } catch (error) {
-            onError(error);
             retryPending = true;
             scheduleRecovery();
         }
@@ -448,36 +411,8 @@ export function startHostedPresetWorker(options: Readonly<{
                 after = page.next;
             } while (after && !controller.signal.aborted);
         }
-        let webhookAfter: string | undefined;
-        do {
-            const page = await inReadSnapshot(tx => readHostedPresetWebhookDeliveryJobsInTx(tx, { homeId, after: webhookAfter }));
-            for (const candidate of page.jobs) {
-                if (controller.signal.aborted) return;
-                if (jobs.has(candidate.deliveryId)) continue;
-                const job = processWebhookJob(homeId, candidate).finally(() => { jobs.delete(candidate.deliveryId); });
-                jobs.set(candidate.deliveryId, job);
-            }
-            webhookAfter = page.next;
-        } while (webhookAfter && !controller.signal.aborted);
         }
         for (const machineId of machineIds) {
-            const managed = await db.managedMachine.findFirst({
-                where: { homeId, enrolledMachineId: machineId, controllerMachineId: null,
-                    presetId: { not: null }, archivedAt: null },
-                select: { admittedActionRequestId: true, custodianAccountId: true, presetId: true },
-            });
-            if (!managed?.presetId) continue;
-            const delivery = await db.pluginWebhookDelivery.findUnique({
-                where: { id: managed.admittedActionRequestId },
-                select: { id: true, state: true, targetMachineId: true, metadataDeleteAt: true },
-            });
-            if (delivery?.state === 'queued' && delivery.targetMachineId === null
-                && delivery.metadataDeleteAt > new Date() && !jobs.has(delivery.id)) {
-                const candidate = { deliveryId: delivery.id,
-                    requesterAccountId: managed.custodianAccountId, presetId: managed.presetId };
-                const job = processWebhookJob(homeId, candidate).finally(() => { jobs.delete(candidate.deliveryId); });
-                jobs.set(candidate.deliveryId, job);
-            }
         }
         if (scanLifecycle) {
             lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
