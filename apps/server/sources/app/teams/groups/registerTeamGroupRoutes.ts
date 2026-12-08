@@ -156,9 +156,6 @@ export function registerTeamGroupRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_team_input");
-        if (request.authTokenKind !== "account" || request.authAuthority !== "present_user") {
-            return fail(reply, "team_forbidden");
-        }
         const results = await inReadSnapshot(tx => listTeamGroupsBatchForActorInTx(tx, {
             actorAccountId: request.userId,
             archived: request.body.archived,

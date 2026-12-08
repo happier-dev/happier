@@ -92,15 +92,41 @@ function denied(error: TeamGroupServiceError): Readonly<{ ok: false; error: Team
     return { ok: false, error };
 }
 
-async function resolveTeamViewerContextInTx(
-    tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string }>,
-): Promise<TeamGroupServiceResult<TeamActorContext>> {
-    const context = await resolveTeamActorContextInTx(tx, input);
+function admitTeamViewerContext(
+    context: TeamActorContext | null | undefined,
+): TeamGroupServiceResult<TeamActorContext> {
     // The same read admission the roster uses: membership, or Home recovery of
     // an ownerless Team, which reaches Groups through the same overview.
     if (!context || !context.readsTeamForRecovery) return denied("team_not_found");
     return { ok: true, value: context };
+}
+
+function bypassesTeamViewerQualification(
+    context: TeamActorContext,
+    allowHomeRecovery?: boolean,
+): boolean {
+    return Boolean(allowHomeRecovery && context.ownerRequired && context.homeAuthority.manageAllTeams);
+}
+
+async function resolveTeamViewerContextInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string; actorAccountId: string }>,
+): Promise<TeamGroupServiceResult<TeamActorContext>> {
+    return admitTeamViewerContext(await resolveTeamActorContextInTx(tx, input));
+}
+
+async function resolveTeamViewerContextsInTx(
+    tx: Tx,
+    input: Readonly<{ teamIds: readonly string[]; actorAccountId: string }>,
+): Promise<Map<string, TeamGroupServiceResult<TeamActorContext>>> {
+    const contexts = await resolveTeamActorContextsInTx(tx, input);
+    const resolved = new Map<string, TeamGroupServiceResult<TeamActorContext>>();
+    for (const teamId of input.teamIds) {
+        if (!resolved.has(teamId)) {
+            resolved.set(teamId, admitTeamViewerContext(contexts.get(teamId)));
+        }
+    }
+    return resolved;
 }
 
 async function qualifyTeamViewerInTx(
@@ -111,9 +137,7 @@ async function qualifyTeamViewerInTx(
         allowHomeRecovery?: boolean;
     }>,
 ): Promise<TeamGroupServiceResult<TeamActorContext>> {
-    if (input.allowHomeRecovery
-        && input.context.ownerRequired
-        && input.context.homeAuthority.manageAllTeams) {
+    if (bypassesTeamViewerQualification(input.context, input.allowHomeRecovery)) {
         return { ok: true, value: input.context };
     }
     const qualified = await qualifyTeamOperationAuthenticationInTx(tx, {
@@ -123,6 +147,42 @@ async function qualifyTeamViewerInTx(
     return qualified.ok
         ? { ok: true, value: input.context }
         : denied(qualified.error);
+}
+
+async function qualifyTeamViewersInTx(
+    tx: Tx,
+    input: Readonly<{
+        contexts: readonly TeamActorContext[];
+        authentication?: TeamOperationAuthenticationContext;
+        allowHomeRecovery?: boolean;
+    }>,
+): Promise<Map<string, TeamGroupServiceResult<TeamActorContext>>> {
+    const results = new Map<string, TeamGroupServiceResult<TeamActorContext>>();
+    const toQualify: TeamActorContext[] = [];
+    for (const context of input.contexts) {
+        if (results.has(context.team.id)) continue;
+        if (bypassesTeamViewerQualification(context, input.allowHomeRecovery)) {
+            results.set(context.team.id, { ok: true, value: context });
+        } else {
+            toQualify.push(context);
+        }
+    }
+    if (toQualify.length > 0) {
+        const qualifications = await qualifyTeamOperationAuthenticationsInTx(tx, {
+            contexts: toQualify,
+            ...input.authentication,
+        });
+        for (const context of toQualify) {
+            const qualified = qualifications.get(context.team.id);
+            results.set(
+                context.team.id,
+                qualified?.ok
+                    ? { ok: true, value: context }
+                    : denied(qualified?.error ?? "team_authentication_unavailable"),
+            );
+        }
+    }
+    return results;
 }
 
 /**
@@ -293,22 +353,19 @@ export async function listTeamGroupsBatchForActorInTx(
     }>,
 ): Promise<TeamGroupsListBatchResultV1["results"]> {
     if (input.items.length === 0) return [];
-    const contexts = await resolveTeamActorContextsInTx(tx, {
+    const viewerContexts = await resolveTeamViewerContextsInTx(tx, {
         teamIds: input.items.map((item) => item.teamId),
         actorAccountId: input.actorAccountId,
     });
-    const toQualify: TeamActorContext[] = [];
-    for (const context of contexts.values()) {
-        if (!context.readsTeamForRecovery) continue;
-        if (context.ownerRequired && context.homeAuthority.manageAllTeams) continue;
-        toQualify.push(context);
+    const admittedContexts: TeamActorContext[] = [];
+    for (const resolved of viewerContexts.values()) {
+        if (resolved.ok) admittedContexts.push(resolved.value);
     }
-    const qualifications = toQualify.length > 0
-        ? await qualifyTeamOperationAuthenticationsInTx(tx, {
-            contexts: toQualify,
-            ...input.authentication,
-        })
-        : new Map<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: "team_authentication_required" | "team_authentication_unavailable" }>>();
+    const qualifiedContexts = await qualifyTeamViewersInTx(tx, {
+        contexts: admittedContexts,
+        authentication: input.authentication,
+        allowHomeRecovery: true,
+    });
 
     type ReadyItem = Readonly<{
         index: number;
@@ -321,18 +378,17 @@ export async function listTeamGroupsBatchForActorInTx(
     const results = new Array<TeamGroupsListBatchResultV1["results"][number]>(input.items.length);
     const ready: ReadyItem[] = [];
     for (const [index, item] of input.items.entries()) {
-        const context = contexts.get(item.teamId);
-        if (!context || !context.readsTeamForRecovery) {
-            results[index] = { teamId: item.teamId, ok: false, error: "team_not_found" };
+        const authorized = viewerContexts.get(item.teamId);
+        if (!authorized || !authorized.ok) {
+            results[index] = { teamId: item.teamId, ok: false, error: authorized?.error ?? "team_not_found" };
             continue;
         }
-        if (!(context.ownerRequired && context.homeAuthority.manageAllTeams)) {
-            const qualified = qualifications.get(item.teamId);
-            if (!qualified || !qualified.ok) {
-                results[index] = { teamId: item.teamId, ok: false, error: qualified?.error ?? "team_authentication_unavailable" };
-                continue;
-            }
+        const qualified = qualifiedContexts.get(item.teamId);
+        if (!qualified || !qualified.ok) {
+            results[index] = { teamId: item.teamId, ok: false, error: qualified?.error ?? "team_authentication_unavailable" };
+            continue;
         }
+        const context = qualified.value;
         const queryKey = teamGroupsQueryKeyV1({
             v: 1,
             teamId: item.teamId,

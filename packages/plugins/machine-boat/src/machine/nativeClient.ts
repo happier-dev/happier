@@ -122,6 +122,7 @@ export function createBoatNativeRequest(options: BoatNativeClientOptions = {}) {
       }
       if (response.status === 429 || error.code === 'rate_limited') throw httpFailure('native_rate_limited');
       if (response.status === 404 && error.code === 'not_found') throw httpFailure('native_not_found');
+      if (response.status === 403 && error.code === 'api_key_org_forbidden') throw httpFailure('native_api_key_org_forbidden');
       throw httpFailure('native_request_failed');
     }
     return value;
@@ -319,11 +320,19 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
     },
     async reconcileDestroy(raw: BoatDeleteOperationV1) {
       const operation = BoatDeleteOperationV1Schema.parse(raw);
-      const response = parseBoatValue(deletionResponse, await request(`/deletion-operations/${encodeURIComponent(operation.operationId)}`));
-      if (response.operation.id !== operation.operationId || response.operation.targetId !== operation.sandboxId) throw new BoatNativeError('native_identity_mismatch');
-      if (response.operation.status === 'completed') return { kind: 'confirmed' as const };
-      if (response.operation.status === 'blocked') return { kind: 'failed' as const, code: 'native_delete_blocked' };
-      return { kind: 'pending' as const };
+      try {
+        const response = parseBoatValue(deletionResponse, await request(`/deletion-operations/${encodeURIComponent(operation.operationId)}`));
+        if (response.operation.id !== operation.operationId || response.operation.targetId !== operation.sandboxId) throw new BoatNativeError('native_identity_mismatch');
+        if (response.operation.status === 'completed') return { kind: 'confirmed' as const };
+        if (response.operation.status === 'blocked') return { kind: 'failed' as const, code: 'native_delete_blocked' };
+        return { kind: 'pending' as const };
+      } catch (error) {
+        if (error instanceof BoatNativeError && error.httpStatus === 403 && error.code === 'native_api_key_org_forbidden') {
+          const observed = await this.inspect({ sandboxId: operation.sandboxId });
+          return observed.kind === 'absent' ? { kind: 'confirmed' as const } : { kind: 'pending' as const };
+        }
+        throw error;
+      }
     },
   };
 }

@@ -564,7 +564,7 @@ const FleetCards = React.memo(function FleetCards(
   const thisComputer = useThisComputerCliUpdate();
   const identity = useServerCredentialAccountScopeBinding(props.serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
-  const runs = useMachineUpdateRuns(props.serverId);
+  const runs = useMachineUpdateRuns(accountScope);
   const estimatedHeight = PAGE_ROW_TOUCH_MIN_HEIGHT_PX + (props.metrics.length ? MACHINE_CARD_METRICS_HEIGHT_PX : 0);
   return (
     <View testID={props.testID}>

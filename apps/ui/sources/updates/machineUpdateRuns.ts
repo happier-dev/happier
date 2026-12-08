@@ -190,24 +190,22 @@ type RunRecord =
 
 type RunRecords = ReadonlyMap<string, RunRecord>;
 
-/**
- * Runs per server scope (`serverId`): a run belongs to the server whose machines it was started on,
- * so switching servers neither shows it on the other server's rows nor redirects its calls.
- */
-let recordsByServer: ReadonlyMap<string, RunRecords> = new Map();
+/** Local run observations belong to the same Home and Account as update completions. */
+let recordsByScope: ReadonlyMap<string, RunRecords> = new Map();
 const NO_RECORDS: RunRecords = new Map();
 const listeners = new Set<() => void>();
 
-function readScope(serverId: string): RunRecords {
-    return recordsByServer.get(serverId) ?? NO_RECORDS;
+function readRecords(key: string | null): RunRecords {
+    return key ? recordsByScope.get(key) ?? NO_RECORDS : NO_RECORDS;
 }
 
-function setRecord(serverId: string, itemId: string, record: RunRecord): void {
-    const scope = new Map(readScope(serverId));
-    scope.set(itemId, record);
-    const next = new Map(recordsByServer);
-    next.set(serverId, scope);
-    recordsByServer = next;
+function setRecord(scope: ServerAccountScope, itemId: string, record: RunRecord): void {
+    const key = serverAccountScopeKeySuffix(scope);
+    const records = new Map(readRecords(key));
+    records.set(itemId, record);
+    const next = new Map(recordsByScope);
+    next.set(key, records);
+    recordsByScope = next;
     for (const listener of listeners) listener();
 }
 
@@ -218,13 +216,13 @@ function subscribe(listener: () => void): () => void {
     };
 }
 
-/** One server's runs, outside React (the summary and tests read the same record). */
-export function readMachineUpdateRuns(serverId: string): RunRecords {
-    return readScope(serverId);
+export function readMachineUpdateRuns(scope: ServerAccountScope | null): RunRecords {
+    return readRecords(scope ? serverAccountScopeKeySuffix(scope) : null);
 }
 
-export function useMachineUpdateRuns(serverId: string): RunRecords {
-    const read = React.useCallback(() => readScope(serverId), [serverId]);
+export function useMachineUpdateRuns(scope: ServerAccountScope | null): RunRecords {
+    const key = scope ? serverAccountScopeKeySuffix(scope) : null;
+    const read = React.useCallback(() => readRecords(key), [key]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
@@ -285,19 +283,18 @@ function describeInstallFailure(code: string | undefined): string {
 const INSTALL_INVOKE_TIMEOUT_MS = 5 * 60_000;
 
 async function runRemoteCliUpdate(scope: ServerAccountScope, itemId: string, machineId: string, lastUpdateSignature: string): Promise<void> {
-    const serverId = scope.serverId;
     const outcome = await runRemoteCliUpdateTask(request => machineCapabilitiesInvoke(machineId, request, scope));
     if (outcome.kind === 'unknown') {
-        setRecord(serverId, itemId, { status: 'failed', message: t('updates.row.outcomeUnknown') });
+        setRecord(scope, itemId, { status: 'failed', message: t('updates.row.outcomeUnknown') });
         return;
     }
     if (outcome.kind === 'failed') {
-        setRecord(serverId, itemId, { status: 'failed', message: describeRemoteFailure(outcome.code) });
+        setRecord(scope, itemId, { status: 'failed', message: describeRemoteFailure(outcome.code) });
         return;
     }
     // Admitted: from here the machine's own `cliUpdate.lastUpdate` says how it ended, including a
     // failure before activation.
-    setRecord(serverId, itemId, { status: 'accepted', baseline: lastUpdateSignature });
+    setRecord(scope, itemId, { status: 'accepted', baseline: lastUpdateSignature });
     recordUpdateCompleted(scope, itemId, 'pendingRemote');
 }
 
@@ -323,7 +320,7 @@ export async function refreshMachineUpdateFacts(serverId: string, machineId: str
 export async function startMachineAgentItemUpdate(item: UpdateItem, scope: ServerAccountScope, options: AgentInstallJobStartOptions): Promise<MachineAgentJob> {
     if (!item.machineId || item.subject.kind !== 'agent-cli') throw new Error('update_target_unavailable');
     const target = { ...scope, machineId: item.machineId, agentId: item.subject.agentId };
-    setRecord(scope.serverId, item.id, { status: 'running' });
+    setRecord(scope, item.id, { status: 'running' });
     try {
         const previous = readAgentInstallJob(target);
         let job: MachineAgentJob;
@@ -340,22 +337,22 @@ export async function startMachineAgentItemUpdate(item: UpdateItem, scope: Serve
             try {
                 const outcome = await waitForAgentInstallJob(target);
                 if (outcome.kind === 'failed') {
-                    setRecord(scope.serverId, item.id, { status: 'failed', message: presentAgentInstallJobFailure(outcome).body });
+                    setRecord(scope, item.id, { status: 'failed', message: presentAgentInstallJobFailure(outcome).body });
                 } else if (outcome.version !== null && outcome.version === item.currentVersion) {
-                    setRecord(scope.serverId, item.id, { status: 'alreadyCurrent' });
+                    setRecord(scope, item.id, { status: 'alreadyCurrent' });
                 } else {
-                    setRecord(scope.serverId, item.id, { status: 'finished' });
+                    setRecord(scope, item.id, { status: 'finished' });
                     recordUpdateCompleted(scope, item.id);
                 }
             } catch (error) {
-                setRecord(scope.serverId, item.id, { status: 'failed', message: presentAgentInstallJobRpcFailure(error).body });
+                setRecord(scope, item.id, { status: 'failed', message: presentAgentInstallJobRpcFailure(error).body });
             } finally {
                 refreshMachineUpdateFacts(scope.serverId, target.machineId, { accountScope: scope });
             }
         })();
         return job;
     } catch (error) {
-        setRecord(scope.serverId, item.id, { status: 'failed', message: presentAgentInstallJobRpcFailure(error).body });
+        setRecord(scope, item.id, { status: 'failed', message: presentAgentInstallJobRpcFailure(error).body });
         refreshMachineUpdateFacts(scope.serverId, target.machineId, { accountScope: scope });
         throw error;
     }
@@ -363,7 +360,7 @@ export async function startMachineAgentItemUpdate(item: UpdateItem, scope: Serve
 
 /**
  * Runs one machine row's update through its canonical executor, then re-reads that machine's facts
- * on the same `serverId` (success is re-read, never taken from the call).
+ * under the initiating Account.
  */
 export async function runMachineItemUpdate(
     item: UpdateItem,
@@ -374,7 +371,7 @@ export async function runMachineItemUpdate(
     // Captured once: the mutation and its observation authenticate as the account that initiated this row.
     const scope = context.scope;
     const serverId = scope.serverId;
-    if (readScope(serverId).get(item.id)?.status === 'running') return;
+    if (readMachineUpdateRuns(scope).get(item.id)?.status === 'running') return;
     if (item.subject.kind === 'agent-cli') {
         try {
             await startMachineAgentItemUpdate(item, scope, { consent: { vendorRecipe: true } });
@@ -384,11 +381,11 @@ export async function runMachineItemUpdate(
     }
     const subject = item.subject;
     if (subject.kind === 'happier-cli') {
-        setRecord(serverId, item.id, { status: 'running' });
+        setRecord(scope, item.id, { status: 'running' });
         try {
             await runRemoteCliUpdate(scope, item.id, machineId, context.lastUpdateSignature ?? '');
         } catch {
-            setRecord(serverId, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
+            setRecord(scope, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
             return { supported: false, reason: 'error' };
         } finally {
             await refreshMachineUpdateFacts(serverId, machineId, { accountScope: scope });
@@ -399,7 +396,7 @@ export async function runMachineItemUpdate(
         ? getInstallablesRegistryEntries().find(candidate => candidate.key === subject.key)
         : undefined;
     if (!entry) {
-        setRecord(serverId, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
+        setRecord(scope, item.id, { status: 'failed', message: t('updates.row.failedGeneric') });
         return;
     }
     return observeMachineToolItemUpdate(item.id, scope, machineId, () =>
@@ -415,19 +412,19 @@ export async function observeMachineToolItemUpdate(
     invoke: () => Promise<MachineCapabilitiesInvokeResult>,
 ): Promise<MachineCapabilitiesInvokeResult> {
     const serverId = scope.serverId;
-    setRecord(serverId, itemId, { status: 'running' });
+    setRecord(scope, itemId, { status: 'running' });
     let completed: 'finished' | 'alreadyCurrent' | null = null;
     try {
         const result = await invoke();
         if (!result.supported) {
-            setRecord(serverId, itemId, {
+            setRecord(scope, itemId, {
                 status: 'failed',
                 message: result.reason === 'not-supported' ? t('deps.installNotSupported') : t('updates.row.failedGeneric'),
             });
             return result;
         }
         if (!result.response.ok) {
-            setRecord(serverId, itemId, {
+            setRecord(scope, itemId, {
                 status: 'failed',
                 message: readRuntimeSentence(result.response.error.message) ?? describeInstallFailure(result.response.error.code),
                 logPath: typeof result.response.logPath === 'string' ? result.response.logPath : null,
@@ -442,12 +439,12 @@ export async function observeMachineToolItemUpdate(
         completed = 'finished';
         return result;
     } catch (error) {
-        setRecord(serverId, itemId, { status: 'failed', message: t('updates.row.failedGeneric') });
+        setRecord(scope, itemId, { status: 'failed', message: t('updates.row.failedGeneric') });
         return { supported: false, reason: 'error' };
     } finally {
         await refreshMachineUpdateFacts(serverId, machineId, { accountScope: scope });
         if (completed) {
-            setRecord(serverId, itemId, { status: completed });
+            setRecord(scope, itemId, { status: completed });
             if (completed === 'finished') recordUpdateCompleted(scope, itemId);
         }
     }

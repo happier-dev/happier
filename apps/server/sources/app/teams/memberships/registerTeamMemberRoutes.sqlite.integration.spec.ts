@@ -627,4 +627,74 @@ describe("Team member and Group routes (SQLite integration)", () => {
             })).toEqual(dataKey);
         }
     });
+
+    it("applies identical viewer admission on POST /v1/teams/groups/list and POST /v1/teams/groups/list-batch", async () => {
+        const owner = await account();
+        const outsider = await account();
+        const memberTeam = await db.team.create({ data: { name: "Batch Viewer Parity" } });
+        const foreignTeam = await db.team.create({ data: { name: "Foreign Team" } });
+        await inTx(async (tx) => {
+            await admitTeamMemberInTx(tx, {
+                teamId: memberTeam.id,
+                accountId: owner.id,
+                role: "owner",
+                historyAccess: "all_existing",
+            });
+            await admitTeamMemberInTx(tx, {
+                teamId: foreignTeam.id,
+                accountId: outsider.id,
+                role: "owner",
+                historyAccess: "all_existing",
+            });
+        });
+        const createdGroup = await post("/v1/teams/groups/create", owner.id, {
+            v: 1,
+            teamId: memberTeam.id,
+            groupId: crypto.randomUUID(),
+            name: plainPrivateLabel("Parity Group"),
+            requestKey: crypto.randomUUID(),
+        });
+        expect(createdGroup.statusCode).toBe(200);
+        const groupId = createdGroup.json().id;
+
+        const nonPresentHeaders = {
+            "x-test-user-id": owner.id,
+            "x-test-auth-token-kind": "terminal",
+        };
+        const single = await app.inject({
+            method: "POST",
+            url: "/v1/teams/groups/list",
+            headers: nonPresentHeaders,
+            payload: { v: 1, teamId: memberTeam.id, archived: "active" },
+        });
+        const batch = await app.inject({
+            method: "POST",
+            url: "/v1/teams/groups/list-batch",
+            headers: nonPresentHeaders,
+            payload: {
+                v: 1,
+                archived: "active",
+                items: [{ teamId: memberTeam.id }, { teamId: foreignTeam.id }],
+            },
+        });
+        expect(single.statusCode).toBe(200);
+        expect(batch.statusCode).toBe(200);
+        expect(single.json().items.map((item: { id: string }) => item.id)).toEqual([groupId]);
+        expect(batch.json()).toEqual({
+            v: 1,
+            results: [
+                { teamId: memberTeam.id, ok: true, ...single.json() },
+                { teamId: foreignTeam.id, ok: false, error: "team_not_found" },
+            ],
+        });
+
+        const singleForeign = await app.inject({
+            method: "POST",
+            url: "/v1/teams/groups/list",
+            headers: nonPresentHeaders,
+            payload: { v: 1, teamId: foreignTeam.id, archived: "active" },
+        });
+        expect(singleForeign.statusCode).toBe(404);
+        expect(singleForeign.json()).toEqual({ error: "team_not_found" });
+    });
 });

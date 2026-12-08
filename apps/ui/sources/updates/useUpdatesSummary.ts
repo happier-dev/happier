@@ -29,7 +29,7 @@ export function useUpdatesSummary(): UpdatesSummary {
     const activeScope = useActiveServerAccountScope();
     const updateScope = activeScope?.serverId === serverId ? activeScope : null;
     const { machineIds, facts: machineFacts } = useMachineCliUpdateFacts(serverId);
-    const runs = useMachineUpdateRuns(serverId);
+    const runs = useMachineUpdateRuns(updateScope);
     const completions = useUnseenUpdateCompletions(updateScope);
     // Observes (never fetches) the cached detects: K6 agent facts and helper latest versions that
     // the installables background owner keeps fresh, and each daemon's `tool.systemTasks` kinds.

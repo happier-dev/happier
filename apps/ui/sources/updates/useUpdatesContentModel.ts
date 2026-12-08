@@ -100,7 +100,7 @@ export function useUpdatesContentModel(options: Readonly<{
     const reachabilityRevision = useMachineReachabilityRevision(activeHomeScope != null, activeHomeScope ?? undefined, only);
     const presenceNowMs = useMachinePresenceNowMs(machines);
     const { execute: executeAction, isCurrent } = execution;
-    const runs = useMachineUpdateRuns(serverId);
+    const runs = useMachineUpdateRuns(updateScope);
     const releaseNotes = useReleaseNotesUnread();
     const releaseNotesLauncher = useReleaseNotesLauncher();
 

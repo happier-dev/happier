@@ -168,7 +168,7 @@ describe('Updates Actions through current UI update owners', () => {
         const { runUpdateBatch, readUpdateBatch } = await import('@/updates/machineUpdateRuns');
         const completion = runUpdateBatch(scope, [helper], item => runMachineItemUpdate(item, { scope }));
         await reading;
-        const during = observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), helper.id).running;
+        const during = observeMachineUpdateRun(readMachineUpdateRuns(scope), helper.id).running;
         const batch = readUpdateBatch(scope);
         release(); await completion;
         expect(during).toBe(true);
@@ -197,7 +197,7 @@ describe('Updates Actions through current UI update owners', () => {
         const context = { surface: 'ui' as const, serverId: scope.serverId, expectedAccountId: scope.accountId };
         const artifactId = await createUiApprovalRequest({ serverId: scope.serverId, actionId: 'machines.capabilities.install',
             actionInput: { machineId: 'studio', capabilityId: 'dep.gh', method: 'upgrade' }, actionRequestId: 'updates-helper' });
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), helper.id).running).toBe(false);
+        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), helper.id).running).toBe(false);
         expect(starts()).toEqual([]);
         let release!: () => void;
         const installing = new Promise<void>(resolve => { release = resolve; });
@@ -217,10 +217,10 @@ describe('Updates Actions through current UI update owners', () => {
             replay.then(result => ({ kind: 'settled' as const, result })),
         ]);
         expect(admission).toEqual({ kind: 'dispatched' });
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), helper.id)).toMatchObject({ running: true });
+        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), helper.id)).toMatchObject({ running: true });
         release();
         await replay;
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), helper.id)).toMatchObject({
+        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), helper.id)).toMatchObject({
             running: false, errorMessage: 'Update failed.', logPath: '/logs/update.log',
         });
     });

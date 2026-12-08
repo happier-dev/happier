@@ -109,7 +109,36 @@ describe('machine update account scope at the real RPC credential boundary', () 
             bypassCache: true,
             requests: expect.arrayContaining([{ id: 'cli.claude', params: { includeLatestVersion: true } }]),
         }) })]);
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), 'agent-fresh-facts')).toMatchObject({ running: false, errorMessage: null });
+        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), 'agent-fresh-facts')).toMatchObject({ running: false, errorMessage: null });
+    });
+
+    it('lets each Account start an update for the same Machine on the same Home', async () => {
+        const sharedTool = item('studio:tool:gh', { kind: 'installable', key: 'gh' });
+        const other = { ...scope, accountId: 'account-b' };
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let entered!: () => void;
+        const firstIssued = new Promise<void>(resolve => { entered = resolve; });
+        boundary.invoke.mockImplementation(async accountId => {
+            if (accountId === scope.accountId) {
+                entered();
+                await held;
+                return { ok: false, error: { code: 'update-not-verified', message: 'First update failed.' } };
+            }
+            return { ok: true, result: { alreadyCurrent: true } };
+        });
+
+        const first = runMachineItemUpdate(sharedTool, { scope });
+        try {
+            await firstIssued;
+            await network.setAccount(homeUrl, other.accountId);
+            expect(await runMachineItemUpdate(sharedTool, { scope: other })).toMatchObject({
+                supported: true, response: { ok: true, result: { alreadyCurrent: true } },
+            });
+        } finally {
+            release();
+            await first;
+        }
     });
 
     it.each(['happier-cli', 'installable'] as const)('rejects a queued %s update after same-server account replacement', async (kind) => {
@@ -133,7 +162,7 @@ describe('machine update account scope at the real RPC credential boundary', () 
         await running;
 
         expect(boundary.invoke.mock.calls.map(([accountId]) => accountId)).toEqual(['account-a']);
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), second.id)).toMatchObject({
+        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), second.id)).toMatchObject({
             running: false, errorMessage: expect.any(String),
         });
     });
@@ -150,7 +179,7 @@ describe('machine update account scope at the real RPC credential boundary', () 
         expect(boundary.invoke.mock.calls.map(([accountId, request]) => [accountId, request.method])).toEqual([
             ['account-a', 'start'], ['account-a', 'wait'],
         ]);
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), cli.id)).toMatchObject({
+        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), cli.id)).toMatchObject({
             running: true, errorMessage: null,
         });
     });
@@ -166,7 +195,7 @@ describe('machine update account scope at the real RPC credential boundary', () 
         await runUpdateBatch(scope, [cli], (update) => runMachineItemUpdate(update, { scope }));
 
         expect(boundary.invoke.mock.calls.map(([accountId, request]) => [accountId, request.method])).toEqual([['account-a', 'start']]);
-        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), cli.id)).toMatchObject({
+        expect(observeMachineUpdateRun(readMachineUpdateRuns(scope), cli.id)).toMatchObject({
             running: false, errorMessage: expect.any(String),
         });
     });

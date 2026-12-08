@@ -67,7 +67,7 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     const screenFocused = useOptionalScreenIsFocused() !== false;
     const installed = useInstalledUpdates(installedQuery, layoutPresented && screenFocused, installedTarget);
 
-    const runs = useMachineUpdateRuns(serverId);
+    const runs = useMachineUpdateRuns(updateScope);
     const snapshots = useMachinesCapabilitySnapshots(serverId, machineIds, activeHomeScope?.accountId);
 
     const { groups, remotes } = React.useMemo(() => {

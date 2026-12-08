@@ -242,6 +242,27 @@ describe('Boat native HTTP boundary', () => {
     expect(await client.reconcileDestroy(operation)).toEqual({ kind: 'confirmed' });
   });
 
+  it('falls back to sandbox inspection when org API key receives 403 api_key_org_forbidden on deletion-operations', async () => {
+    const operation = { kind: 'delete' as const, operationId: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', sandboxId: 'bx_23456789' };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(json({ ok: false, code: 'api_key_org_forbidden', message: 'An organization API key cannot read or change account settings.' }, 403))
+      .mockResolvedValueOnce(json({ ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state: 'ready' } }))
+      .mockResolvedValueOnce(json({ ok: false, code: 'api_key_org_forbidden', message: 'An organization API key cannot read or change account settings.' }, 403))
+      .mockResolvedValueOnce(json({ ok: false, code: 'not_found' }, 404))
+      .mockResolvedValueOnce(json({ ok: false, code: 'api_key_action_forbidden' }, 403));
+    const client = withPaidAccount(fetch);
+    expect(await client.reconcileDestroy(operation)).toEqual({ kind: 'pending' });
+    expect(await client.reconcileDestroy(operation)).toEqual({ kind: 'confirmed' });
+    await expect(client.reconcileDestroy(operation)).rejects.toMatchObject({ code: 'native_api_key_action_forbidden' });
+    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/api/v1/deletion-operations/bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      '/api/v1/sandboxes/bx_23456789',
+      '/api/v1/deletion-operations/bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      '/api/v1/sandboxes/bx_23456789',
+      '/api/v1/deletion-operations/bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    ]);
+  });
+
   it('stops and resumes the same sandbox without a plugin-owned daemon relaunch', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(json({ ok: true, type: 'sandbox.stopping', status: 'archiving', sandbox: { id: 'bx_23456789', state: 'archiving' } }, 202))

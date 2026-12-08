@@ -106,7 +106,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         for (const [request] of actions()) expect(request.serverId).toBe(scope.serverId);
         expect(runs.readUnseenUpdateCompletions(scope).get(parallel.id)).toBe('done');
         expect(runs.readUnseenUpdateCompletions(other).size).toBe(0);
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(scope.serverId), agent.id)).toMatchObject({
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(scope), agent.id)).toMatchObject({
             running: false, errorMessage: 'agentInstallJob.failedBody machineAgents.failedKept',
         });
         await switched.unmount();
@@ -222,7 +222,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
             { protocolVersion: 1, taskId: 'task-1', ok: false, error: { code: 'cli_remote_update_unsupported', message: 'no' } },
         ];
         const seenSteps: string[] = [];
-        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id, { lastUpdateSignature: '' });
+        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
 
         const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
         await advance(0);
@@ -248,7 +248,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
             await terminal.promise;
             return { supported: true, response: { ok: true, result: rpc.pollResults.at(-1) } };
         });
-        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id, { lastUpdateSignature: '' });
+        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
 
         const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
         await advance(0);
@@ -271,7 +271,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' } });
         await advance(5_000);
         await done;
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id)).toMatchObject({ running: false });
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id)).toMatchObject({ running: false });
         expect(rpc.invoke.mock.calls.slice(1).map(([, request]) => [request.method, request.params]))
             .toEqual([['wait', { taskId: 'task-1' }]]);
     });
@@ -281,7 +281,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         rpc.pollResults = [{ protocolVersion: 1, taskId: 'task-1', ok: true, data: { started: true, currentVersion: '0.2.12', channel: 'stable', logPath: '/l' } }];
         await runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
         const lastUpdate = { targetVersion: '0.2.14', outcome: 'failed', at: 2, message: 'Restoring the old daemon failed.' } as const;
-        const task = runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id, { lastUpdateSignature: runs.signatureOfLastUpdate(lastUpdate) });
+        const task = runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: runs.signatureOfLastUpdate(lastUpdate) });
         expect(task.running).toBe(false);
         const row = buildRemoteCliUpdateItem({
             machineId: 'studio', title: 'Happier CLI', online: true, platform: 'linux', happyCliVersion: '0.2.14', remoteUpdateAdvertised: true, task,
@@ -295,7 +295,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
             { protocolVersion: 1, taskId: 'task-1', ok: false, error: { code: 'cli_update_in_progress', message: 'busy' } },
         ];
         vi.useRealTimers();
-        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id, { lastUpdateSignature: '' });
+        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
         const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
         await done;
         expect(read()).toMatchObject({ running: false, errorMessage: 'updates.row.anotherUpdateRunning' });
@@ -316,7 +316,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         ));
         vi.useRealTimers();
         const seen: string[] = [];
-        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id, { lastUpdateSignature: '' });
+        const read = () => runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' });
         const done = runs.runMachineItemUpdate(remoteCli, { scope: { serverId: serverA, accountId: 'account-a' }, lastUpdateSignature: '' });
         await done;
         seen.push(String(read().step));
@@ -354,7 +354,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         const codex: UpdateItem = { ...remoteCli, id: 'studio:agent:codex', subject: { kind: 'agent-cli', agentId: 'codex' }, title: 'Codex' };
         const scope = { serverId: serverA, accountId: 'account-a' };
         await runs.runMachineItemUpdate(codex, { scope });
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), codex.id)).toMatchObject({
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), codex.id)).toMatchObject({
             running: false,
             errorMessage: 'agentInstallJob.archiveExpandedByteLimitBody machineAgents.failedKept',
         });
@@ -369,7 +369,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         rpc.jobOutcome = { kind: 'failed', code: 'install_failed', stepId: 'cli', message: 'npm ERR! code E404\nnpm ERR! 404 Not Found' };
         const codex: UpdateItem = { ...remoteCli, id: 'studio:agent:codex', subject: { kind: 'agent-cli', agentId: 'codex' }, title: 'Codex' };
         await runs.runMachineItemUpdate(codex, { scope: { serverId: serverA, accountId: 'account-a' } });
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), codex.id)).toMatchObject({
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), codex.id)).toMatchObject({
             running: false,
             errorMessage: 'agentInstallJob.failedBody machineAgents.failedKept',
         });
@@ -389,8 +389,8 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         expect(rpc.invoke.mock.calls.map(([, request]) => request.method)).toEqual(['start', 'wait']);
         for (const call of rpc.invoke.mock.calls) expect(call[2]).toMatchObject({ serverId: serverA });
         // The run belongs to that server's rows only.
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), remoteCli.id, { lastUpdateSignature: '' }).running).toBe(true);
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns('server-b'), remoteCli.id, { lastUpdateSignature: '' }).running).toBe(false);
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' }).running).toBe(true);
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: 'server-b', accountId: 'account-a' }), remoteCli.id, { lastUpdateSignature: '' }).running).toBe(false);
     });
 
     it('an explicit press runs the vendor updater without asking again, and shows the runtime\'s own reason', async () => {
@@ -405,7 +405,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
         expect(rpc.machineRpc).toHaveBeenCalledWith(expect.objectContaining({
             method: 'daemon.agents.install.start', payload: { agentId: 'codex', intent: 'update', consent: { vendorRecipe: true } },
         }));
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), codex.id)).toMatchObject({
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), codex.id)).toMatchObject({
             running: false,
             errorMessage: 'agentInstallJob.verificationBody machineAgents.failedKept',
         });
@@ -414,7 +414,7 @@ describe('runMachineItemUpdate — a remote CLI update is started, then observed
     it('a runtime that finds the tool already current reports "Already up to date", never a failure or "Updated"', async () => {
         const claude: UpdateItem = { ...remoteCli, id: 'studio:agent:claude', subject: { kind: 'agent-cli', agentId: 'claude' }, title: 'Claude', currentVersion: '2.1.283' };
         await runs.runMachineItemUpdate(claude, { scope: { serverId: serverA, accountId: 'account-a' } });
-        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns(serverA), claude.id)).toMatchObject({
+        expect(runs.observeMachineUpdateRun(runs.readMachineUpdateRuns({ serverId: serverA, accountId: 'account-a' }), claude.id)).toMatchObject({
             running: false,
             errorMessage: null,
             alreadyCurrent: true,
