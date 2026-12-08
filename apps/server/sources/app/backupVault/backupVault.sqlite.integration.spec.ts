@@ -126,17 +126,22 @@ describe('Backup Vault B2 admission', () => {
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
             productId: product500Id, tierId: 'vault_500gb', storageBytes: 500 * GB,
         }));
+        let usageBytes = 150 * GB;
+        const scopes: Record<string, unknown>[] = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
             const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
             if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
                 apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
             if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [
-                { fileName: `accounts/${accountId}/vault/data`, fileId: 'file-1', action: 'upload', contentLength: 150 * GB },
+                { fileName: `accounts/${accountId}/vault/data`, fileId: 'file-1', action: 'upload', contentLength: usageBytes },
             ], nextFileName: null, nextFileId: null });
-            if (path.endsWith('/b2_create_key')) return Response.json({ applicationKeyId: 'scoped-id',
-                applicationKey: 'scoped-secret', namePrefix: body.namePrefix, bucketIds: ['bucket-1'],
-                capabilities: body.capabilities, expirationTimestamp: Date.now() + 3_600_000 });
+            if (path.endsWith('/b2_create_key')) {
+                scopes.push(body);
+                return Response.json({ applicationKeyId: 'scoped-id', applicationKey: 'scoped-secret',
+                    namePrefix: body.namePrefix, bucketIds: ['bucket-1'], capabilities: body.capabilities,
+                    expirationTimestamp: Date.now() + 3_600_000 });
+            }
             throw new Error(`unexpected B2 operation: ${path}`);
         });
         const app = createAuthenticatedTestApp();
@@ -150,6 +155,22 @@ describe('Backup Vault B2 admission', () => {
                 headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 400 * GB } });
             expect(exhausted.statusCode).toBe(409);
             expect(exhausted.json()).toMatchObject({ error: 'vault_quota_exceeded', storageBytes: 500 * GB });
+            usageBytes = 500 * GB + 1;
+            const restore = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 0 } });
+            const prune = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 0, operation: 'prune' } });
+            expect.soft(restore.statusCode, restore.body).toBe(200);
+            expect.soft(restore.json()).toMatchObject({ usageBytes, storageBytes: 500 * GB });
+            expect.soft(scopes[1]).toMatchObject({ namePrefix: `accounts/${accountId}/vault/`,
+                capabilities: ['listAllBucketNames', 'listFiles', 'readFiles'] });
+            expect.soft(prune.statusCode, prune.body).toBe(200);
+            expect.soft(scopes[2]).toMatchObject({ namePrefix: `accounts/${accountId}/vault/`,
+                capabilities: ['listAllBucketNames', 'listFiles', 'readFiles', 'writeFiles', 'deleteFiles'] });
+            const backup = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 1 } });
+            expect(backup.statusCode).toBe(409);
+            expect(scopes).toHaveLength(3);
         } finally { await app.close(); }
     });
 

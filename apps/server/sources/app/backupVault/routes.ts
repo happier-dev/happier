@@ -10,16 +10,25 @@ import { isBackupVaultInReadGraceInTx, markBackupVaultAttached } from './lifecyc
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { isPresentUserAuthTokenKind, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 
-const RequestSchema = z.strictObject({
-    requestedBytes: z.number().check(z.int(), z.minimum(0)),
-    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
-});
+const RequestSchema = z.union([
+    z.strictObject({
+        requestedBytes: z.number().check(z.int(), z.minimum(0)),
+        termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
+    }),
+    z.strictObject({
+        requestedBytes: z.literal(0),
+        operation: z.literal('prune'),
+        termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
+    }),
+]);
 
 export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: NodeJS.ProcessEnv; fetchImpl?: typeof fetch }>): void {
     app.post('/v1/account/backup-vault/credentials', {
         preHandler: app.authenticate,
         schema: { body: RequestSchema },
     }, async (request, reply) => {
+        const requestsBackup = request.body.requestedBytes > 0;
+        const scope = requestsBackup || 'operation' in request.body ? 'write' : 'read';
         const tierConfig = readBackupVaultConfig(deps.env);
         const b2Config = readBackupVaultB2Config(deps.env);
         const plansConfig = tierConfig.ok && !tierConfig.config ? readPlansConfig(deps.env) : null;
@@ -37,7 +46,7 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
                 ? { storageBytes: null, readOnly: true } : null;
         });
         const entitlement = await readEntitlement();
-        if (!entitlement || (entitlement.readOnly && request.body.requestedBytes > 0)) {
+        if (!entitlement || (entitlement.readOnly && scope === 'write')) {
             return reply.code(403).send({ error: 'vault_entitlement_required' });
         }
         if (request.body.termsAcceptance && requiresHappierCloudTerms(deps.env)
@@ -60,14 +69,14 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
             await markBackupVaultAttached(request.userId);
             const b2 = await openBackupVaultB2(b2Config, deps.fetchImpl);
             const usageBytes = await b2.usageBytes(prefix);
-            if (entitlement.storageBytes !== null && usageBytes + request.body.requestedBytes > entitlement.storageBytes) {
+            if (requestsBackup && entitlement.storageBytes !== null && usageBytes + request.body.requestedBytes > entitlement.storageBytes) {
                 return reply.code(409).send({ error: 'vault_quota_exceeded', usageBytes, storageBytes: entitlement.storageBytes });
             }
-            const key = await b2.createScopedKey(prefix, request.body.requestedBytes === 0 ? 'read' : 'write');
+            const key = await b2.createScopedKey(prefix, scope);
             // Cancellation can finish while B2 is minting the key. Close that
             // boundary before handing the credential to the requester.
             const stillEntitled = await readEntitlement();
-            if (!stillEntitled || (stillEntitled.readOnly && request.body.requestedBytes > 0)) {
+            if (!stillEntitled || (stillEntitled.readOnly && scope === 'write')) {
                 await b2.revokeKey(key.accessKeyId);
                 return reply.code(403).send({ error: 'vault_entitlement_required' });
             }

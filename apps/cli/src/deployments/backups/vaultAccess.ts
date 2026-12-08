@@ -18,6 +18,7 @@ const ResponseSchema = z.strictObject({
 /** Acquire B2 access for this admitted requester, then let the existing S3 destination open it. */
 export async function readBackupVaultAccessForHost(input: Readonly<{
   accountId: string; token: string; serverHttpBaseUrl: string; requestedBytes: number;
+  operation?: 'prune';
   termsAcceptance?: HostedTermsAcceptance;
   signal?: AbortSignal; fetchImpl?: typeof fetch;
 }>) {
@@ -25,7 +26,7 @@ export async function readBackupVaultAccessForHost(input: Readonly<{
   const url = new URL('/v1/account/backup-vault/credentials', input.serverHttpBaseUrl);
   const response = await (input.fetchImpl ?? fetch)(url.href, { method: 'POST', redirect: 'error',
     headers: { authorization: `Bearer ${input.token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ requestedBytes: input.requestedBytes, termsAcceptance: input.termsAcceptance }), signal: input.signal });
+    body: JSON.stringify({ requestedBytes: input.requestedBytes, operation: input.operation, termsAcceptance: input.termsAcceptance }), signal: input.signal });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const refusal = RefusalSchema.safeParse(body);

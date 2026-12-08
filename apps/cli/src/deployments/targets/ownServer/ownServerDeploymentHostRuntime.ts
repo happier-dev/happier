@@ -481,7 +481,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         return prepareOwnServerBackupRepositoryOperandsForHost({ registry: retainedLease.registry,
                             vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
                             configuration: environment.content.backup,
-                            ...(options?.createVaultPassword === undefined ? {} : { createVaultPassword: options.createVaultPassword }),
+                            vaultOperation: options?.vaultOperation ?? 'read',
                             preparation: { ...secrets, environmentId: environment.environment.id, machineId: host.machineId,
                                 installationId: identity.installationId, bindings: environment.content.bindings, assertCurrent },
                             context: request.context, signal, isCurrent: () => !released });

@@ -83,7 +83,7 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                     env.patch({ HAPPIER_HOME_DIR: homeDir });
                     reloadConfiguration();
                     const installationId = readOrCreateInstallationIdentitySync().installationId;
-                    const backupRequest = { ...request, configuration: vault, createVaultPassword: true,
+                    const backupRequest = { ...request, configuration: vault, vaultOperation: 'backup' as const,
                         vaultHost: { credentials: { token, encryption: null, credentialProvenance: 'api_token' as const },
                             serverHttpBaseUrl: 'https://home.example.test' } };
                     const actionId = DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1;

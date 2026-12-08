@@ -83,7 +83,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     context: ActionExecutorContext;
     signal: AbortSignal;
     vaultHost?: VaultHost;
-    createVaultPassword?: boolean;
+    vaultOperation?: 'read' | 'backup' | 'prune';
     materializeVaultPassword?: boolean;
     termsAcceptance?: HostedTermsAcceptance;
 }>): Promise<BackupDestinationOpenV1 & Readonly<{ backupVaultCredentials?: Readonly<{
@@ -99,12 +99,14 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
         ? vaultRequester({ context: input.context, vaultHost: input.vaultHost }) : undefined;
     const custody = requester ? createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
         keyFile: cliConfiguration.deviceLocalSecretKeyFile }) : undefined;
-    const openVault = requester ? (requestedBytes: number) =>
-        readBackupVaultAccessForHost({ ...requester, requestedBytes, termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined;
-    const admittedPassword = requester && custody && openVault && input.createVaultPassword
+    const openVault = requester ? (requestedBytes: number, operation?: 'prune') =>
+        readBackupVaultAccessForHost({ ...requester, requestedBytes, operation,
+            termsAcceptance: input.termsAcceptance, signal: input.signal }) : undefined;
+    const vaultOperation = input.vaultOperation ?? 'read';
+    const admittedPassword = requester && custody && openVault && vaultOperation === 'backup'
         ? await custody.readForRepository(requester.accountId, async () => (await openVault(0)).usageBytes > 0)
-        : undefined;
-    const vaultAccess = await openVault?.(input.createVaultPassword ? 1 : 0);
+        : requester && custody && vaultOperation === 'prune' ? await custody.read(requester.accountId) : undefined;
+    const vaultAccess = await openVault?.(vaultOperation === 'backup' ? 1 : 0, vaultOperation === 'prune' ? 'prune' : undefined);
     if (isBackupVaultDestinationRefV1(ref) && !vaultAccess) return refuse('backup_required');
     const action = descriptor.definition.actions.open;
     await registry.activateContributionsOnDemand([{ ...action, family: 'actions' }]);
@@ -131,7 +133,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     const backupVaultCredentials = requester && custody && vaultAccess && input.materializeVaultPassword !== false ? {
         repositoryPassword: admittedPassword ?? await custody.read(requester.accountId),
         accessKeyId: vaultAccess.accessKeyId, secretAccessKey: vaultAccess.secretAccessKey,
-        ...(!input.createVaultPassword ? { readOnly: true as const } : {}),
+        ...(vaultOperation === 'read' ? { readOnly: true as const } : {}),
     } : undefined;
     return { ...opened.data, ...(backupVaultCredentials ? { backupVaultCredentials } : {}) };
 }
@@ -167,7 +169,7 @@ type BackupDestinationPreparation = Readonly<{
     signal: AbortSignal;
     isCurrent(): boolean;
     vaultHost?: VaultHost;
-    createVaultPassword?: boolean;
+    vaultOperation?: 'read' | 'backup' | 'prune';
     termsAcceptance?: HostedTermsAcceptance;
 }>;
 
@@ -176,7 +178,7 @@ async function captureBackupDestination(input: BackupDestinationPreparation) {
     if (!configuration || 'notNeeded' in configuration) return refuse('backup_required');
     if (configuration.ownership.environmentId !== input.preparation.environmentId) return refuse('stale_input');
     const opened = await openDeploymentBackupDestinationForHost({ ...input, configuration,
-        createVaultPassword: input.createVaultPassword ?? true });
+        vaultOperation: input.vaultOperation ?? 'backup' });
     const backupVaultCredentials = opened.backupVaultCredentials;
     const uses = opened.credentialBindings.map(identity => {
         const row = input.preparation.bindings.find(binding =>
