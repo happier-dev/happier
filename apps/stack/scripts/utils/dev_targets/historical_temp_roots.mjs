@@ -202,6 +202,9 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   const candidates = [];
   const isChildName = name => typeof name === 'string' && name && name !== '.' && name !== '..' && !/[\\/\0]/.test(name);
   const names = candidateNames ?? (registeredDirectories ? [] : readdirSync(parent).filter(name => {
+    // This is a shared container, not one completed job. Its tree children
+    // expire independently while current reports keep the container fresh.
+    if (name === 'happier-commit-tree') return false;
     if (!knownRoot.test(name)) return false;
     if (isChildName(name)) return true;
     result.retainedRoots++;
@@ -212,10 +215,22 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   if (names.some(name => !isChildName(name))) {
     throw new Error('historical cleanup candidate must be a direct child name');
   }
-  const directories = registeredDirectories ?? names.map(name => join(parent, name));
+  const directories = registeredDirectories ?? names.filter(name => name !== 'happier-commit-tree').map(name => join(parent, name));
+  const commitTrees = join(parent, 'happier-commit-tree', 'trees');
+  const expandCommitTrees = !registeredDirectories && (!candidateNames || candidateNames.includes('happier-commit-tree'));
+  if (expandCommitTrees) {
+    try {
+      const container = lstatSync(dirname(commitTrees)), trees = lstatSync(commitTrees);
+      if (container.isDirectory() && container.uid === ownerUid && trees.isDirectory() && trees.uid === ownerUid) {
+        for (const name of readdirSync(commitTrees)) {
+          if (isChildName(name) && name.startsWith('tree-')) directories.push(join(commitTrees, name));
+        }
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   const namespace = registeredDirectories && getHappierTempRootForUid(parent, ownerUid);
   for (const directory of directories) {
-    if (!isChildName(basename(directory)) || ![parent, namespace].includes(dirname(directory))) {
+    if (!isChildName(basename(directory)) || ![parent, namespace, ...(expandCommitTrees ? [commitTrees] : [])].includes(dirname(directory))) {
       throw new Error('historical cleanup candidate must be a child of its owning parent or scratch namespace');
     }
     try {
